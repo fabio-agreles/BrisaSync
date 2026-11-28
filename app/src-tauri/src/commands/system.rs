@@ -219,20 +219,38 @@ pub async fn open_config_folder(state: State<'_, AppState>) -> AppResult<String>
 }
 
 pub(super) fn versao_mais_nova(atual: &str, remota: &str) -> bool {
-    fn partes(versao: &str) -> [u64; 3] {
-        let limpo = versao.trim().trim_start_matches('v');
-        let mut saida = [0u64; 3];
-        for (i, pedaco) in limpo.split(['.', '-', '+']).take(3).enumerate() {
-            saida[i] = pedaco
-                .chars()
-                .take_while(char::is_ascii_digit)
-                .collect::<String>()
-                .parse()
-                .unwrap_or(0);
-        }
-        saida
+    chave_de_versao(remota) > chave_de_versao(atual)
+}
+
+/// Ordem do semver: os três números; depois, sem sufixo vem *depois* de
+/// qualquer pré-release (1.2.0-beta.1 < 1.2.0); entre pré-releases, campo a
+/// campo, números antes de texto (beta.2 < beta.10 < rc.1).
+fn chave_de_versao(versao: &str) -> ([u64; 3], bool, Vec<(u8, u64, String)>) {
+    let limpo = versao.trim().trim_start_matches('v');
+    let sem_build = limpo.split('+').next().unwrap_or_default();
+    let (nucleo, pre) = match sem_build.split_once('-') {
+        Some((nucleo, pre)) => (nucleo, Some(pre)),
+        None => (sem_build, None),
+    };
+    let mut numeros = [0u64; 3];
+    for (i, pedaco) in nucleo.split('.').take(3).enumerate() {
+        numeros[i] = pedaco
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect::<String>()
+            .parse()
+            .unwrap_or(0);
     }
-    partes(remota) > partes(atual)
+    let campos = pre
+        .unwrap_or_default()
+        .split('.')
+        .filter(|campo| !campo.is_empty())
+        .map(|campo| match campo.parse::<u64>() {
+            Ok(n) => (0, n, String::new()),
+            Err(_) => (1, 0, campo.to_string()),
+        })
+        .collect();
+    (numeros, pre.is_none(), campos)
 }
 
 /// Monta o texto do relatório. Função pura (sem Tauri) para poder testar que

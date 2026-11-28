@@ -279,6 +279,16 @@ mod tests {
         assert!(!versao_mais_nova("1.0", "1.0.0.1"));
         assert!(!versao_mais_nova("1.0.0", "1.0.0"));
         assert!(!versao_mais_nova("2.0.0", "1.9.9"));
+        // Beta: quem está na pré-release é avisado da versão final, e a
+        // versão estável mais antiga não aparece como atualização.
+        assert!(versao_mais_nova("1.2.0-beta.1", "v1.2.0"));
+        assert!(!versao_mais_nova("1.2.0-beta.1", "v1.1.0"));
+        assert!(!versao_mais_nova("1.2.0", "1.2.0-beta.1"));
+        assert!(versao_mais_nova("1.1.0", "1.2.0-beta.1"));
+        assert!(versao_mais_nova("1.2.0-beta.1", "1.2.0-beta.2"));
+        assert!(versao_mais_nova("1.2.0-beta.2", "1.2.0-beta.10"));
+        assert!(versao_mais_nova("1.2.0-beta.9", "1.2.0-rc.1"));
+        assert!(!versao_mais_nova("1.2.0+build.5", "1.2.0"));
     }
 
     #[test]

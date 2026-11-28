@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { NOME, VERSAO } from "../../lib/marca";
+import { BETA, NOME, VERSAO } from "../../lib/marca";
 import { Doacoes } from "../../components/Doacoes";
 import { Icon } from "../../components/Icons";
 import { api, errorMessage } from "../../lib/bridge";
@@ -27,8 +27,15 @@ export function AbaSobre({
         <div className="card-body" style={{ paddingTop: 8 }}>
           <div className="row">
             <div className="row-text">
-              <div className="row-title">{NOME} {VERSAO}</div>
-              <div className="row-desc">Tauri · React · rclone</div>
+              <div className="row-title">
+                {NOME} {VERSAO}
+                {BETA ? <span className="badge-beta">Beta</span> : null}
+              </div>
+              <div className="row-desc">
+                {BETA
+                  ? t("Versão de teste: pode ter falhas. Se algo der errado, conte em github.com/fabio-agreles/BrisaSync/issues.")
+                  : "Tauri · React · rclone"}
+              </div>
             </div>
             <div className="row-control">
               <span className="badge muted">app.brisasync.BrisaSync</span>

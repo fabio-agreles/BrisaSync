@@ -1,7 +1,7 @@
 import { Icon, type IconName } from "./Icons";
 import type { EngineStatus, ViewId } from "../lib/types";
 import { isDesktop } from "../lib/bridge";
-import { NOME } from "../lib/marca";
+import { BETA, NOME } from "../lib/marca";
 import { useT } from "../lib/i18n";
 import logo from "../assets/logo.png";
 
@@ -41,7 +41,14 @@ export function Sidebar({
       <div className="brand">
         <img className="brand-mark" src={logo} alt="" width={36} height={36} />
         <div className="brand-text">
-          <div className="brand-name">{NOME}</div>
+          <div className="brand-name">
+            {NOME}
+            {BETA ? (
+              <span className="badge-beta" title={t("Versão de teste: pode ter falhas.")}>
+                Beta
+              </span>
+            ) : null}
+          </div>
           <div className="brand-sub">{t("sincronização simples")}</div>
         </div>
       </div>
