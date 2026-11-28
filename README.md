@@ -16,7 +16,7 @@ Two-way sync between folders on this computer and **Google Drive**, **OneDrive**
 - **Side-by-side conflict resolution**: compare conflicting versions and pick which one stays, then resume syncing immediately.
 - **Safety brake**: if one side becomes empty while the other is not, sync is blocked instead of wiping the full side.
 - **Desktop integration**: system tray with live speed and progress, autostart, native notifications, bandwidth limits, ignore rules, light/dark theme, built-in updater, and a secret-free diagnostics report.
-- **Portuguese and English**, switched in Settings → System → Language (no restart), with zero telemetry: nothing leaves your computer except direct traffic to your cloud provider.
+- **Portuguese and English**, switched in Settings → General → Language (no restart), with zero telemetry: nothing leaves your computer except direct traffic to your cloud provider.
 - **Optional Pix donations** in Settings, for anyone who wants to support the project (QR code and copy-and-paste code). No feature depends on it.
 
 ## Install

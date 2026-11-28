@@ -725,31 +725,31 @@
 <main class="wrap">
   <section id="novidades" class="split-section">
     <div>
-      <h2 data-i18n="new_title">What's new in version 1.1.0</h2>
+      <h2 data-i18n="new_title">What's new in version 1.2.0-beta.1</h2>
       <p class="section-lead" data-i18n="new_lead">
-        Built in Rust and Tauri 2 with the rclone bisync engine bundled in every package.
+        A beta focused on fixes, safer sign-in, and a tidier Settings screen. Still built in Rust and Tauri 2, with rclone bisync bundled in every package.
       </p>
     </div>
     <ul class="release-items">
       <li>
-        <strong data-i18n="new_1_t">Four built-in providers</strong>
-        <p data-i18n="new_1_p">Connect Google Drive, OneDrive, Dropbox, and Nextcloud accounts in one place, with support for custom Google OAuth credentials.</p>
+        <strong data-i18n="new_1_t">Ignore rules that really apply</strong>
+        <p data-i18n="new_1_p">Ignore rules and excluded folders now reach rclone and are honored in every sync. When you change them, the next sync re-checks everything.</p>
       </li>
       <li>
-        <strong data-i18n="new_2_t">Fast cloud change detection</strong>
-        <p data-i18n="new_2_p">Lightweight polling of Google Drive and OneDrive changes APIs every 30 seconds, avoiding heavy scans when nothing changed.</p>
+        <strong data-i18n="new_2_t">Safer sign-in with PKCE</strong>
+        <p data-i18n="new_2_p">Google and Microsoft sign-in now use PKCE like Dropbox, so an intercepted authorization code cannot be exchanged for a token.</p>
       </li>
       <li>
-        <strong data-i18n="new_3_t">Visual selective sync</strong>
-        <p data-i18n="new_3_p">Choose which cloud subfolders to sync or ignore per profile without manually editing filter rules.</p>
+        <strong data-i18n="new_3_t">Settings organized in tabs</strong>
+        <p data-i18n="new_3_p">General, Sync, Accounts & Advanced, and About: each option is easier to find, with explanations under the ignore rules.</p>
       </li>
       <li>
-        <strong data-i18n="new_4_t">Drag-and-drop multi-file upload</strong>
-        <p data-i18n="new_4_p">Drag files and entire folders straight into the cloud file browser or download individual items on demand.</p>
+        <strong data-i18n="new_4_t">Keyboard and screen reader accessibility</strong>
+        <p data-i18n="new_4_p">Focus stays inside dialogs and returns when they close, Settings tabs work with the arrow keys, and selected options are announced.</p>
       </li>
       <li>
-        <strong data-i18n="new_5_t">System tray progress and built-in updater</strong>
-        <p data-i18n="new_5_p">Track transfer speed and progress from the system tray and install new releases directly from the app.</p>
+        <strong data-i18n="new_5_t">Beta badge and stricter local file permissions</strong>
+        <p data-i18n="new_5_p">The app shows a Beta badge and the update check follows semantic versioning. Settings and backup files are created readable only by you.</p>
       </li>
     </ul>
   </section>
@@ -932,18 +932,18 @@
       panel_row3_title: 'Photos',
       panel_row3_sub: 'Nextcloud · /Camera',
       panel_synced: 'Synced',
-      new_title: "What's new in version 1.1.0",
-      new_lead: 'Built in Rust and Tauri 2 with the rclone bisync engine bundled in every package.',
-      new_1_t: 'Four built-in providers',
-      new_1_p: 'Connect Google Drive, OneDrive, Dropbox, and Nextcloud accounts in one place, with support for custom Google OAuth credentials.',
-      new_2_t: 'Fast cloud change detection',
-      new_2_p: 'Lightweight polling of Google Drive and OneDrive changes APIs every 30 seconds, avoiding heavy scans when nothing changed.',
-      new_3_t: 'Visual selective sync',
-      new_3_p: 'Choose which cloud subfolders to sync or ignore per profile without manually editing filter rules.',
-      new_4_t: 'Drag-and-drop multi-file upload',
-      new_4_p: 'Drag files and entire folders straight into the cloud file browser or download individual items on demand.',
-      new_5_t: 'System tray progress and built-in updater',
-      new_5_p: 'Track transfer speed and progress from the system tray and install new releases directly from the app.',
+      new_title: 'What\'s new in version 1.2.0-beta.1',
+      new_lead: 'A beta focused on fixes, safer sign-in, and a tidier Settings screen. Still built in Rust and Tauri 2, with rclone bisync bundled in every package.',
+      new_1_t: 'Ignore rules that really apply',
+      new_1_p: 'Ignore rules and excluded folders now reach rclone and are honored in every sync. When you change them, the next sync re-checks everything.',
+      new_2_t: 'Safer sign-in with PKCE',
+      new_2_p: 'Google and Microsoft sign-in now use PKCE like Dropbox, so an intercepted authorization code cannot be exchanged for a token.',
+      new_3_t: 'Settings organized in tabs',
+      new_3_p: 'General, Sync, Accounts & Advanced, and About: each option is easier to find, with explanations under the ignore rules.',
+      new_4_t: 'Keyboard and screen reader accessibility',
+      new_4_p: 'Focus stays inside dialogs and returns when they close, Settings tabs work with the arrow keys, and selected options are announced.',
+      new_5_t: 'Beta badge and stricter local file permissions',
+      new_5_p: 'The app shows a Beta badge and the update check follows semantic versioning. Settings and backup files are created readable only by you.',
       feat_title: 'Designed for daily use without surprises',
       feat_lead: 'Every detail prioritizes file integrity and low memory usage.',
       feat_1_t: 'True two-way sync',
@@ -1024,18 +1024,18 @@
       panel_row3_title: 'Fotos',
       panel_row3_sub: 'Nextcloud · /Camera',
       panel_synced: 'Sincronizado',
-      new_title: 'O que há de novo na versão 1.1.0',
-      new_lead: 'Construído em Rust e Tauri 2 com o motor bisync do rclone embutido em todos os pacotes.',
-      new_1_t: 'Quatro provedores integrados',
-      new_1_p: 'Conecte contas do Google Drive, OneDrive, Dropbox e Nextcloud no mesmo lugar, com suporte a credenciais OAuth próprias no Google.',
-      new_2_t: 'Detecção rápida na nuvem',
-      new_2_p: 'Consulta leve às APIs de alterações do Google Drive e OneDrive a cada 30 segundos, evitando varreduras pesadas quando nada mudou.',
-      new_3_t: 'Sincronização seletiva visual',
-      new_3_p: 'Escolha quais subpastas da nuvem sincronizar ou ignorar em cada perfil sem precisar editar regras de filtro manualmente.',
-      new_4_t: 'Envio múltiplo por arrastar e soltar',
-      new_4_p: 'Arraste arquivos e pastas inteiras direto para o navegador de arquivos da nuvem ou baixe itens avulsos sob demanda.',
-      new_5_t: 'Bandeja com progresso e atualizador integrado',
-      new_5_p: 'Acompanhe velocidade e andamento na bandeja do sistema e instale novas versões pelo próprio aplicativo.',
+      new_title: 'O que há de novo na versão 1.2.0-beta.1',
+      new_lead: 'Uma beta focada em correções, login mais seguro e Ajustes mais organizados. Continua construída em Rust e Tauri 2, com o motor bisync do rclone embutido em todos os pacotes.',
+      new_1_t: 'Regras de ignorar que valem de fato',
+      new_1_p: 'As regras de ignorar e as pastas excluídas agora chegam ao rclone e são respeitadas em toda sincronização. Ao mudá-las, a próxima sincronização confere tudo de novo.',
+      new_2_t: 'Login mais seguro com PKCE',
+      new_2_p: 'O login do Google e da Microsoft passa a usar PKCE como o Dropbox, então um código de autorização interceptado não pode ser trocado por um token.',
+      new_3_t: 'Ajustes organizados em abas',
+      new_3_p: 'Geral, Sincronização, Contas e Avançado e Sobre: cada opção fica mais fácil de achar, com explicações sob as regras de ignorar.',
+      new_4_t: 'Acessibilidade por teclado e leitor de tela',
+      new_4_p: 'O foco fica preso nos diálogos e volta ao fechá-los, as abas dos Ajustes funcionam com as setas e as opções escolhidas são anunciadas.',
+      new_5_t: 'Selo Beta e permissões de arquivo mais rígidas',
+      new_5_p: 'O app mostra um selo Beta e a verificação de atualização segue o versionamento semântico. Os arquivos de ajustes e de backup nascem legíveis só por você.',
       feat_title: 'Projetado para uso diário sem surpresas',
       feat_lead: 'Cada detalhe prioriza a integridade dos seus arquivos e o baixo consumo de memória.',
       feat_1_t: 'Sincronização bidirecional real',

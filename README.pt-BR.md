@@ -16,7 +16,7 @@ Sincronização bidirecional entre pastas deste computador e **Google Drive**, *
 - **Conflitos lado a lado**: compare versões conflitantes, escolha qual fica e retome a sincronização imediatamente.
 - **Trava de segurança**: se um dos lados ficar vazio e o outro não, a sincronização é barrada em vez de apagar o lado cheio.
 - **Integração com o sistema**: bandeja com velocidade e progresso ao vivo, iniciar com o sistema, notificações nativas, limites de banda, regras de ignorar, tema claro/escuro, atualizador integrado e relatório de diagnóstico sem segredos.
-- **Português e inglês**, trocados em Ajustes → Sistema → Idioma (sem reiniciar), sem telemetria: nada sai do computador além do tráfego direto para o provedor escolhido.
+- **Português e inglês**, trocados em Ajustes → Geral → Idioma (sem reiniciar), sem telemetria: nada sai do computador além do tráfego direto para o provedor escolhido.
 - **Doações opcionais via Pix** em Ajustes, para quem quiser ajudar a manter o projeto — com QR code e "copia e cola". Nada do app depende disso.
 
 ## Instalar
