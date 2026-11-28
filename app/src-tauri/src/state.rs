@@ -308,6 +308,25 @@ fn restringir(path: &Path) {
 #[cfg(not(unix))]
 fn restringir(_path: &Path) {}
 
+/// Cria o arquivo já com `0600` no Unix, em vez de gravar com a umask (0644) e
+/// só depois restringir: entre uma coisa e outra o segredo ficava legível.
+fn gravar_privado(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut opcoes = std::fs::OpenOptions::new();
+    opcoes.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opcoes.mode(0o600);
+    }
+    let mut arquivo = opcoes.open(path)?;
+    arquivo.write_all(bytes)?;
+    drop(arquivo);
+    // Um `.tmp` que sobrou de antes mantém o modo antigo: `mode` só vale na criação.
+    restringir(path);
+    Ok(())
+}
+
 /// Lê um JSON do disco sem fingir que “arquivo quebrado” é “primeira execução”.
 ///
 /// Se o arquivo existe mas não desserializa (queda de energia no meio da
@@ -368,14 +387,17 @@ pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) {
         return;
     };
     let temporary = path.with_extension("json.tmp");
-    if std::fs::write(&temporary, &bytes).is_err() {
+    if gravar_privado(&temporary, &bytes).is_err() {
         return;
     }
-    restringir(&temporary);
     // A versão anterior vira `.bak`: se a próxima leitura encontrar lixo (queda
     // no meio do `rename`, disco cheio), `read_json` ainda tem de onde voltar.
+    // O `copy` herda o modo do original, que em instalações antigas era 0644.
     if path.is_file() {
-        let _ = std::fs::copy(path, backup_de(path));
+        let backup = backup_de(path);
+        if std::fs::copy(path, &backup).is_ok() {
+            restringir(&backup);
+        }
     }
     let _ = std::fs::rename(&temporary, path);
 }
@@ -384,8 +406,7 @@ pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) {
 /// Usado pelo relatório de diagnóstico, que não é JSON.
 pub fn write_text(path: &Path, texto: &str) -> std::io::Result<()> {
     let temporary = path.with_extension("txt.tmp");
-    std::fs::write(&temporary, texto)?;
-    restringir(&temporary);
+    gravar_privado(&temporary, texto.as_bytes())?;
     std::fs::rename(&temporary, path)
 }
 
@@ -528,9 +549,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// O `settings.json` guarda o `client_secret` do Google: `0600`, como o
-    /// `rclone.conf`. Antes ficava `0644` (legível por qualquer usuário da máquina).
-    #[cfg(unix)]
     /// Um `settings.json` de versão anterior (sem `closeQuits`) continua
     /// carregando, e a janela segue indo para a bandeja — que é o que o app
     /// fazia antes de a opção existir.
@@ -576,16 +594,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// O `settings.json` guarda o `client_secret` do Google: `0600`, como o
+    /// `rclone.conf`. Antes ficava `0644` (legível por qualquer usuário da máquina).
+    /// O `.bak` de uma instalação antiga (arquivo ainda `0644`) também fecha.
+    #[cfg(unix)]
     #[test]
     fn json_gravado_fica_so_para_o_dono() {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = pasta_temporaria("json-permissao");
         let path = dir.join("settings.json");
+        std::fs::write(&path, b"{}").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         write_json(&path, &Settings::default());
 
-        let modo = std::fs::metadata(&path).expect("arquivo").permissions().mode();
-        assert_eq!(modo & 0o777, 0o600, "modo {:o}", modo & 0o777);
+        let modo = |p: &std::path::Path| std::fs::metadata(p).expect("arquivo").permissions().mode() & 0o777;
+        assert_eq!(modo(&path), 0o600, "modo {:o}", modo(&path));
+        assert_eq!(modo(&super::backup_de(&path)), 0o600, "bak {:o}", modo(&super::backup_de(&path)));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
