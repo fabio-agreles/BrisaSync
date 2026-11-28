@@ -48,15 +48,8 @@ else
   echo "build-windows: sem .env.oauth — o portátil vai usar o projeto do rclone." >&2
 fi
 
-if [[ ! -f "$rclone_exe" ]]; then
-  echo "build-windows: baixando rclone v$rclone_version para Windows…"
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' EXIT
-  url="https://downloads.rclone.org/v$rclone_version/rclone-v$rclone_version-windows-amd64.zip"
-  curl -fsSL -o "$tmp/rclone.zip" "$url"
-  unzip -q "$tmp/rclone.zip" -d "$tmp"
-  cp "$tmp/rclone-v$rclone_version-windows-amd64/rclone.exe" "$rclone_exe"
-fi
+# Baixa e confere o SHA256 do rclone.exe (só se ainda não estiver lá).
+BRISASYNC_RESOURCES="$recursos" bash "$root/scripts/fetch-rclone.sh" "$rclone_version" windows
 
 echo "build-windows: compilando ($alvo)…"
 cd "$root"

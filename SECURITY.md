@@ -39,7 +39,9 @@ Você será avisado quando a correção sair e, se quiser, será creditado na no
 ## Práticas do projeto
 
 - Dependências travadas em `Cargo.lock`; o Flatpak usa fontes vendorizadas com verificação de checksum (`app/flatpak/cargo-sources.json`).
-- CI em cada push: `tsc`, checagem de i18n, `clippy --all-targets -D warnings` e testes; build de release por workflow com os pacotes publicados no GitHub.
+- O rclone embutido nos pacotes `.deb`, AppImage e Windows é conferido contra um SHA256 fixado (`app/scripts/fetch-rclone.sh` e o workflow de release), tirado do `SHA256SUMS` assinado do rclone; o Flatpak compila o rclone de um tarball também com SHA256 fixado.
+- As GitHub Actions dos workflows são fixadas por SHA de commit, não por tag.
+- CI em cada push para a `main` e em cada pull request: `tsc`, checagem de i18n, `clippy --all-targets -D warnings` e testes; build de release por workflow com os pacotes publicados no GitHub.
 - Nenhum segredo no repositório: o `client_secret` do OAuth não vai para o binário e os segredos de build ficam nos *repository secrets*.
 - Nenhuma telemetria. O relatório de diagnóstico é gerado localmente e só sai se quem usa decidir enviar; ele nunca inclui tokens ou senhas.
 - A política de privacidade e as práticas de dados estão em [`PRIVACIDADE.md`](PRIVACIDADE.md).

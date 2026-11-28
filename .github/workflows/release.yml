@@ -18,22 +18,20 @@ jobs:
             args: ""
           - platform: windows-latest
             args: ""
-          - platform: macos-latest
-            args: "--target universal-apple-darwin"
 
     runs-on: ${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: app/package-lock.json
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          toolchain: stable
 
       - name: Install Linux dependencies
         if: matrix.platform == 'ubuntu-22.04'
@@ -50,16 +48,6 @@ jobs:
         if: matrix.platform == 'ubuntu-22.04'
         run: bash scripts/fetch-rclone.sh 1.75.2 linux
 
-      - name: Fetch bundled rclone (macOS)
-        working-directory: app
-        if: matrix.platform == 'macos-latest'
-        run: |
-          mkdir -p src-tauri/resources
-          curl -fsSL -o /tmp/rclone.zip "https://downloads.rclone.org/v1.75.2/rclone-v1.75.2-osx-arm64.zip"
-          unzip -q /tmp/rclone.zip -d /tmp/rclone-osx
-          cp /tmp/rclone-osx/rclone-v1.75.2-osx-arm64/rclone src-tauri/resources/rclone
-          chmod +x src-tauri/resources/rclone
-
       - name: Fetch bundled rclone (Windows)
         working-directory: app
         if: matrix.platform == 'windows-latest'
@@ -67,10 +55,14 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path src-tauri/resources | Out-Null
           Invoke-WebRequest -Uri "https://downloads.rclone.org/v1.75.2/rclone-v1.75.2-windows-amd64.zip" -OutFile "$env:TEMP\rclone.zip"
+          # Mesmo hash fixado em scripts/fetch-rclone.sh (SHA256SUMS assinado do rclone).
+          $esperado = "8a9db2bad1dc79a65b3348fd857069598e2aab7cf4d118b77b1df23055aff818"
+          $obtido = (Get-FileHash -Algorithm SHA256 "$env:TEMP\rclone.zip").Hash.ToLower()
+          if ($obtido -ne $esperado) { throw "SHA256 do rclone não confere: $obtido" }
           Expand-Archive -Path "$env:TEMP\rclone.zip" -DestinationPath "$env:TEMP\rclone-win" -Force
           Copy-Item "$env:TEMP\rclone-win\rclone-v1.75.2-windows-amd64\rclone.exe" "src-tauri/resources/rclone.exe" -Force
 
-      - uses: tauri-apps/tauri-action@v0
+      - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -87,7 +79,7 @@ jobs:
   flatpak:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install Flatpak and runtimes
         run: |
