@@ -1,0 +1,150 @@
+import { useState } from "react";
+import { NOME, VERSAO } from "../../lib/marca";
+import { Doacoes } from "../../components/Doacoes";
+import { Icon } from "../../components/Icons";
+import { api, errorMessage } from "../../lib/bridge";
+import { useT } from "../../lib/i18n";
+import type { UpdateInfo } from "../../lib/types";
+
+/** Aba de Ajustes: Atualizações, doações e informações do app. */
+export function AbaSobre({
+  notify,
+}: {
+  notify: (message: string, kind?: "info" | "ok" | "error") => void;
+}) {
+  const t = useT();
+  const [procurandoAtualizacao, setProcurandoAtualizacao] = useState(false);
+  const [baixandoAtualizacao, setBaixandoAtualizacao] = useState(false);
+  const [atualizacao, setAtualizacao] = useState<UpdateInfo | null>(null);
+
+  return (
+    <>
+      {/* Apoie o projeto (Doações) e Sobre */}
+      <section className="card">
+        <div className="card-head">
+          <h2>{t("Sobre")}</h2>
+        </div>
+        <div className="card-body" style={{ paddingTop: 8 }}>
+          <div className="row">
+            <div className="row-text">
+              <div className="row-title">{NOME} {VERSAO}</div>
+              <div className="row-desc">Tauri · React · rclone</div>
+            </div>
+            <div className="row-control">
+              <span className="badge muted">app.brisasync.BrisaSync</span>
+            </div>
+          </div>
+          <div className="row">
+            <div className="row-text">
+              <div className="row-title">{t("Atualizações")}</div>
+              <div className="row-desc">
+                {atualizacao
+                  ? t("A versão {versao} já está publicada.", { versao: atualizacao.version })
+                  : t("Consulta a última versão publicada no repositório do projeto.")}
+              </div>
+            </div>
+            <div className="row-control">
+              {atualizacao ? (
+                atualizacao.assetUrl && atualizacao.assetName ? (
+                  <button
+                    className="btn sm primary"
+                    disabled={baixandoAtualizacao}
+                    onClick={() => {
+                      setBaixandoAtualizacao(true);
+                      void api
+                        .installUpdate(atualizacao.assetUrl!, atualizacao.assetName!)
+                        .then((caminho) => {
+                          notify(t("Atualização baixada em {caminho}", { caminho }), "ok");
+                        })
+                        .catch((cause) => notify(errorMessage(cause), "error"))
+                        .finally(() => setBaixandoAtualizacao(false));
+                    }}
+                  >
+                    <Icon
+                      name={baixandoAtualizacao ? "refresh" : "download"}
+                      size={14}
+                      className={baixandoAtualizacao ? "spin" : undefined}
+                    />
+                    {baixandoAtualizacao ? t("Baixando…") : t("Atualizar agora")}
+                  </button>
+                ) : (
+                  <button
+                    className="btn sm primary"
+                    onClick={() => {
+                      void api
+                        .openUrl(atualizacao.url)
+                        .catch((cause) => notify(errorMessage(cause), "error"));
+                    }}
+                  >
+                    <Icon name="download" size={14} />
+                    {t("Baixar")}
+                  </button>
+                )
+              ) : null}
+              <button
+                className="btn sm ghost"
+                disabled={procurandoAtualizacao}
+                onClick={() => {
+                  setProcurandoAtualizacao(true);
+                  void api
+                    .checkUpdate()
+                    .then((info) => {
+                      setAtualizacao(info);
+                      notify(
+                        info
+                          ? t("A versão {versao} está disponível.", {
+                              versao: info.version,
+                            })
+                          : t("Você está na versão mais nova."),
+                        info ? "info" : "ok",
+                      );
+                    })
+                    .catch((cause) => notify(errorMessage(cause), "error"))
+                    .finally(() => setProcurandoAtualizacao(false));
+                }}
+              >
+                <Icon name="refresh" size={14} />
+                {procurandoAtualizacao ? t("Procurando…") : t("Verificar")}
+              </button>
+            </div>
+          </div>
+          <div className="row">
+            <div className="row-text">
+              <div className="row-title">{t("Relatório de diagnóstico")}</div>
+              <div className="row-desc">
+                {t(
+                  "Contas, pastas, ajustes e os últimos erros num arquivo de texto — sem senhas nem tokens. Útil ao abrir um problema no projeto.",
+                )}
+              </div>
+            </div>
+            <div className="row-control">
+              <button
+                className="btn sm ghost"
+                onClick={() => {
+                  void api
+                    .saveDiagnostics()
+                    .then((path) => notify(t("Relatório salvo em {caminho}", { caminho: path }), "ok"))
+                    .catch((cause) => notify(errorMessage(cause), "error"));
+                }}
+              >
+                <Icon name="file" size={14} />
+                {t("Salvar")}
+              </button>
+            </div>
+          </div>
+          <div className="row">
+            <div className="row-text">
+              <div className="row-title">{t("Privacidade")}</div>
+              <div className="row-desc">
+                {t(
+                  "Credenciais ficam na configuração local do rclone. O BrisaSync não envia dados para servidores próprios.",
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <Doacoes notify={notify} />
+    </>
+  );
+}
