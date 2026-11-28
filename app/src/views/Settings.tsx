@@ -12,6 +12,15 @@ import type {
   UpdateInfo,
 } from "../lib/types";
 
+export type SettingsTab = "geral" | "sync" | "contas" | "sobre";
+
+const SETTINGS_TABS: { id: SettingsTab; label: string }[] = [
+  { id: "geral", label: "Geral" },
+  { id: "sync", label: "Sincronização" },
+  { id: "contas", label: "Contas e Avançado" },
+  { id: "sobre", label: "Sobre" },
+];
+
 export function Settings({
   settings,
   theme,
@@ -19,6 +28,7 @@ export function Settings({
   accounts,
   autostart,
   autostartBusy,
+  requestedTab,
   onUpdate,
   onTheme,
   onAutostart,
@@ -31,6 +41,7 @@ export function Settings({
   accounts: Account[];
   autostart: boolean;
   autostartBusy: boolean;
+  requestedTab?: { tab: SettingsTab; nonce: number } | null;
   onUpdate: (patch: Partial<SettingsModel>) => void;
   onTheme: (theme: "light" | "dark" | "system") => void;
   onAutostart: (enabled: boolean) => void;
@@ -38,6 +49,10 @@ export function Settings({
   notify: (message: string, kind?: "info" | "ok" | "error") => void;
 }) {
   const t = useT();
+  const [activeTab, setActiveTab] = useState<SettingsTab>(requestedTab?.tab ?? "geral");
+  useEffect(() => {
+    if (requestedTab) setActiveTab(requestedTab.tab);
+  }, [requestedTab]);
   const [up, setUp] = useState(settings.bandwidthUp);
   const [down, setDown] = useState(settings.bandwidthDown);
   const [newRule, setNewRule] = useState("");
@@ -125,8 +140,26 @@ export function Settings({
   };
 
   return (
-    <div className="settings-grid">
-      <section className="card">
+    <div>
+      <div className="settings-tabs" role="tablist" aria-label={t("Ajustes")}>
+        {SETTINGS_TABS.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === tab.id}
+            className={`chip ${activeTab === tab.id ? "active" : ""}`}
+            onClick={() => setActiveTab(tab.id)}
+          >
+            {t(tab.label)}
+          </button>
+        ))}
+      </div>
+
+      <div className="settings-grid">
+        {activeTab === "contas" ? (
+          <>
+            <section className="card">
         <div className="card-head">
           <h2>{t("Contas")}</h2>
           <span className="spacer" />
@@ -230,8 +263,12 @@ export function Settings({
           ) : null}
         </div>
       </section>
+          </>
+        ) : null}
 
       {/* Sincronização automática e intervalo */}
+      {activeTab === "sync" ? (
+        <>
       <section className="card">
         <div className="card-head">
           <h2>{t("Sincronização")}</h2>
@@ -333,8 +370,12 @@ export function Settings({
           </div>
         </div>
       </section>
+        </>
+      ) : null}
 
       {/* Aparência e Notificações */}
+      {activeTab === "geral" ? (
+        <>
       <section className="card">
         <div className="card-head">
           <h2>{t("Aparência e Notificações")}</h2>
@@ -406,8 +447,11 @@ export function Settings({
           </div>
         </div>
       </section>
+        </>
+      ) : null}
 
       {/* Banda e regras */}
+      {activeTab === "sync" ? (
       <section className="card">
         <div className="card-head">
           <h2>{t("Banda e regras")}</h2>
@@ -494,8 +538,10 @@ export function Settings({
           </div>
         </div>
       </section>
+      ) : null}
 
       {/* Aplicativo e Sistema */}
+      {activeTab === "geral" ? (
       <section className="card">
         <div className="card-head">
           <h2>{t("Aplicativo e Sistema")}</h2>
@@ -586,11 +632,11 @@ export function Settings({
           </div>
         </div>
       </section>
+      ) : null}
 
-      {/* Apoie o projeto (Doações) */}
-      <Doacoes notify={notify} />
-
-      {/* Sobre */}
+      {/* Apoie o projeto (Doações) e Sobre */}
+      {activeTab === "sobre" ? (
+        <>
       <section className="card">
         <div className="card-head">
           <h2>{t("Sobre")}</h2>
@@ -715,9 +761,13 @@ export function Settings({
           </div>
         </div>
       </section>
+      <Doacoes notify={notify} />
+        </>
+      ) : null}
 
       {/* Avançado · Google Drive */}
-      <section className="card" style={{ gridColumn: "1 / -1" }}>
+      {activeTab === "contas" ? (
+      <section id="settings-google-oauth" className="card" style={{ gridColumn: "1 / -1" }}>
         <div className="card-head">
           <h2>{t("Avançado · Google Drive")}</h2>
           <span className="spacer" />
@@ -856,6 +906,8 @@ export function Settings({
           </div>
         </div>
       </section>
+      ) : null}
+      </div>
     </div>
   );
 }

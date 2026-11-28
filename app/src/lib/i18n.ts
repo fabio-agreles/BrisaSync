@@ -231,6 +231,8 @@ const EN: Record<string, string> = {
 
   // ---- paleta de comandos ----------------------------------------------
   "Ir para": "Go to",
+  Geral: "General",
+  "Contas e Avançado": "Accounts & Advanced",
   "Sincronização": "Sync",
   "Sistema": "System",
   "Sincronizar agora": "Sync now",

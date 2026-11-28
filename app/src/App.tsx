@@ -30,7 +30,7 @@ import { Conflicts } from "./views/Conflicts";
 import { Dashboard } from "./views/Dashboard";
 import { Files } from "./views/Files";
 import { Folders } from "./views/Folders";
-import { Settings as SettingsView } from "./views/Settings";
+import { Settings as SettingsView, type SettingsTab } from "./views/Settings";
 
 const DEFAULT_SETTINGS: Settings = {
   theme: "system",
@@ -88,6 +88,10 @@ export default function App() {
   const [emails, setEmails] = useState<Record<string, string>>({});
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [addAccountOpen, setAddAccountOpen] = useState(false);
+  const [settingsTabRequest, setSettingsTabRequest] = useState<{
+    tab: SettingsTab;
+    nonce: number;
+  } | null>(null);
   const [addFolderOpen, setAddFolderOpen] = useState(false);
   const [initialLoaded, setInitialLoaded] = useState(false);
   const [onboardingDismissed, setOnboardingDismissed] = useState(
@@ -547,6 +551,7 @@ export default function App() {
               accounts={accounts}
               autostart={autostart}
               autostartBusy={autostartBusy}
+              requestedTab={settingsTabRequest}
               onUpdate={updateSettings}
               onTheme={changeTheme}
               onAutostart={(enabled) => void changeAutostart(enabled)}
@@ -578,7 +583,13 @@ export default function App() {
           onConnect={addAccount}
           onOpenSettings={() => {
             setAddAccountOpen(false);
+            setSettingsTabRequest({ tab: "contas", nonce: Date.now() });
             setView("settings");
+            setTimeout(() => {
+              document
+                .getElementById("settings-google-oauth")
+                ?.scrollIntoView({ behavior: "smooth", block: "start" });
+            }, 80);
           }}
         />
       ) : null}
