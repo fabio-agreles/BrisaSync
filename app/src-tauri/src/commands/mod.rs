@@ -548,6 +548,7 @@ pub async fn create_profile(
         last_bytes: 0,
         excluded_folders: input.excluded_folders,
         sync_interval_min: None,
+        filters_applied: None,
     };
 
     {
@@ -932,7 +933,43 @@ async fn start_profile_inner(
             .await?;
     }
 
-    let resync = force_resync || profile.resync_needed;
+    let mut filters: Vec<String> = state
+        .settings
+        .lock()
+        .await
+        .ignore_rules
+        .iter()
+        .map(|rule| format!("- {rule}"))
+        .collect();
+    for folder in &profile.excluded_folders {
+        let clean = folder.trim().trim_matches('/');
+        if !clean.is_empty() {
+            filters.push(format!("- /{clean}/**"));
+        }
+    }
+    // O "Cofre Pessoal" / "Personal Vault" do OneDrive Pessoal é bloqueado pela
+    // API do Microsoft Graph e faz o bisync abortar com `ObjectHandle is Invalid`
+    // ao sincronizar a raiz da conta.
+    if profile.remote_path.is_empty() {
+        let is_onedrive = list_accounts_inner(state)
+            .await
+            .map(|accs| accs.iter().any(|a| a.name == profile.account && a.provider == "onedrive"))
+            .unwrap_or(false);
+        if is_onedrive {
+            filters.push("- /Cofre Pessoal/**".to_string());
+            filters.push("- /Cofre Pessoal".to_string());
+            filters.push("- /Personal Vault/**".to_string());
+            filters.push("- /Personal Vault".to_string());
+        }
+    }
+
+    let filtros = filters.join("\n");
+    let resync = precisa_ressincronizar(
+        force_resync,
+        profile.resync_needed,
+        profile.filters_applied.as_deref(),
+        &filtros,
+    );
 
     // Trava de segurança. Uma rodada de bisync propaga exclusões nos dois
     // sentidos: com a pasta na nuvem vazia (foi para a lixeira do Drive, por
@@ -985,36 +1022,6 @@ async fn start_profile_inner(
             }
         }
     }
-    let mut filters: Vec<String> = state
-        .settings
-        .lock()
-        .await
-        .ignore_rules
-        .iter()
-        .map(|rule| format!("- {rule}"))
-        .collect();
-    for folder in &profile.excluded_folders {
-        let clean = folder.trim().trim_matches('/');
-        if !clean.is_empty() {
-            filters.push(format!("- /{clean}/**"));
-        }
-    }
-    // O "Cofre Pessoal" / "Personal Vault" do OneDrive Pessoal é bloqueado pela
-    // API do Microsoft Graph e faz o bisync abortar com `ObjectHandle is Invalid`
-    // ao sincronizar a raiz da conta.
-    if profile.remote_path.is_empty() {
-        let is_onedrive = list_accounts_inner(state)
-            .await
-            .map(|accs| accs.iter().any(|a| a.name == profile.account && a.provider == "onedrive"))
-            .unwrap_or(false);
-        if is_onedrive {
-            filters.push("- /Cofre Pessoal/**".to_string());
-            filters.push("- /Cofre Pessoal".to_string());
-            filters.push("- /Personal Vault/**".to_string());
-            filters.push("- /Personal Vault".to_string());
-        }
-    }
-
     let (bandwidth, conflict_resolve) = {
         let settings = state.settings.lock().await;
         let bw = match (settings.bandwidth_up.trim(), settings.bandwidth_down.trim()) {
@@ -1057,30 +1064,15 @@ async fn start_profile_inner(
     let trash_dir = state.dir.join("lixeira").join(&profile.id);
     let _ = std::fs::create_dir_all(&trash_dir);
 
-    let mut params = json!({
-        "path1": remote,
-        "path2": profile.local_path,
-        "resync": resync,
-        "filters": filters,
-        "backupDir2": trash_dir.to_string_lossy().to_string(),
-        // Pela API RC o bisync *não* herda o padrão de 50% do CLI: sem este campo
-        // `maxDelete` vale 0 e qualquer exclusão aborta com "too many deletes"
-        // (o usuário apaga um arquivo e a pasta fica presa em erro).
-        "maxDelete": 50,
-        // Como o bisync guarda as duas versões de um arquivo que mudou dos dois
-        // lados. O padrão do rclone (`--conflict-loser num`) gera
-        // `nota.txt.conflict1` / `.conflict2`, que a aba Conflitos não reconhece;
-        // com `pathname` + este sufixo saem `nota.txt..path1` (a da nuvem, que é
-        // o path1) e `nota.txt..path2` (a deste computador) — os nomes que
-        // `collect_conflict_files` procura e que `resolve_conflict` valida.
-        "conflictResolve": conflict_resolve,
-        "conflictLoser": "pathname",
-        "conflictSuffix": ".path1,.path2",
-        "_async": true
-    });
-    if let Some(limit) = bandwidth {
-        params["bwlimit"] = Value::String(limit);
-    }
+    let params = parametros_do_bisync(
+        &remote,
+        &profile.local_path,
+        resync,
+        filters,
+        &trash_dir,
+        conflict_resolve,
+        bandwidth,
+    );
 
     let response = state
         .rclone
@@ -1106,6 +1098,7 @@ async fn start_profile_inner(
             done: false,
             misses: 0,
             manual,
+            filtros,
         },
     );
 
@@ -1128,6 +1121,62 @@ async fn start_profile_inner(
     }
 
     Ok(snapshot(state).await)
+}
+
+/// Decide se a rodada precisa de `--resync`: pedido explícito, estado marcado
+/// pelo monitor, ou regras de filtro diferentes das que montaram as listas
+/// atuais (perfil sem registro conta como "sem regras", que era o que o rclone
+/// recebia antes de `_filter`).
+pub(crate) fn precisa_ressincronizar(
+    forcado: bool,
+    marcado: bool,
+    filtros_aplicados: Option<&str>,
+    filtros_atuais: &str,
+) -> bool {
+    forcado || marcado || filtros_aplicados.unwrap_or("") != filtros_atuais
+}
+
+/// Parâmetros de `sync/bisync` de uma rodada. Fica separado de
+/// `start_profile_inner` para que o teste de integração (`teste_bisync.rs`) rode
+/// o rclone de verdade com exatamente o que o app manda.
+pub(crate) fn parametros_do_bisync(
+    remote: &str,
+    local: &str,
+    resync: bool,
+    filters: Vec<String>,
+    trash_dir: &Path,
+    conflict_resolve: &str,
+    bandwidth: Option<String>,
+) -> Value {
+    let mut params = json!({
+        "path1": remote,
+        "path2": local,
+        "resync": resync,
+        // O `sync/bisync` não tem parâmetro de filtros próprio: as regras vão no
+        // `_filter` genérico da API RC (as mesmas do `--filter` do CLI). Um campo
+        // `filters` seria ignorado em silêncio — e as regras de ignorar, as pastas
+        // excluídas e o Cofre Pessoal do OneDrive passariam direto.
+        "_filter": { "FilterRule": filters },
+        "backupDir2": trash_dir.to_string_lossy().to_string(),
+        // Pela API RC o bisync *não* herda o padrão de 50% do CLI: sem este campo
+        // `maxDelete` vale 0 e qualquer exclusão aborta com "too many deletes"
+        // (o usuário apaga um arquivo e a pasta fica presa em erro).
+        "maxDelete": 50,
+        // Como o bisync guarda as duas versões de um arquivo que mudou dos dois
+        // lados. O padrão do rclone (`--conflict-loser num`) gera
+        // `nota.txt.conflict1` / `.conflict2`, que a aba Conflitos não reconhece;
+        // com `pathname` + este sufixo saem `nota.txt..path1` (a da nuvem, que é
+        // o path1) e `nota.txt..path2` (a deste computador) — os nomes que
+        // `collect_conflict_files` procura e que `resolve_conflict` valida.
+        "conflictResolve": conflict_resolve,
+        "conflictLoser": "pathname",
+        "conflictSuffix": ".path1,.path2",
+        "_async": true
+    });
+    if let Some(limit) = bandwidth {
+        params["bwlimit"] = Value::String(limit);
+    }
+    params
 }
 
 #[tauri::command]
@@ -1569,6 +1618,9 @@ pub(super) fn resposta_para(opcao: &Value) -> Option<String> {
 }
 
 #[cfg(test)]
+mod teste_bisync;
+
+#[cfg(test)]
 mod tests {
     use super::{
         contar_itens_locais, email_do_dono, email_do_usuario, montar_relatorio, resposta_para,
@@ -1630,6 +1682,21 @@ mod tests {
     }
 
     #[test]
+    fn regras_de_filtro_novas_pedem_ressincronizacao() {
+        use super::precisa_ressincronizar;
+        // Perfil antigo, sem regras: segue normal (o rclone nunca recebeu filtro).
+        assert!(!precisa_ressincronizar(false, false, None, ""));
+        // Perfil antigo com regras: a primeira rodada com `_filter` ressincroniza.
+        assert!(precisa_ressincronizar(false, false, None, "- *.tmp"));
+        // Regras iguais às da última rodada: sem resync.
+        assert!(!precisa_ressincronizar(false, false, Some("- *.tmp"), "- *.tmp"));
+        // Regra removida ou trocada: resync.
+        assert!(precisa_ressincronizar(false, false, Some("- *.tmp"), ""));
+        assert!(precisa_ressincronizar(true, false, Some(""), ""));
+        assert!(precisa_ressincronizar(false, true, Some(""), ""));
+    }
+
+    #[test]
     fn relatorio_resume_erros_e_atividade() {
         let perfil = Profile {
             id: "p1".to_string(),
@@ -1643,6 +1710,7 @@ mod tests {
             last_bytes: 0,
             excluded_folders: Vec::new(),
             sync_interval_min: None,
+            filters_applied: None,
         };
 
         let entrada = ActivityEntry {

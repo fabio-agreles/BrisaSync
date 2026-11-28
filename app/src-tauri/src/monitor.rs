@@ -145,6 +145,7 @@ async fn tick(app: &AppHandle) {
                     profile.last_sync = Some(now_ms());
                     profile.last_error = None;
                     profile.resync_needed = false;
+                    profile.filters_applied = Some(record.filtros.clone());
                 } else {
                     profile.last_error = Some(if error.is_empty() {
                         "a sincronização falhou".to_string()

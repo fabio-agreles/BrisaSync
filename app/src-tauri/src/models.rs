@@ -32,6 +32,13 @@ pub struct Profile {
     /// Intervalo próprio desta pasta em minutos (`None` = usa o ajuste global).
     #[serde(default)]
     pub sync_interval_min: Option<u64>,
+    /// Regras de filtro (uma por linha) com que as listas do bisync desta pasta
+    /// foram montadas na última rodada bem-sucedida. Quando as regras mudam, o
+    /// bisync precisa de `--resync`: os itens recém-excluídos somem das listas e
+    /// pareceriam exclusões ("too many deletes"). `None` = perfil de uma versão
+    /// em que os filtros não chegavam ao rclone, ou seja, nenhuma regra.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filters_applied: Option<String>,
 }
 
 impl Profile {

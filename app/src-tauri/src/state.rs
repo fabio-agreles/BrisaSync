@@ -22,6 +22,9 @@ pub struct JobRecord {
     /// Pedida pelo usuário (ou ao adicionar a pasta). Sincronizações automáticas
     /// que não movem nada não viram atividade nem notificação.
     pub manual: bool,
+    /// Regras de filtro usadas nesta rodada; vão para `Profile::filters_applied`
+    /// se ela terminar bem.
+    pub filtros: String,
 }
 
 pub struct AppState {
