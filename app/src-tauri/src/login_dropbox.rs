@@ -143,10 +143,10 @@ fn sha256(dados: &[u8]) -> [u8; 32] {
     }
     msg.extend_from_slice(&bit_len.to_be_bytes());
 
-    for bloco in msg.chunks_exact(64) {
+    for bloco in msg.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
-        for (i, chunk) in bloco.chunks_exact(4).enumerate() {
-            w[i] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        for (i, chunk) in bloco.as_chunks::<4>().0.iter().enumerate() {
+            w[i] = u32::from_be_bytes(*chunk);
         }
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
@@ -483,10 +483,10 @@ async fn trocar_codigo_em(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::sync::Mutex;
 
-    static TRAVA: Mutex<()> = Mutex::new(());
+    static TRAVA: Mutex<()> = Mutex::const_new(());
 
     async fn dropbox_de_mentira(codigo_http: u16, corpo: &'static str) -> String {
         let ouvinte = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
@@ -575,7 +575,7 @@ mod tests {
 
     #[tokio::test]
     async fn troca_do_codigo_envia_redirect_uri_e_pkce_e_gera_token_rclone() {
-        let _trava = TRAVA.lock().unwrap_or_else(|erro| erro.into_inner());
+        let _trava = TRAVA.lock().await;
         let endereco = dropbox_de_mentira(
             200,
             r#"{"access_token":"sl.teste","token_type":"bearer","expires_in":14400,"refresh_token":"rt.teste"}"#,
@@ -602,7 +602,7 @@ mod tests {
 
     #[tokio::test]
     async fn troca_do_codigo_recusada_nao_vaza_segredo() {
-        let _trava = TRAVA.lock().unwrap_or_else(|erro| erro.into_inner());
+        let _trava = TRAVA.lock().await;
         let endereco = dropbox_de_mentira(
             400,
             r#"{"error":"invalid_grant","error_description":"code has expired"}"#,

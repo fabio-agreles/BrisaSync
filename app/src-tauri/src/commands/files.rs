@@ -645,7 +645,7 @@ pub async fn list_trash(state: State<'_, AppState>) -> AppResult<Vec<TrashItem>>
     let cutoff = now_ms().saturating_sub(TRASH_TTL_MS);
     let mut items = Vec::new();
     collect_trash_items(&root, &root, cutoff, &mut items);
-    items.sort_by(|a, b| b.deleted_at.cmp(&a.deleted_at));
+    items.sort_by_key(|a| std::cmp::Reverse(a.deleted_at));
     Ok(items)
 }
 
