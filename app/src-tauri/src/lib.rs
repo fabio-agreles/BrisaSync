@@ -10,6 +10,7 @@ mod autosync;
 mod commands;
 mod error;
 mod idioma;
+mod login_comum;
 mod login_dropbox;
 mod login_google;
 mod login_microsoft;

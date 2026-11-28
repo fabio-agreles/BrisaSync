@@ -22,7 +22,8 @@ use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::net::TcpListener;
 
-use crate::login_google::{
+use crate::login_comum::PRAZO_DO_NAVEGADOR;
+use crate::login_comum::{
     agora_em_segundos, campo, campos_da_consulta, cancelada, consulta_do_pedido, falha,
     ler_pedido, motivo, pagina_de_erro, pagina_de_sucesso, responder, rfc3339, sorteio,
 };
@@ -67,12 +68,10 @@ const URL_TOKEN: &str = "https://login.microsoftonline.com/common/oauth2/v2.0/to
 /// `offline_access` é o que garante o `refresh_token`.
 const ESCOPOS: &str = "offline_access Files.ReadWrite.All User.Read";
 
-const PRAZO_DO_NAVEGADOR: Duration = Duration::from_secs(600);
-
 /// Autoriza uma conta Microsoft e devolve o token no formato que o
 /// `rclone.conf` guarda (o mesmo JSON que o `rclone authorize` produziria).
 pub async fn autorizar() -> AppResult<Value> {
-    crate::login_google::limpar_cancelamento();
+    crate::login_comum::limpar_cancelamento();
     let estado = sorteio(16)?;
     let ouvintes = abrir_porta().await?;
     let endereco = endereco_de_autorizacao(&estado);
@@ -93,10 +92,10 @@ pub fn endereco_de_autorizacao(estado: &str) -> String {
     format!(
         "{URL_AUTORIZACAO}?client_id={}&response_type=code&redirect_uri={}\
          &response_mode=query&scope={}&state={}&prompt=consent",
-        crate::login_google::codificar(CLIENTE),
-        crate::login_google::codificar(RETORNO),
-        crate::login_google::codificar(ESCOPOS),
-        crate::login_google::codificar(estado),
+        crate::login_comum::codificar(CLIENTE),
+        crate::login_comum::codificar(RETORNO),
+        crate::login_comum::codificar(ESCOPOS),
+        crate::login_comum::codificar(estado),
     )
 }
 

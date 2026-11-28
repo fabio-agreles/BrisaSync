@@ -12,7 +12,8 @@ use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::net::TcpListener;
 
-use crate::login_google::{
+use crate::login_comum::PRAZO_DO_NAVEGADOR;
+use crate::login_comum::{
     agora_em_segundos, campo, campos_da_consulta, cancelada, codificar, consulta_do_pedido, falha,
     ler_pedido, limpar_cancelamento, motivo, pagina_de_erro, pagina_de_sucesso, responder, rfc3339,
     sorteio,
@@ -60,8 +61,6 @@ pub async fn renovar_token(
         .and_then(Value::as_str)
         .map(str::to_string)
 }
-
-const PRAZO_DO_NAVEGADOR: Duration = Duration::from_secs(600);
 
 /// Credenciais do app Dropbox embutidas no build ou definidas no ambiente.
 pub fn credenciais_do_build() -> Option<(String, String)> {

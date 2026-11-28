@@ -487,7 +487,7 @@ pub(super) fn email_valido(valor: &str) -> Option<String> {
 /// hora, em vez de deixar a janela presa até o fim do prazo.
 #[tauri::command]
 pub fn cancel_authorization() {
-    crate::login_google::cancelar();
+    crate::login_comum::cancelar();
 }
 
 #[tauri::command]
