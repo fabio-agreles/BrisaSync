@@ -5,6 +5,8 @@ export default defineConfig({
   plugins: [react()],
   test: {
     environment: "jsdom",
+    // Um jsdom por worker em vez de um por arquivo; o isolamento entre arquivos continua.
+    pool: "vmThreads",
     globals: true,
     include: ["src/__tests__/**/*.test.{ts,tsx}"],
   },
