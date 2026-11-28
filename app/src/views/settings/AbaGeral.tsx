@@ -63,18 +63,21 @@ export function AbaGeral({
             <div className="row-control">
               <button
                 className={`chip ${theme === "light" ? "active" : ""}`}
+                aria-pressed={theme === "light"}
                 onClick={() => onTheme("light")}
               >
                 {t("Claro")}
               </button>
               <button
                 className={`chip ${theme === "dark" ? "active" : ""}`}
+                aria-pressed={theme === "dark"}
                 onClick={() => onTheme("dark")}
               >
                 {t("Escuro")}
               </button>
               <button
                 className={`chip ${theme === "system" ? "active" : ""}`}
+                aria-pressed={theme === "system"}
                 onClick={() => onTheme("system")}
               >
                 {t("Sistema")}

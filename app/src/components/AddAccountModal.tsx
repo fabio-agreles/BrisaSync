@@ -84,6 +84,7 @@ export function AddAccountModal({
       <div className="provider-picker">
         <button
           className={`provider-option ${provider === "drive" ? "selected" : ""}`}
+          aria-pressed={provider === "drive"}
           onClick={() => setProvider("drive")}
           disabled={busy}
         >
@@ -94,6 +95,7 @@ export function AddAccountModal({
         </button>
         <button
           className={`provider-option ${provider === "onedrive" ? "selected" : ""}`}
+          aria-pressed={provider === "onedrive"}
           onClick={() => setProvider("onedrive")}
           disabled={busy}
         >
@@ -104,6 +106,7 @@ export function AddAccountModal({
         </button>
         <button
           className={`provider-option ${provider === "dropbox" ? "selected" : ""}`}
+          aria-pressed={provider === "dropbox"}
           onClick={() => setProvider("dropbox")}
           disabled={busy}
         >
@@ -114,6 +117,7 @@ export function AddAccountModal({
         </button>
         <button
           className={`provider-option ${provider === "nextcloud" ? "selected" : ""}`}
+          aria-pressed={provider === "nextcloud"}
           onClick={() => setProvider("nextcloud")}
           disabled={busy}
         >

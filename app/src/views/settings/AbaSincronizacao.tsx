@@ -129,6 +129,7 @@ export function AbaSincronizacao({
                 <button
                   key={value}
                   className={`chip ${(settings.conflictPolicy ?? "ask") === value ? "active" : ""}`}
+                  aria-pressed={(settings.conflictPolicy ?? "ask") === value}
                   onClick={() => onUpdate({ conflictPolicy: value })}
                 >
                   {t(label)}
@@ -191,6 +192,11 @@ export function AbaSincronizacao({
           <div className="row-title" style={{ fontSize: 12.5 }}>
             {t("Regras de ignorar")}
           </div>
+          <div className="row-desc" style={{ marginTop: 2 }}>
+            {t(
+              "Valem para todas as pastas. Ao mudar as regras, a próxima sincronização de cada pasta confere tudo de novo — pode demorar mais que o normal.",
+            )}
+          </div>
           <div className="rules">
             {settings.ignoreRules.map((rule) => (
               <span className="rule" key={rule}>
@@ -219,7 +225,7 @@ export function AbaSincronizacao({
               }}
               aria-label={t("Nova regra de ignorar")}
             />
-            <button className="btn sm ghost" onClick={addRule}>
+            <button className="btn sm ghost" onClick={addRule} aria-label={t("Adicionar regra")}>
               <Icon name="plus" size={14} />
             </button>
           </div>
