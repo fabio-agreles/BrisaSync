@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useT } from "../lib/i18n";
 import { Icon } from "./Icons";
@@ -17,16 +17,57 @@ export function Modal({
   wide?: boolean;
 }) {
   const t = useT();
+  const caixa = useRef<HTMLDivElement>(null);
+  const fechar = useRef(onClose);
+  fechar.current = onClose;
+
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.stopPropagation();
-        onClose();
+        fechar.current();
+        return;
+      }
+      // Tab fica dentro do diálogo: sem isso o foco passeava pelos botões
+      // escondidos atrás do véu.
+      if (event.key === "Tab" && caixa.current) {
+        const focaveis = focaveisEm(caixa.current);
+        if (focaveis.length === 0) {
+          event.preventDefault();
+          caixa.current.focus();
+          return;
+        }
+        const primeiro = focaveis[0];
+        const ultimo = focaveis[focaveis.length - 1];
+        const ativo = document.activeElement;
+        if (event.shiftKey && (ativo === primeiro || !caixa.current.contains(ativo))) {
+          event.preventDefault();
+          ultimo.focus();
+        } else if (!event.shiftKey && (ativo === ultimo || !caixa.current.contains(ativo))) {
+          event.preventDefault();
+          primeiro.focus();
+        }
       }
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [onClose]);
+  }, []);
+
+  // Ao abrir, o foco entra no diálogo (o primeiro campo, ou o próprio
+  // diálogo); ao fechar, volta para o botão que o abriu.
+  useEffect(() => {
+    const anterior = document.activeElement as HTMLElement | null;
+    const alvo = caixa.current;
+    if (alvo && !alvo.contains(document.activeElement)) {
+      const campo = alvo.querySelector<HTMLElement>(
+        "input:not([disabled]), select:not([disabled]), textarea:not([disabled])",
+      );
+      (campo ?? alvo).focus();
+    }
+    return () => {
+      if (anterior && document.contains(anterior)) anterior.focus();
+    };
+  }, []);
 
   // Portal: o overlay é `position: fixed`, mas os modais nascem dentro do
   // conteúdo (que tem animação de entrada com `transform`). Sem o portal, o
@@ -40,8 +81,10 @@ export function Modal({
       }}
     >
       <div
+        ref={caixa}
         className="modal"
         role="dialog"
+        tabIndex={-1}
         aria-modal="true"
         aria-label={title}
         style={wide ? { width: "min(680px, 100%)" } : undefined}
@@ -58,4 +101,12 @@ export function Modal({
     </div>,
     document.body,
   );
+}
+
+function focaveisEm(raiz: HTMLElement): HTMLElement[] {
+  return Array.from(
+    raiz.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    ),
+  ).filter((el) => !el.hasAttribute("hidden") && el.getAttribute("aria-hidden") !== "true");
 }

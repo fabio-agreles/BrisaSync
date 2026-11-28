@@ -1,0 +1,236 @@
+import { useEffect, useState } from "react";
+import { Icon } from "../../components/Icons";
+import { useT } from "../../lib/i18n";
+import type { Settings as SettingsModel } from "../../lib/types";
+
+/** Aba de Ajustes: Sincronização automática, intervalo, banda e regras de ignorar. */
+export function AbaSincronizacao({
+  settings,
+  onUpdate,
+  notify,
+}: {
+  settings: SettingsModel;
+  onUpdate: (patch: Partial<SettingsModel>) => void;
+  notify: (message: string, kind?: "info" | "ok" | "error") => void;
+}) {
+  const t = useT();
+  const [up, setUp] = useState(settings.bandwidthUp);
+  const [down, setDown] = useState(settings.bandwidthDown);
+  const [newRule, setNewRule] = useState("");
+
+  useEffect(() => {
+    setUp(settings.bandwidthUp);
+    setDown(settings.bandwidthDown);
+  }, [settings.bandwidthUp, settings.bandwidthDown]);
+
+  const addRule = () => {
+    const rule = newRule.trim();
+    if (!rule) return;
+    if (settings.ignoreRules.includes(rule)) {
+      notify(t("Essa regra já existe."), "info");
+      return;
+    }
+    onUpdate({ ignoreRules: [...settings.ignoreRules, rule] });
+    setNewRule("");
+  };
+
+  return (
+    <>
+      {/* Sincronização automática e intervalo */}
+      <section className="card">
+        <div className="card-head">
+          <h2>{t("Sincronização")}</h2>
+        </div>
+        <div className="card-body" style={{ paddingTop: 8 }}>
+          <div className="row">
+            <div className="row-text">
+              <div className="row-title">{t("Sincronizar sozinho")}</div>
+              <div className="row-desc">
+                {t(
+                  "Verifica as pastas e envia mudanças locais sem você pedir. Reage a arquivos novos em segundos e confere a nuvem no intervalo escolhido.",
+                )}
+              </div>
+            </div>
+            <div className="row-control">
+              <button
+                className={`switch ${settings.autoSync ? "on" : ""}`}
+                role="switch"
+                aria-checked={settings.autoSync}
+                aria-label={t("Sincronizar automaticamente")}
+                onClick={() => onUpdate({ autoSync: !settings.autoSync })}
+              />
+            </div>
+          </div>
+
+          <div className="row">
+            <div className="row-text">
+              <div className="row-title">{t("Conferir a nuvem a cada")}</div>
+              <div className="row-desc">
+                {t(
+                  "Mudanças locais entram na hora; este intervalo pega o que mudou do outro lado.",
+                )}
+              </div>
+            </div>
+            <div className="row-control">
+              <select
+                className="select"
+                aria-label={t("Intervalo da sincronização automática")}
+                value={settings.syncIntervalMin}
+                disabled={!settings.autoSync}
+                onChange={(event) =>
+                  onUpdate({ syncIntervalMin: Number(event.target.value) })
+                }
+              >
+                <option value={1}>{t("1 minuto")}</option>
+                <option value={5}>{t("5 minutos")}</option>
+                <option value={15}>{t("15 minutos")}</option>
+                <option value={30}>{t("30 minutos")}</option>
+                <option value={60}>{t("1 hora")}</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="row">
+            <div className="row-text">
+              <div className="row-title">{t("Tentar de novo sozinho")}</div>
+              <div className="row-desc">
+                {t(
+                  "Repete a sincronização até 3 vezes (15 s, 60 s, 180 s) quando a falha parece ser de rede ou de limite do provedor.",
+                )}
+              </div>
+            </div>
+            <div className="row-control">
+              <button
+                className={`switch ${settings.autoRetry ? "on" : ""}`}
+                role="switch"
+                aria-checked={settings.autoRetry}
+                aria-label={t("Repetir falhas transitórias")}
+                onClick={() => onUpdate({ autoRetry: !settings.autoRetry })}
+              />
+            </div>
+          </div>
+
+          <div className="row">
+            <div className="row-text">
+              <div className="row-title">{t("Em caso de conflito")}</div>
+              <div className="row-desc">
+                {t("O que fazer quando o mesmo arquivo muda nos dois lados.")}
+              </div>
+            </div>
+            <div className="row-control">
+              {(
+                [
+                  ["ask", "Perguntar"],
+                  ["newer", "Mais recente"],
+                  ["remote", "Nuvem"],
+                  ["local", "Local"],
+                ] as const
+              ).map(([value, label]) => (
+                <button
+                  key={value}
+                  className={`chip ${(settings.conflictPolicy ?? "ask") === value ? "active" : ""}`}
+                  aria-pressed={(settings.conflictPolicy ?? "ask") === value}
+                  onClick={() => onUpdate({ conflictPolicy: value })}
+                >
+                  {t(label)}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      </section>
+      {/* Banda e regras */}
+      <section className="card">
+        <div className="card-head">
+          <h2>{t("Banda e regras")}</h2>
+        </div>
+        <div className="card-body" style={{ paddingTop: 8 }}>
+          <div className="row">
+            <div className="row-text">
+              <div className="row-title">{t("Limite de envio")}</div>
+              <div className="row-desc">{t("Vazio = sem limite. Ex.: 5M, 800k.")}</div>
+            </div>
+            <div className="row-control">
+              <input
+                className="input sm"
+                value={up}
+                placeholder="∞"
+                onChange={(event) => setUp(event.target.value)}
+                aria-label={t("Limite de envio")}
+              />
+            </div>
+          </div>
+          <div className="row">
+            <div className="row-text">
+              <div className="row-title">{t("Limite de download")}</div>
+              <div className="row-desc">{t("Aplicado na próxima sincronização.")}</div>
+            </div>
+            <div className="row-control">
+              <input
+                className="input sm"
+                value={down}
+                placeholder="∞"
+                onChange={(event) => setDown(event.target.value)}
+                aria-label={t("Limite de download")}
+              />
+            </div>
+          </div>
+          <div style={{ display: "flex", justifyContent: "flex-end", paddingTop: 10 }}>
+            <button
+              className="btn sm ghost"
+              onClick={() => {
+                onUpdate({ bandwidthUp: up.trim(), bandwidthDown: down.trim() });
+                notify(t("Limites salvos."), "ok");
+              }}
+            >
+              {t("Salvar limites")}
+            </button>
+          </div>
+
+          <div className="divider" />
+
+          <div className="row-title" style={{ fontSize: 12.5 }}>
+            {t("Regras de ignorar")}
+          </div>
+          <div className="row-desc" style={{ marginTop: 2 }}>
+            {t(
+              "Valem para todas as pastas. Ao mudar as regras, a próxima sincronização de cada pasta confere tudo de novo — pode demorar mais que o normal.",
+            )}
+          </div>
+          <div className="rules">
+            {settings.ignoreRules.map((rule) => (
+              <span className="rule" key={rule}>
+                {rule}
+                <button
+                  aria-label={t("Remover regra {regra}", { regra: rule })}
+                  onClick={() =>
+                    onUpdate({
+                      ignoreRules: settings.ignoreRules.filter((item) => item !== rule),
+                    })
+                  }
+                >
+                  <Icon name="x" size={11} />
+                </button>
+              </span>
+            ))}
+          </div>
+          <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+            <input
+              className="input"
+              value={newRule}
+              placeholder={t("nova regra, ex.: *.iso")}
+              onChange={(event) => setNewRule(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") addRule();
+              }}
+              aria-label={t("Nova regra de ignorar")}
+            />
+            <button className="btn sm ghost" onClick={addRule} aria-label={t("Adicionar regra")}>
+              <Icon name="plus" size={14} />
+            </button>
+          </div>
+        </div>
+      </section>
+    </>
+  );
+}

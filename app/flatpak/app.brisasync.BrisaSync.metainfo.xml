@@ -68,6 +68,17 @@
   </screenshots>
 
   <releases>
+    <release version="1.2.0-beta.1" date="2026-11-28" type="development">
+      <description>
+        <p>Versão de teste (beta) com correções de sincronização e segurança.</p>
+        <ul>
+          <li>As regras de ignorar e as pastas excluídas passam a valer de fato; ao mudá-las, a pasta é conferida de novo uma vez.</li>
+          <li>Login do Google e da Microsoft com PKCE, como o do Dropbox.</li>
+          <li>Ajustes separados em abas e navegação por teclado nos modais e nas abas.</li>
+          <li>Arquivo de ajustes criado já com permissão restrita e rclone embutido conferido por SHA256.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.1.0" date="2026-11-26">
       <description>
         <p>Lixeira com histórico de 30 dias, política de conflitos, pausa temporizada e novos idiomas.</p>
@@ -90,198 +101,6 @@
           <li>Detecção rápida de alterações remotas no Google Drive e OneDrive.</li>
           <li>Envio múltiplo de arquivos e pastas por arrastar-e-soltar, animações de progresso e velocidade na bandeja.</li>
           <li>Download e instalação de atualizações diretamente pelo aplicativo.</li>
-        </ul>
-      </description>
-    </release>
-    <release version="1.6.5" date="2026-11-15">
-      <description>
-        <p>Fechar a janela e sair agora explicam o que acontece com a sincronização.</p>
-        <ul>
-          <li>Na primeira vez que a janela é fechada, uma notificação avisa que o BrisaSync continua na bandeja — e como encerrar de verdade.</li>
-          <li>"Sair" (bandeja, Ajustes ou busca rápida) pergunta antes de encerrar quando há sincronização em andamento, com a opção de continuar em segundo plano.</li>
-          <li>Novo ajuste em Comportamento: "Fechar a janela encerra o app".</li>
-        </ul>
-      </description>
-    </release>
-    <release version="1.6.4" date="2026-11-15">
-      <description>
-        <p>
-          Aviso sobre a verificação do Google e o limite de contas, com o caminho para contornar.
-        </p>
-        <ul>
-          <li>A janela "Conectar conta" avisa, antes de tentar, que o Google ainda não verificou o aplicativo e o que fazer se aparecer bloqueio por limite de usuários.</li>
-          <li>Novo botão "Como contornar" abre o passo a passo para conectar com um projeto OAuth do próprio usuário em Ajustes → Avançado.</li>
-          <li>A mensagem de autorização que não terminou a tempo agora cita o bloqueio por limite do projeto, que é o que acontece quando as 100 contas acabam.</li>
-        </ul>
-      </description>
-    </release>
-    <release version="1.6.3" date="2026-11-10">
-      <description>
-        <p>
-          Correções do relato depois da 1.6.2: bandeja, janela de espera e OneDrive.
-        </p>
-        <ul>
-          <li>No Windows apareciam dois ícones na área de notificação: o aplicativo montava a bandeja e a configuração criava outra.</li>
-          <li>A janela de espera da autorização agora mostra o tempo decorrido e tem Cancelar que funciona, em vez de deixar a janela presa até o fim do prazo.</li>
-          <li>A autorização do OneDrive passou a ser feita pelo próprio BrisaSync: a última página é a do aplicativo, e não mais a do rclone.</li>
-          <li>O cartão Contas mostra o e-mail também nas contas OneDrive.</li>
-        </ul>
-      </description>
-    </release>
-    <release version="1.6.2" date="2026-11-09">
-      <description>
-        <p>
-          Três correções: conflitos, identificação da conta e Windows.
-        </p>
-        <ul>
-          <li>Conflitos lado a lado voltam a aparecer na aba Conflitos: o motor de sincronização guardava as duas versões com nomes que o app não reconhecia (.conflict1/.conflict2) e a aba dizia "Nenhum conflito".</li>
-          <li>O cartão Contas e o cartão Armazenamento passam a mostrar o e-mail da conta, em vez de só o nome "Google Drive 1".</li>
-          <li>No Windows, conectar uma conta abre o navegador em vez do Explorer: o app entregava o endereço ao Explorer, que não é o programa padrão para endereços.</li>
-        </ul>
-      </description>
-    </release>
-    <release version="1.6.1" date="2026-11-08">
-      <description>
-        <p>
-          Correção: conectar uma conta Google volta a funcionar.
-        </p>
-        <ul>
-          <li>A troca do código de autorização falhava com "error sending request for url": o cliente HTTP do app estava compilado sem suporte a HTTPS.</li>
-          <li>As raízes de confiança agora viajam dentro do binário, então o HTTPS funciona também dentro do sandbox do Flatpak.</li>
-          <li>Os erros da autorização passam a seguir o idioma do app e a mostrar a causa real (DNS, TLS, rede) em vez de só "error sending request".</li>
-        </ul>
-      </description>
-    </release>
-    <release version="1.6.0" date="2026-11-08">
-      <description>
-        <p>
-          A autorização do Google agora acontece dentro do BrisaSync.
-        </p>
-        <ul>
-          <li>Ao conectar uma conta, o navegador termina numa página do BrisaSync (“Conta conectada”), e não mais na página do rclone.</li>
-          <li>O retorno da autorização é recebido pelo próprio aplicativo, com um identificador sorteado a cada tentativa.</li>
-          <li>O token é criado pelo app e entregue ao motor de sincronização já pronto, sem a etapa interativa do rclone.</li>
-        </ul>
-      </description>
-    </release>
-    <release version="1.5.1" date="2026-11-08">
-      <description>
-        <p>
-          Correção: o que nasce fora da janela também fala inglês.
-        </p>
-        <ul>
-          <li>O menu da bandeja (Abrir / Sincronizar agora / Sair) passa a seguir o
-            idioma escolhido, na hora.</li>
-          <li>As notificações do sistema e o registro de atividade — títulos e
-            detalhes — também.</li>
-        </ul>
-      </description>
-    </release>
-    <release version="1.5.0" date="2026-11-08">
-      <description>
-        <p>
-          A interface agora fala inglês também, com troca na hora.
-        </p>
-        <ul>
-          <li>Em Ajustes → Sistema → Idioma há "Português" e "English"; a escolha
-            vale na hora, sem reiniciar, e fica salva.</li>
-          <li>O português continua o padrão: quem já usa o app não vê nada mudar.</li>
-          <li>Datas, números e "há 5 min" também seguem o idioma escolhido.</li>
-        </ul>
-      </description>
-    </release>
-    <release version="1.4.0" date="2026-11-04">
-      <description>
-        <p>
-          Doações via Pix, para quem quiser ajudar a manter o projeto.
-        </p>
-        <ul>
-          <li>Em Ajustes, o cartão "Ajude a manter o projeto" abre um diálogo com
-            o QR code do Pix e o botão de copiar o código para colar no app do
-            banco.</li>
-          <li>A contribuição é voluntária: nenhum recurso do app depende dela, e
-            nenhum dado sai do computador por causa disso.</li>
-        </ul>
-      </description>
-    </release>
-    <release version="1.3.0" date="2026-11-04">
-      <description>
-        <p>
-          O app passa a se chamar BrisaSync, com ícone novo e a bandeja
-          mostrando o estado da sincronização.
-        </p>
-        <ul>
-          <li>Ícone e logo novos, incluindo versões para o tema claro e o escuro.</li>
-          <li>A bandeja mostra o estado: parado, sincronizando, em dia, pausado,
-            com erro ou sem o motor — e troca a cor do traço conforme o tema do
-            painel.</li>
-          <li>O pacote do Linux mudou de nome (<code>nuvem</code> →
-            <code>nuvem-sync</code>) junto com a marca; o instalador substitui a
-            versão antiga sem deixar dois apps instalados.</li>
-        </ul>
-      </description>
-    </release>
-    <release version="1.2.2" date="2026-11-02">
-      <description>
-        <p>
-          Limpeza do cabeçalho: saiu o avatar decorativo que não fazia nada.
-        </p>
-        <ul>
-          <li>O círculo com a letra "N" no canto superior direito foi removido
-            — ele parecia um perfil de usuário, mas o BrisaSync não tem conta nem
-            clique nenhum ali.</li>
-        </ul>
-      </description>
-    </release>
-    <release version="1.2.1" date="2026-10-31">
-      <description>
-        <p>
-          Correções depois do primeiro uso no Windows e de uma pasta esvaziada
-          na nuvem.
-        </p>
-        <ul>
-          <li>Fim das janelas de console piscando no Windows ao navegar pelo app.</li>
-          <li>A sincronização é barrada quando um dos lados está vazio e o outro
-            não: antes ela apagaria o lado cheio, agora avisa e deixa o erro
-            clicável para ressincronizar.</li>
-          <li>Cada conta mostra qual projeto OAuth a autorizou.</li>
-        </ul>
-      </description>
-    </release>
-    <release version="1.2.0" date="2026-10-30">
-      <description>
-        <p>
-          O Google Drive passa a usar o projeto OAuth do próprio BrisaSync, sem a
-          fila do projeto compartilhado do rclone: 3 arquivos pequenos subiram
-          em 4,4 s em vez de 22 s, sem nenhum "Rate limited".
-        </p>
-        <ul>
-          <li>Ajustes → Avançado mostra qual projeto OAuth está em uso.</li>
-          <li>Suas credenciais continuam ganhando do projeto do app.</li>
-          <li>Política de privacidade e guia do projeto OAuth no repositório.</li>
-        </ul>
-      </description>
-    </release>
-    <release version="1.1.0" date="2026-10-30">
-      <description>
-        <p>Diagnóstico e atualização:</p>
-        <ul>
-          <li>Relatório de diagnóstico em um clique (contas, pastas, ajustes e últimos erros, sem segredos)</li>
-          <li>Aviso de nova versão publicada, com atalho para baixar</li>
-        </ul>
-      </description>
-    </release>
-    <release version="1.0.0" date="2026-10-30">
-      <description>
-        <p>Primeira versão estável:</p>
-        <ul>
-          <li>Google Drive e OneDrive com sincronização bidirecional (bisync)</li>
-          <li>Progresso, atividade por arquivo e resolução de conflitos</li>
-          <li>Cota por conta, limites de banda e regras de ignorar</li>
-          <li>Bandeja do sistema com ícone simbólico e início automático</li>
-          <li>Credenciais OAuth próprias do Google em Ajustes → Avançado</li>
-          <li>Painel do rclone protegido por senha sorteada a cada execução</li>
-          <li>Estado local gravado com permissão de dono e recuperação de arquivo corrompido</li>
         </ul>
       </description>
     </release>

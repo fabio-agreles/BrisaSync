@@ -231,6 +231,8 @@ const EN: Record<string, string> = {
 
   // ---- paleta de comandos ----------------------------------------------
   "Ir para": "Go to",
+  Geral: "General",
+  "Contas e Avançado": "Accounts & Advanced",
   "Sincronização": "Sync",
   "Sistema": "System",
   "Sincronizar agora": "Sync now",
@@ -526,6 +528,12 @@ const EN: Record<string, string> = {
   "Aplicado na próxima sincronização.": "Applied on the next sync.",
   "Salvar limites": "Save limits",
   "Regras de ignorar": "Ignore rules",
+  "Versão de teste: pode ter falhas.": "Test version: it may have bugs.",
+  "Versão de teste: pode ter falhas. Se algo der errado, conte em github.com/fabio-agreles/BrisaSync/issues.":
+    "Test version: it may have bugs. If something goes wrong, tell us at github.com/fabio-agreles/BrisaSync/issues.",
+  "Valem para todas as pastas. Ao mudar as regras, a próxima sincronização de cada pasta confere tudo de novo — pode demorar mais que o normal.":
+    "They apply to every folder. When the rules change, each folder's next sync checks everything again — it may take longer than usual.",
+  "Adicionar regra": "Add rule",
   "Remover regra {regra}": "Remove rule {regra}",
   "nova regra, ex.: *.iso": "new rule, e.g.: *.iso",
   "Nova regra de ignorar": "New ignore rule",

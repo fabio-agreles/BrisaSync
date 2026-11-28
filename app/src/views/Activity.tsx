@@ -88,6 +88,7 @@ export function Activity({
           <button
             key={item.id}
             className={`chip ${filter === item.id ? "active" : ""}`}
+            aria-pressed={filter === item.id}
             onClick={() => setFilter(item.id)}
           >
             {t(item.label)}

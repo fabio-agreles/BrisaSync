@@ -18,22 +18,20 @@ jobs:
             args: ""
           - platform: windows-latest
             args: ""
-          - platform: macos-latest
-            args: "--target universal-apple-darwin"
 
     runs-on: ${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: app/package-lock.json
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          toolchain: stable
 
       - name: Install Linux dependencies
         if: matrix.platform == 'ubuntu-22.04'
@@ -50,16 +48,6 @@ jobs:
         if: matrix.platform == 'ubuntu-22.04'
         run: bash scripts/fetch-rclone.sh 1.75.2 linux
 
-      - name: Fetch bundled rclone (macOS)
-        working-directory: app
-        if: matrix.platform == 'macos-latest'
-        run: |
-          mkdir -p src-tauri/resources
-          curl -fsSL -o /tmp/rclone.zip "https://downloads.rclone.org/v1.75.2/rclone-v1.75.2-osx-arm64.zip"
-          unzip -q /tmp/rclone.zip -d /tmp/rclone-osx
-          cp /tmp/rclone-osx/rclone-v1.75.2-osx-arm64/rclone src-tauri/resources/rclone
-          chmod +x src-tauri/resources/rclone
-
       - name: Fetch bundled rclone (Windows)
         working-directory: app
         if: matrix.platform == 'windows-latest'
@@ -67,27 +55,65 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path src-tauri/resources | Out-Null
           Invoke-WebRequest -Uri "https://downloads.rclone.org/v1.75.2/rclone-v1.75.2-windows-amd64.zip" -OutFile "$env:TEMP\rclone.zip"
+          # Mesmo hash fixado em scripts/fetch-rclone.sh (SHA256SUMS assinado do rclone).
+          $esperado = "8a9db2bad1dc79a65b3348fd857069598e2aab7cf4d118b77b1df23055aff818"
+          $obtido = (Get-FileHash -Algorithm SHA256 "$env:TEMP\rclone.zip").Hash.ToLower()
+          if ($obtido -ne $esperado) { throw "SHA256 do rclone não confere: $obtido" }
           Expand-Archive -Path "$env:TEMP\rclone.zip" -DestinationPath "$env:TEMP\rclone-win" -Force
           Copy-Item "$env:TEMP\rclone-win\rclone-v1.75.2-windows-amd64\rclone.exe" "src-tauri/resources/rclone.exe" -Force
 
-      - uses: tauri-apps/tauri-action@v0
+      - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # Credenciais OAuth do BrisaSync (opcionais): sem os secrets, o Google usa
+          # o projeto do rclone e o Dropbox fica sem app próprio, como antes.
+          BRISASYNC_GOOGLE_CLIENT_ID: ${{ secrets.BRISASYNC_GOOGLE_CLIENT_ID }}
+          BRISASYNC_GOOGLE_CLIENT_SECRET: ${{ secrets.BRISASYNC_GOOGLE_CLIENT_SECRET }}
+          BRISASYNC_DROPBOX_CLIENT_ID: ${{ secrets.BRISASYNC_DROPBOX_CLIENT_ID }}
+          BRISASYNC_DROPBOX_CLIENT_SECRET: ${{ secrets.BRISASYNC_DROPBOX_CLIENT_SECRET }}
         with:
           projectPath: app
           tagName: ${{ github.ref_name }}
           releaseName: "BrisaSync ${{ github.ref_name }}"
-          releaseBody: "Veja as notas da versão no repositório."
-          releaseDraft: true
-          prerelease: false
-          args: ${{ matrix.args }}
+          releaseBody: "${{ contains(github.ref_name, '-') && 'Versão de teste (beta): pode ter falhas. Relate problemas em https://github.com/fabio-agreles/BrisaSync/issues. A versão estável continua sendo a última release sem sufixo.' || 'Veja as notas da versão no repositório.' }}"
+          # Tag com sufixo (v1.2.0-beta.1, -rc.1) sai publicada como pré-release:
+          # o GitHub não a considera "latest", então o atualizador de quem usa a
+          # versão estável não a oferece. Versões estáveis seguem como rascunho.
+          releaseDraft: ${{ !contains(github.ref_name, '-') }}
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          # O RPM não aceita "-" na versão: em pré-release ele sai no passo seguinte.
+          args: ${{ matrix.platform == 'ubuntu-22.04' && contains(github.ref_name, '-') && '--bundles deb,appimage' || matrix.args }}
+
+      # RPM de pré-release, na convenção do Fedora: v1.2.0-beta.1 vira versão
+      # 1.2.0 com release 0.beta.1 (fica antes da 1.2.0-1 final no dnf). Só a
+      # versão do pacote muda; o app continua se apresentando como 1.2.0-beta.1.
+      - name: Build RPM (pré-release)
+        if: matrix.platform == 'ubuntu-22.04' && contains(github.ref_name, '-')
+        working-directory: app
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Credenciais OAuth do BrisaSync (opcionais): sem os secrets, o Google usa
+          # o projeto do rclone e o Dropbox fica sem app próprio, como antes.
+          BRISASYNC_GOOGLE_CLIENT_ID: ${{ secrets.BRISASYNC_GOOGLE_CLIENT_ID }}
+          BRISASYNC_GOOGLE_CLIENT_SECRET: ${{ secrets.BRISASYNC_GOOGLE_CLIENT_SECRET }}
+          BRISASYNC_DROPBOX_CLIENT_ID: ${{ secrets.BRISASYNC_DROPBOX_CLIENT_ID }}
+          BRISASYNC_DROPBOX_CLIENT_SECRET: ${{ secrets.BRISASYNC_DROPBOX_CLIENT_SECRET }}
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          nucleo="${tag%%-*}"
+          pre="${tag#*-}"
+          config=$(printf '{"version":"%s","bundle":{"createUpdaterArtifacts":false,"linux":{"rpm":{"release":"0.%s"}}}}' "$nucleo" "$pre")
+          npx tauri build --bundles rpm --config "$config"
+          gh release upload "$GITHUB_REF_NAME" src-tauri/target/release/bundle/rpm/*.rpm --clobber
 
   flatpak:
+    # Sobe o .flatpak para a release que o job `build` cria: precisa esperar.
+    needs: build
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install Flatpak and runtimes
         run: |
@@ -102,8 +128,30 @@ jobs:
             org.freedesktop.Sdk.Extension.golang//25.08
 
       - name: Build Flatpak bundle
+        env:
+          # Credenciais OAuth do BrisaSync (opcionais): sem os secrets, o Google usa
+          # o projeto do rclone e o Dropbox fica sem app próprio, como antes.
+          BRISASYNC_GOOGLE_CLIENT_ID: ${{ secrets.BRISASYNC_GOOGLE_CLIENT_ID }}
+          BRISASYNC_GOOGLE_CLIENT_SECRET: ${{ secrets.BRISASYNC_GOOGLE_CLIENT_SECRET }}
+          BRISASYNC_DROPBOX_CLIENT_ID: ${{ secrets.BRISASYNC_DROPBOX_CLIENT_ID }}
+          BRISASYNC_DROPBOX_CLIENT_SECRET: ${{ secrets.BRISASYNC_DROPBOX_CLIENT_SECRET }}
         run: |
-          flatpak-builder --user --disable-rofiles-fuse --force-clean --repo=flatpak-repo builddir app/flatpak/app.brisasync.BrisaSync.json
+          # flatpak-builder não tem --env: as credenciais entram pelo
+          # build-options.env de uma cópia do manifesto (como no build-flatpak.sh).
+          python3 - <<'PY'
+          import json, os
+          origem = "app/flatpak/app.brisasync.BrisaSync.json"
+          manifesto = json.load(open(origem))
+          for modulo in manifesto["modules"]:
+              if isinstance(modulo, dict) and modulo.get("name") == "brisasync":
+                  env = modulo["build-options"].setdefault("env", {})
+                  for par in (("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"), ("DROPBOX_CLIENT_ID", "DROPBOX_CLIENT_SECRET")):
+                      chaves = ["BRISASYNC_" + nome for nome in par]
+                      if all(os.environ.get(chave) for chave in chaves):
+                          env.update({chave: os.environ[chave] for chave in chaves})
+          json.dump(manifesto, open("app/flatpak/app.brisasync.BrisaSync.build.json", "w"), indent=2)
+          PY
+          flatpak-builder --user --disable-rofiles-fuse --force-clean --repo=flatpak-repo builddir app/flatpak/app.brisasync.BrisaSync.build.json
           flatpak build-bundle flatpak-repo "BrisaSync-${{ github.ref_name }}-x86_64.flatpak" app.brisasync.BrisaSync
 
       - name: Upload Flatpak to Release

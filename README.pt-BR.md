@@ -26,10 +26,10 @@ Baixe em [Releases](https://github.com/fabio-agreles/BrisaSync/releases/latest):
 | Pacote | Para |
 | --- | --- |
 | `BrisaSync_x.y.z_amd64.deb` | Debian, Ubuntu, Mint — `sudo apt install ./*.deb` |
+| `BrisaSync-x.y.z-1.x86_64.rpm` | Fedora, RHEL, openSUSE — `sudo dnf install ./*.rpm` |
 | `BrisaSync_x.y.z_amd64.AppImage` | Qualquer Linux, sem instalar (usa o WebKitGTK do sistema) |
-| `BrisaSync-x.y.z-x86_64.flatpak` | Flatpak (`app.brisasync.BrisaSync`), isolado |
+| `BrisaSync-vx.y.z-x86_64.flatpak` | Flatpak (`app.brisasync.BrisaSync`), isolado |
 | `BrisaSync_x.y.z_x64-setup.exe` | Windows 10/11 (instalador NSIS, sem assinatura digital) |
-| `BrisaSync-x.y.z-windows-x64.zip` | Windows 10/11 portátil, sem instalar |
 
 O rclone vai dentro de todos os pacotes: não é preciso instalá-lo separadamente.
 

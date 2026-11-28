@@ -449,6 +449,25 @@
     background: var(--surface-soft);
   }
 
+  /* Aviso da versão beta */
+  .beta-note {
+    margin: 0 0 22px;
+    padding: 16px 20px;
+    border: 1px solid var(--warn-line);
+    border-radius: 12px;
+    background: var(--warn-bg);
+  }
+  .beta-note strong { display: block; margin-bottom: 4px; }
+  .beta-note p { margin: 0; color: var(--muted); }
+  .beta-note a { font-weight: 600; }
+  .beta-link {
+    display: inline-block;
+    margin: 16px 0 12px;
+    font-size: 0.92rem;
+    font-weight: 600;
+    color: #fde68a;
+  }
+
   /* Downloads */
   .dl-grid {
     display: grid;
@@ -651,6 +670,7 @@
           <a class="btn btn-hero-primary" href="#baixar" data-i18n="hero_cta_dl">Download BrisaSync 1.1.0</a>
           <a class="btn btn-hero-secondary" href="https://github.com/fabio-agreles/BrisaSync" data-i18n="hero_cta_gh">View source on GitHub</a>
         </div>
+        <a class="beta-link" href="#beta" data-i18n="hero_beta">Beta 1.2.0 available for testing →</a>
         <div class="provider-strip">
           <span data-i18n="hero_providers">Providers:</span>
           <span class="provider-chip">Google Drive</span>
@@ -784,6 +804,10 @@
   <section id="baixar">
     <h2 data-i18n="dl_title">Download for Linux and Windows</h2>
     <p class="section-lead" data-i18n="dl_lead">Pick the package for your system from release v1.1.0. rclone is already bundled.</p>
+    <div class="beta-note" id="beta">
+      <strong data-i18n="beta_title">Beta version 1.2.0-beta.1 available for testing</strong>
+      <p data-i18n="beta_p">Fixes ignore rules and excluded folders (they now really apply), adds PKCE to Google and Microsoft sign-in, and reorganizes Settings into tabs. It may still have bugs: use it if you want to help test, and <a href="https://github.com/fabio-agreles/BrisaSync/issues">report problems</a>. <a href="https://github.com/fabio-agreles/BrisaSync/releases/tag/v1.2.0-beta.1">Download the beta on GitHub</a>. The stable version below remains 1.1.0.</p>
+    </div>
     <div class="dl-grid">
       <div class="dl-card">
         <div>
@@ -834,16 +858,6 @@
           <a class="btn btn-primary" href="https://github.com/fabio-agreles/BrisaSync/releases/download/v1.1.0/BrisaSync_1.1.0_x64-setup.exe" data-i18n="dl_win_btn">Download installer (.exe)</a>
         </div>
         <code class="cmd">BrisaSync_1.1.0_x64-setup.exe</code>
-      </div>
-      <div class="dl-card">
-        <div>
-          <h3>macOS</h3>
-          <p data-i18n="dl_mac_p">Universal <code>.dmg</code> for Apple Silicon and Intel Macs.</p>
-        </div>
-        <div class="dl-actions">
-          <a class="btn btn-primary" href="https://github.com/fabio-agreles/BrisaSync/releases/download/v1.1.0/BrisaSync_1.1.0_universal.dmg" data-i18n="dl_mac_btn">Download .dmg</a>
-        </div>
-        <code class="cmd">BrisaSync_1.1.0_universal.dmg</code>
       </div>
     </div>
 
@@ -904,6 +918,9 @@
       hero_title: 'Lightweight two-way sync for your cloud folders',
       hero_lead: 'BrisaSync keeps Linux and Windows directories in continuous sync with Google Drive, OneDrive, Dropbox, and Nextcloud — directly from your computer, with no intermediary server and zero telemetry.',
       hero_cta_dl: 'Download BrisaSync 1.1.0',
+      hero_beta: 'Beta 1.2.0 available for testing →',
+      beta_title: 'Beta version 1.2.0-beta.1 available for testing',
+      beta_p: 'Fixes ignore rules and excluded folders (they now really apply), adds PKCE to Google and Microsoft sign-in, and reorganizes Settings into tabs. It may still have bugs: use it if you want to help test, and <a href="https://github.com/fabio-agreles/BrisaSync/issues">report problems</a>. <a href="https://github.com/fabio-agreles/BrisaSync/releases/tag/v1.2.0-beta.1">Download the beta on GitHub</a>. The stable version below remains 1.1.0.',
       hero_cta_gh: 'View source on GitHub',
       hero_providers: 'Providers:',
       panel_status_title: 'All up to date',
@@ -957,8 +974,6 @@
       dl_lead: 'Pick the package for your system from release v1.1.0. rclone is already bundled.',
       dl_rpm_p: '<code>.rpm</code> package for Fedora, RHEL, and openSUSE.',
       dl_rpm_btn: 'Download .rpm',
-      dl_mac_p: 'Universal <code>.dmg</code> for Apple Silicon and Intel Macs.',
-      dl_mac_btn: 'Download .dmg',
       dl_deb_p: 'Native <code>.deb</code> package with system tray integration.',
       dl_deb_btn: 'Download .deb',
       dl_app_t: 'Any Linux',
@@ -966,9 +981,8 @@
       dl_app_btn: 'Download AppImage',
       dl_flat_p: 'Sandboxed package (<code>app.brisasync.BrisaSync</code>).',
       dl_flat_btn: 'Download .flatpak',
-      dl_win_p: 'Windows installer (<code>-setup.exe</code>) or portable <code>.zip</code> build.',
+      dl_win_p: 'Windows installer (<code>-setup.exe</code>) with signed auto-updater.',
       dl_win_btn: 'Download installer (.exe)',
-      dl_win_zip_btn: 'Portable .zip',
       dl_notice: '<strong>About the Google warning when connecting:</strong> the default OAuth project is currently undergoing Google verification and has a 100-account cap. If you hit the limit, you can enter your own Google Cloud credentials under <strong>Settings → Advanced</strong>.',
       pix_title: 'Support the project via Pix',
       pix_lead: 'BrisaSync is free and open source. If it helps your daily workflow, consider supporting development.',
@@ -996,6 +1010,9 @@
       hero_title: 'Sincronização bidirecional leve para suas pastas na nuvem',
       hero_lead: 'O BrisaSync mantém diretórios do Linux e do Windows em sincronia contínua com Google Drive, OneDrive, Dropbox e Nextcloud — direto do seu computador, sem servidor intermediário e sem telemetria.',
       hero_cta_dl: 'Baixar BrisaSync 1.1.0',
+      hero_beta: 'Beta 1.2.0 disponível para teste →',
+      beta_title: 'Versão beta 1.2.0-beta.1 disponível para teste',
+      beta_p: 'Corrige as regras de ignorar e as pastas excluídas (agora valem de fato), traz PKCE no login do Google e da Microsoft e organiza os Ajustes em abas. Ainda pode ter falhas: use se quiser ajudar a testar e <a href="https://github.com/fabio-agreles/BrisaSync/issues">conte o que encontrar</a>. <a href="https://github.com/fabio-agreles/BrisaSync/releases/tag/v1.2.0-beta.1">Baixar a beta no GitHub</a>. A versão estável abaixo continua sendo a 1.1.0.',
       hero_cta_gh: 'Ver código no GitHub',
       hero_providers: 'Provedores:',
       panel_status_title: 'Tudo em dia',
@@ -1049,8 +1066,6 @@
       dl_lead: 'Escolha o pacote adequado para o seu sistema na release v1.1.0. O rclone já vai embutido.',
       dl_rpm_p: 'Pacote <code>.rpm</code> para Fedora, RHEL e openSUSE.',
       dl_rpm_btn: 'Baixar .rpm',
-      dl_mac_p: 'Imagem <code>.dmg</code> universal para Macs Apple Silicon e Intel.',
-      dl_mac_btn: 'Baixar .dmg',
       dl_deb_p: 'Pacote nativo <code>.deb</code> com integração à bandeja.',
       dl_deb_btn: 'Baixar .deb',
       dl_app_t: 'Qualquer Linux',
@@ -1058,9 +1073,8 @@
       dl_app_btn: 'Baixar AppImage',
       dl_flat_p: 'Pacote isolado (<code>app.brisasync.BrisaSync</code>).',
       dl_flat_btn: 'Baixar .flatpak',
-      dl_win_p: 'Instalador para Windows (<code>-setup.exe</code>) ou versão portátil <code>.zip</code>.',
+      dl_win_p: 'Instalador para Windows (<code>-setup.exe</code>) com atualização automática assinada.',
       dl_win_btn: 'Baixar instalador (.exe)',
-      dl_win_zip_btn: 'Portátil .zip',
       dl_notice: '<strong>Sobre o aviso do Google ao conectar:</strong> o projeto OAuth padrão ainda não passou pela verificação do Google e possui teto de 100 contas. Se atingir o limite, você pode cadastrar suas próprias credenciais do Google Cloud em <strong>Ajustes → Avançado</strong>.',
       pix_title: 'Apoie o projeto via Pix',
       pix_lead: 'O BrisaSync é gratuito e de código aberto. Se ele ajuda no seu dia a dia, considere apoiar o desenvolvimento.',

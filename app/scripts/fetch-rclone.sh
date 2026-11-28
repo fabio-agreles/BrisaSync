@@ -6,6 +6,10 @@
 # arquivo da plataforma alvo; o Flatpak monta o seu próprio
 # (`flatpak/app.brisasync.BrisaSync.json`).
 #
+# Cada zip é conferido contra o SHA256 fixado abaixo (tirado do SHA256SUMS
+# assinado em https://downloads.rclone.org/v<versão>/SHA256SUMS). Para outra
+# versão, passe o hash em RCLONE_SHA256 — sem ele o script se recusa a seguir.
+#
 # Uso: scripts/fetch-rclone.sh [versão] [linux|windows|todos]
 set -euo pipefail
 
@@ -15,9 +19,23 @@ alvo="${2:-todos}"
 recursos="${BRISASYNC_RESOURCES:-$root/src-tauri/resources}"
 mkdir -p "$recursos"
 
+# SHA256 dos zips oficiais do rclone v1.75.2.
+declare -A sha_fixado=(
+  [1.75.2-linux-amd64]=349ac8fba6ff65d6247043f1750cdcb518ec5d500ef91463a10d37c0ccdf3702
+  [1.75.2-windows-amd64]=8a9db2bad1dc79a65b3348fd857069598e2aab7cf4d118b77b1df23055aff818
+)
+
+sha256_de() { sha256sum "$1" | cut -d' ' -f1; }
+
 baixar() {
   local sistema="$1" destino="$2"
   local pasta="rclone-v$versao-$sistema-amd64"
+  local esperado="${RCLONE_SHA256:-${sha_fixado[$versao-$sistema-amd64]:-}}"
+
+  if [[ -z "$esperado" ]]; then
+    echo "fetch-rclone: sem SHA256 conhecido para $pasta.zip; defina RCLONE_SHA256" >&2
+    return 1
+  fi
 
   if [[ -f "$destino" ]]; then
     echo "fetch-rclone: $destino já existe"
@@ -31,6 +49,16 @@ baixar() {
   if ! curl -fsSL -o "$tmp/rclone.zip" "https://downloads.rclone.org/v$versao/$pasta.zip"; then
     rm -rf "$tmp"
     echo "fetch-rclone: não consegui baixar $pasta.zip" >&2
+    return 1
+  fi
+
+  local obtido
+  obtido="$(sha256_de "$tmp/rclone.zip")"
+  if [[ "$obtido" != "$esperado" ]]; then
+    rm -rf "$tmp"
+    echo "fetch-rclone: SHA256 não confere para $pasta.zip" >&2
+    echo "  esperado: $esperado" >&2
+    echo "  obtido:   $obtido" >&2
     return 1
   fi
 

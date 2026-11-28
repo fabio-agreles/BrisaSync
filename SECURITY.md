@@ -39,7 +39,11 @@ Você será avisado quando a correção sair e, se quiser, será creditado na no
 ## Práticas do projeto
 
 - Dependências travadas em `Cargo.lock`; o Flatpak usa fontes vendorizadas com verificação de checksum (`app/flatpak/cargo-sources.json`).
-- CI em cada push: `tsc`, checagem de i18n, `clippy --all-targets -D warnings` e testes; build de release por workflow com os pacotes publicados no GitHub.
-- Nenhum segredo no repositório: o `client_secret` do OAuth não vai para o binário e os segredos de build ficam nos *repository secrets*.
+- O rclone embutido nos pacotes `.deb`, AppImage e Windows é conferido contra um SHA256 fixado (`app/scripts/fetch-rclone.sh` e o workflow de release), tirado do `SHA256SUMS` assinado do rclone; o Flatpak compila o rclone de um tarball também com SHA256 fixado.
+- As GitHub Actions dos workflows são fixadas por SHA de commit, não por tag.
+- CI em cada push para a `main` e em cada pull request: `tsc`, checagem de i18n, `clippy --all-targets -D warnings` e testes; build de release por workflow com os pacotes publicados no GitHub.
+- Nenhum segredo no repositório: as credenciais OAuth do projeto ficam em `app/.env.oauth` (fora do git) e nos *repository secrets* do CI. O `client_secret` do Google vai embutido no binário quando o build tem essas variáveis — para app instalado o Google não o trata como confidencial (o próprio rclone publica o dele).
+- Autorizações (Google, Microsoft, Dropbox) feitas pelo app com retorno local (`127.0.0.1`/`localhost`), `state` sorteado e PKCE S256: um programa que intercepte o código não consegue trocá-lo por um token sem o verificador, que nunca sai do processo.
+- `settings.json` e o relatório de diagnóstico são criados já com modo `0600` no Linux; o `rclone.conf` também fica `0600` (gravado pelo rclone).
 - Nenhuma telemetria. O relatório de diagnóstico é gerado localmente e só sai se quem usa decidir enviar; ele nunca inclui tokens ou senhas.
 - A política de privacidade e as práticas de dados estão em [`PRIVACIDADE.md`](PRIVACIDADE.md).

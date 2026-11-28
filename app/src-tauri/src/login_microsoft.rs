@@ -22,7 +22,8 @@ use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::net::TcpListener;
 
-use crate::login_google::{
+use crate::login_comum::PRAZO_DO_NAVEGADOR;
+use crate::login_comum::{
     agora_em_segundos, campo, campos_da_consulta, cancelada, consulta_do_pedido, falha,
     ler_pedido, motivo, pagina_de_erro, pagina_de_sucesso, responder, rfc3339, sorteio,
 };
@@ -67,15 +68,14 @@ const URL_TOKEN: &str = "https://login.microsoftonline.com/common/oauth2/v2.0/to
 /// `offline_access` é o que garante o `refresh_token`.
 const ESCOPOS: &str = "offline_access Files.ReadWrite.All User.Read";
 
-const PRAZO_DO_NAVEGADOR: Duration = Duration::from_secs(600);
-
 /// Autoriza uma conta Microsoft e devolve o token no formato que o
 /// `rclone.conf` guarda (o mesmo JSON que o `rclone authorize` produziria).
 pub async fn autorizar() -> AppResult<Value> {
-    crate::login_google::limpar_cancelamento();
+    crate::login_comum::limpar_cancelamento();
     let estado = sorteio(16)?;
+    let (verificador, desafio) = crate::login_comum::par_pkce()?;
     let ouvintes = abrir_porta().await?;
-    let endereco = endereco_de_autorizacao(&estado);
+    let endereco = endereco_de_autorizacao(&estado, &desafio);
 
     crate::commands::abrir_endereco(&endereco).map_err(|erro| {
         falha(
@@ -85,18 +85,20 @@ pub async fn autorizar() -> AppResult<Value> {
     })?;
 
     let codigo = esperar_codigo(ouvintes, &estado).await?;
-    trocar_codigo_por_token(&codigo).await
+    trocar_codigo_por_token(&codigo, &verificador).await
 }
 
 /// Monta o endereço de consentimento da Microsoft.
-pub fn endereco_de_autorizacao(estado: &str) -> String {
+pub fn endereco_de_autorizacao(estado: &str, desafio: &str) -> String {
     format!(
         "{URL_AUTORIZACAO}?client_id={}&response_type=code&redirect_uri={}\
-         &response_mode=query&scope={}&state={}&prompt=consent",
-        crate::login_google::codificar(CLIENTE),
-        crate::login_google::codificar(RETORNO),
-        crate::login_google::codificar(ESCOPOS),
-        crate::login_google::codificar(estado),
+         &response_mode=query&scope={}&state={}&prompt=consent\
+         &code_challenge={}&code_challenge_method=S256",
+        crate::login_comum::codificar(CLIENTE),
+        crate::login_comum::codificar(RETORNO),
+        crate::login_comum::codificar(ESCOPOS),
+        crate::login_comum::codificar(estado),
+        crate::login_comum::codificar(desafio),
     )
 }
 
@@ -272,13 +274,13 @@ async fn receber(ouvintes: &[TcpListener]) -> AppResult<(tokio::net::TcpStream, 
     }
 }
 
-async fn trocar_codigo_por_token(codigo: &str) -> AppResult<Value> {
-    trocar_codigo_em(URL_TOKEN, codigo).await
+async fn trocar_codigo_por_token(codigo: &str, verificador: &str) -> AppResult<Value> {
+    trocar_codigo_em(URL_TOKEN, codigo, verificador).await
 }
 
 /// Troca o código pelo token, com o endereço do serviço explícito (os testes
 /// usam uma Microsoft de mentira em `127.0.0.1`).
-async fn trocar_codigo_em(endereco: &str, codigo: &str) -> AppResult<Value> {
+async fn trocar_codigo_em(endereco: &str, codigo: &str, verificador: &str) -> AppResult<Value> {
     let resposta = reqwest::Client::new()
         .post(endereco)
         .form(&[
@@ -287,6 +289,7 @@ async fn trocar_codigo_em(endereco: &str, codigo: &str) -> AppResult<Value> {
             ("code", codigo),
             ("redirect_uri", RETORNO),
             ("grant_type", "authorization_code"),
+            ("code_verifier", verificador),
         ])
         .timeout(Duration::from_secs(45))
         .send()
@@ -408,8 +411,10 @@ mod testes {
 
     #[test]
     fn endereco_pede_os_escopos_e_o_retorno_registrado() {
-        let endereco = endereco_de_autorizacao("abc123");
+        let endereco = endereco_de_autorizacao("abc123", "desafio-xyz");
         assert!(endereco.starts_with(URL_AUTORIZACAO), "{endereco}");
+        assert!(endereco.contains("code_challenge=desafio-xyz"), "{endereco}");
+        assert!(endereco.contains("code_challenge_method=S256"), "{endereco}");
         assert!(endereco.contains(&format!("client_id={CLIENTE}")), "{endereco}");
         assert!(
             endereco.contains("redirect_uri=http%3A%2F%2Flocalhost%3A53682%2F"),
@@ -434,7 +439,7 @@ mod testes {
         )
         .await;
 
-        let token = trocar_codigo_em(&endereco, "M.R3_BAY.codigo").await.unwrap();
+        let token = trocar_codigo_em(&endereco, "M.R3_BAY.codigo", "verificador-teste").await.unwrap();
         assert_eq!(token["access_token"], "EwB.teste");
         assert_eq!(token["refresh_token"], "M.R3_BAY.teste");
         assert_eq!(token["token_type"], "Bearer");
@@ -455,7 +460,7 @@ mod testes {
         )
         .await;
 
-        let erro = trocar_codigo_em(&endereco, "codigo")
+        let erro = trocar_codigo_em(&endereco, "codigo", "verificador-teste")
             .await
             .unwrap_err()
             .to_string();
@@ -473,7 +478,7 @@ mod testes {
         )
         .await;
 
-        let erro = trocar_codigo_em(&endereco, "codigo")
+        let erro = trocar_codigo_em(&endereco, "codigo", "verificador-teste")
             .await
             .unwrap_err()
             .to_string();
