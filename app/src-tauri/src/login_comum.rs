@@ -307,3 +307,63 @@ pub(crate) fn data_civil(dias: i64) -> (i64, u32, u32) {
     } as u32;
     (if mes <= 2 { ano + 1 } else { ano }, mes, dia)
 }
+
+/// Par PKCE (RFC 7636, método S256): o verificador fica só no app e vai na
+/// troca do código; o desafio vai no endereço de consentimento. Com o
+/// `client_secret` de app instalado sendo público, é o PKCE que impede outro
+/// programa que intercepte o código de trocá-lo por um token.
+pub(crate) fn par_pkce() -> AppResult<(String, String)> {
+    // 32 bytes em hex = 64 caracteres, dentro dos 43–128 que a RFC pede.
+    let verificador = sorteio(32)?;
+    let desafio = desafio_pkce(&verificador);
+    Ok((verificador, desafio))
+}
+
+/// `BASE64URL_NO_PAD(SHA256(verificador))`.
+pub(crate) fn desafio_pkce(verificador: &str) -> String {
+    use sha2::{Digest, Sha256};
+    base64url_sem_padding(&Sha256::digest(verificador.as_bytes()))
+}
+
+fn base64url_sem_padding(bytes: &[u8]) -> String {
+    const ALFABETO: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut saida = String::with_capacity((bytes.len() * 4).div_ceil(3));
+    for bloco in bytes.chunks(3) {
+        let b0 = bloco[0] as u32;
+        let b1 = if bloco.len() > 1 { bloco[1] as u32 } else { 0 };
+        let b2 = if bloco.len() > 2 { bloco[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        saida.push(ALFABETO[((n >> 18) & 0x3f) as usize] as char);
+        saida.push(ALFABETO[((n >> 12) & 0x3f) as usize] as char);
+        if bloco.len() > 1 {
+            saida.push(ALFABETO[((n >> 6) & 0x3f) as usize] as char);
+        }
+        if bloco.len() > 2 {
+            saida.push(ALFABETO[(n & 0x3f) as usize] as char);
+        }
+    }
+    saida
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    /// Vetor do apêndice B da RFC 7636.
+    #[test]
+    fn desafio_pkce_segue_a_rfc_7636() {
+        assert_eq!(
+            desafio_pkce("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+    }
+
+    #[test]
+    fn par_pkce_tem_tamanho_valido_e_muda_a_cada_vez() {
+        let (verificador, desafio) = par_pkce().unwrap();
+        assert!((43..=128).contains(&verificador.len()));
+        assert_eq!(desafio, desafio_pkce(&verificador));
+        assert_ne!(par_pkce().unwrap().0, verificador);
+    }
+}

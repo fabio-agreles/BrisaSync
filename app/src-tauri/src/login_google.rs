@@ -42,9 +42,10 @@ const URL_CONTA: &str = "https://www.googleapis.com/drive/v3/about";
 pub async fn autorizar(client_id: &str, client_secret: &str) -> AppResult<Value> {
     limpar_cancelamento();
     let estado = sorteio(16)?;
+    let (verificador, desafio) = par_pkce()?;
     let (ouvinte, porta) = abrir_porta().await?;
     let retorno = format!("http://127.0.0.1:{porta}/");
-    let endereco = endereco_de_autorizacao(client_id, &retorno, &estado);
+    let endereco = endereco_de_autorizacao(client_id, &retorno, &estado, &desafio);
 
     // O navegador é aberto pelo app: é ele que recebe o retorno.
     crate::commands::abrir_endereco(&endereco).map_err(|erro| {
@@ -55,18 +56,25 @@ pub async fn autorizar(client_id: &str, client_secret: &str) -> AppResult<Value>
     })?;
 
     let codigo = esperar_codigo(ouvinte, &estado).await?;
-    trocar_codigo_por_token(&codigo, client_id, client_secret, &retorno).await
+    trocar_codigo_por_token(&codigo, client_id, client_secret, &retorno, &verificador).await
 }
 
 /// Monta o endereço de consentimento do Google.
-pub fn endereco_de_autorizacao(client_id: &str, retorno: &str, estado: &str) -> String {
+pub fn endereco_de_autorizacao(
+    client_id: &str,
+    retorno: &str,
+    estado: &str,
+    desafio: &str,
+) -> String {
     format!(
         "{URL_AUTORIZACAO}?client_id={}&redirect_uri={}&response_type=code&scope={}\
-         &access_type=offline&prompt=consent&include_granted_scopes=true&state={}",
+         &access_type=offline&prompt=consent&include_granted_scopes=true&state={}\
+         &code_challenge={}&code_challenge_method=S256",
         codificar(client_id),
         codificar(retorno),
         codificar(ESCOPO),
         codificar(estado),
+        codificar(desafio),
     )
 }
 
@@ -211,8 +219,9 @@ async fn trocar_codigo_por_token(
     client_id: &str,
     client_secret: &str,
     retorno: &str,
+    verificador: &str,
 ) -> AppResult<Value> {
-    trocar_codigo_em(URL_TOKEN, codigo, client_id, client_secret, retorno).await
+    trocar_codigo_em(URL_TOKEN, codigo, client_id, client_secret, retorno, verificador).await
 }
 
 /// Mesma troca, com o endereço do serviço de token explícito (os testes usam um
@@ -223,6 +232,7 @@ async fn trocar_codigo_em(
     client_id: &str,
     client_secret: &str,
     retorno: &str,
+    verificador: &str,
 ) -> AppResult<Value> {
     let resposta = reqwest::Client::new()
         .post(endereco)
@@ -232,6 +242,7 @@ async fn trocar_codigo_em(
             ("client_secret", client_secret),
             ("redirect_uri", retorno),
             ("grant_type", "authorization_code"),
+            ("code_verifier", verificador),
         ])
         .timeout(Duration::from_secs(45))
         .send()
@@ -446,8 +457,12 @@ mod testes {
             "123-abc.apps.googleusercontent.com",
             "http://127.0.0.1:53682/",
             "abc123",
+            "desafio-xyz",
         );
         assert!(endereco.starts_with("https://accounts.google.com/o/oauth2/auth?"));
+        // PKCE: o desafio vai no endereço; o verificador, só na troca do código.
+        assert!(endereco.contains("code_challenge=desafio-xyz"));
+        assert!(endereco.contains("code_challenge_method=S256"));
         assert!(endereco.contains("client_id=123-abc.apps.googleusercontent.com"));
         assert!(endereco.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A53682%2F"));
         assert!(endereco.contains("scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive"));
@@ -624,6 +639,7 @@ mod testes {
             "123-abc.apps.googleusercontent.com",
             "GOCSPX-segredo",
             "http://127.0.0.1:53682/",
+            "verificador-teste",
         )
         .await
         .unwrap();
@@ -654,6 +670,7 @@ mod testes {
             "123-abc.apps.googleusercontent.com",
             "GOCSPX-segredo",
             "http://127.0.0.1:53682/",
+            "verificador-teste",
         )
         .await
         .unwrap_err()
@@ -678,6 +695,7 @@ mod testes {
             "123-abc.apps.googleusercontent.com",
             "GOCSPX-errado",
             "http://127.0.0.1:53682/",
+            "verificador-teste",
         )
         .await
         .unwrap_err()
@@ -699,6 +717,7 @@ mod testes {
                 "123-abc.apps.googleusercontent.com",
                 "GOCSPX-segredo",
                 "http://127.0.0.1:53682/",
+                "verificador-teste",
             )
         };
 
@@ -740,7 +759,13 @@ mod testes {
             eprintln!("sem par OAuth no ambiente: nada para conferir");
             return;
         };
-        let erro = trocar_codigo_por_token("codigo-falso", &id, &segredo, "http://127.0.0.1:53682/")
+        let erro = trocar_codigo_por_token(
+            "codigo-falso",
+            &id,
+            &segredo,
+            "http://127.0.0.1:53682/",
+            "verificador-teste",
+        )
             .await
             .unwrap_err()
             .to_string();
