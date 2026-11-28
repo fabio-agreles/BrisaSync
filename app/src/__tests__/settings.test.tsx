@@ -61,6 +61,24 @@ describe("Ajustes em abas", () => {
     }
   });
 
+  it("navega entre as abas pelo teclado", () => {
+    renderizar();
+    const geral = screen.getByRole("tab", { name: "Geral" });
+    expect(geral).toHaveAttribute("tabindex", "0");
+    expect(screen.getByRole("tab", { name: "Sobre" })).toHaveAttribute("tabindex", "-1");
+    expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", "aba-geral");
+
+    fireEvent.keyDown(geral, { key: "ArrowRight" });
+    expect(screen.getByRole("tab", { name: "Sincronização" })).toHaveFocus();
+    expect(screen.getByRole("heading", { name: "Banda e regras" })).toBeInTheDocument();
+
+    fireEvent.keyDown(screen.getByRole("tab", { name: "Sincronização" }), { key: "End" });
+    expect(screen.getByRole("tab", { name: "Sobre" })).toHaveAttribute("aria-selected", "true");
+
+    fireEvent.keyDown(screen.getByRole("tab", { name: "Sobre" }), { key: "ArrowRight" });
+    expect(screen.getByRole("tab", { name: "Geral" })).toHaveFocus();
+  });
+
   it("abre direto na aba pedida (atalho do modal de nova conta)", () => {
     renderizar({ tab: "contas", nonce: 1 });
     expect(screen.getByRole("heading", { name: "Avançado · Google Drive" })).toBeInTheDocument();

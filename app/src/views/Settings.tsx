@@ -51,21 +51,48 @@ export function Settings({
   return (
     <div>
       <div className="settings-tabs" role="tablist" aria-label={t("Ajustes")}>
-        {SETTINGS_TABS.map((tab) => (
+        {SETTINGS_TABS.map((tab, indice) => (
           <button
             key={tab.id}
+            id={`aba-${tab.id}`}
             type="button"
             role="tab"
             aria-selected={activeTab === tab.id}
+            aria-controls="painel-ajustes"
+            tabIndex={activeTab === tab.id ? 0 : -1}
             className={`chip ${activeTab === tab.id ? "active" : ""}`}
             onClick={() => setActiveTab(tab.id)}
+            onKeyDown={(event) => {
+              // Padrão de abas do WAI-ARIA: setas e Home/End trocam de aba.
+              const total = SETTINGS_TABS.length;
+              const destino =
+                event.key === "ArrowRight"
+                  ? (indice + 1) % total
+                  : event.key === "ArrowLeft"
+                    ? (indice - 1 + total) % total
+                    : event.key === "Home"
+                      ? 0
+                      : event.key === "End"
+                        ? total - 1
+                        : null;
+              if (destino === null) return;
+              event.preventDefault();
+              const proxima = SETTINGS_TABS[destino].id;
+              setActiveTab(proxima);
+              document.getElementById(`aba-${proxima}`)?.focus();
+            }}
           >
             {t(tab.label)}
           </button>
         ))}
       </div>
 
-      <div className="settings-grid">
+      <div
+        className="settings-grid"
+        id="painel-ajustes"
+        role="tabpanel"
+        aria-labelledby={`aba-${activeTab}`}
+      >
         {activeTab === "geral" ? (
           <AbaGeral
             settings={settings}

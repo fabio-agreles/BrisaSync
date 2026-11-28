@@ -2098,6 +2098,10 @@ a {
   }
 }
 
+.modal:focus {
+  outline: none;
+}
+
 .modal-head {
   display: flex;
   align-items: center;
