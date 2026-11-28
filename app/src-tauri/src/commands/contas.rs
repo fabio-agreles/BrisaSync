@@ -1,0 +1,691 @@
+//! Contas: conectar, desconectar, e-mails e cota de cada nuvem.
+
+use super::*;
+
+#[tauri::command]
+pub async fn list_accounts(state: State<'_, AppState>) -> AppResult<Vec<Account>> {
+    list_accounts_inner(&state).await
+}
+
+/// Parâmetros iniciais do `config/create`.
+///
+/// No Google Drive eles trocam o projeto OAuth usado na autorização: com
+/// `client_id`/`client_secret` do usuário, a cota de “consultas por minuto” deixa
+/// de ser a do projeto compartilhado do rclone (que vive estourada) e passa a ser
+/// a de um projeto que só ele usa. A conta é autorizada de novo no navegador.
+///
+/// Precedência: credenciais do usuário (Ajustes → Avançado) > projeto do BrisaSync
+/// embutido no build > projeto compartilhado do rclone.
+pub(super) async fn parametros_do_provedor(state: &AppState, provider: &str) -> AppResult<Value> {
+    if provider != "drive" {
+        return Ok(json!({}));
+    }
+
+    let (id, secret) = {
+        let settings = state.settings.lock().await;
+        (
+            settings.drive_client_id.trim().to_string(),
+            settings.drive_client_secret.trim().to_string(),
+        )
+    };
+
+    // Par do usuário incompleto é erro (ele começou a preencher e parou no meio);
+    // par ausente cai para o projeto do BrisaSync, se o build tiver um.
+    match (id.is_empty(), secret.is_empty()) {
+        (true, true) => Ok(oauth::efetivas(("", "")).como_json()),
+        (false, false) => {
+            if !id.ends_with(oauth::SUFIXO_CLIENT_ID) {
+                return Err(AppError::new(
+                    "o client_id do Google termina em .apps.googleusercontent.com — confira se colou o valor certo.",
+                ));
+            }
+            Ok(json!({ "client_id": id, "client_secret": secret }))
+        }
+        _ => Err(AppError::new(
+            "preencha o client_id e o client_secret do Google — ou deixe os dois em branco para usar o projeto do BrisaSync.",
+        )),
+    }
+}
+
+/// Diz qual projeto OAuth está em vigor, para a interface e para o suporte.
+///
+/// Nunca devolve o `client_secret`: só a origem e o `client_id` (público).
+#[tauri::command]
+pub async fn oauth_info(state: State<'_, AppState>) -> AppResult<OAuthInfo> {
+    let (id, secret) = {
+        let settings = state.settings.lock().await;
+        (
+            settings.drive_client_id.clone(),
+            settings.drive_client_secret.clone(),
+        )
+    };
+    let credenciais = oauth::efetivas((&id, &secret));
+    Ok(OAuthInfo {
+        fonte: credenciais.fonte.id().to_string(),
+        client_id: credenciais.client_id,
+    })
+}
+
+pub(super) fn normalizar_url_nextcloud(raw_url: &str, user: &str) -> AppResult<String> {
+    let trimmed = raw_url.trim().trim_end_matches('/');
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err(AppError::new(
+            "o endereço do Nextcloud precisa começar com https:// ou http://",
+        ));
+    }
+    if trimmed.contains("/remote.php/dav") {
+        Ok(trimmed.to_string())
+    } else {
+        Ok(format!("{trimmed}/remote.php/dav/files/{}/", user.trim()))
+    }
+}
+
+#[tauri::command]
+pub async fn connect_account(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    provider: String,
+    name: String,
+    url: Option<String>,
+    user: Option<String>,
+    pass: Option<String>,
+) -> AppResult<Account> {
+    if !matches!(
+        provider.as_str(),
+        "drive" | "onedrive" | "dropbox" | "nextcloud"
+    ) {
+        return Err(AppError::new("provedor não suportado nesta versão"));
+    }
+
+    state.rclone.ensure().await?;
+
+    let existing = list_accounts_inner(&state).await?;
+    let requested = name.trim();
+    let account_name = if requested.is_empty() {
+        let base = provider_label(&provider);
+        let mut index = existing
+            .iter()
+            .filter(|account| account.provider == provider)
+            .count()
+            + 1;
+        let mut candidate = format!("{base} {index}");
+        while existing.iter().any(|account| account.name == candidate) {
+            index += 1;
+            candidate = format!("{base} {index}");
+        }
+        candidate
+    } else {
+        requested.to_string()
+    };
+
+    if existing.iter().any(|account| account.name == account_name) {
+        return Err(AppError::new(format!(
+            "já existe uma conta chamada \"{account_name}\""
+        )));
+    }
+
+    // Contas Google podem ser autorizadas por um projeto OAuth do próprio
+    // usuário: a cota de requisições passa a ser só dele, sem a fila mundial do
+    // projeto compartilhado do rclone.
+    let mut parametros = parametros_do_provedor(&state, &provider).await?;
+    let mut opcoes = json!({});
+
+    // Com um projeto OAuth em mãos (do usuário ou o do próprio BrisaSync), quem
+    // autoriza é o app: ele abre o navegador, escuta o retorno em `127.0.0.1` e
+    // mostra a página do BrisaSync. Com o token pronto, o remote é criado sem
+    // passar pelo fluxo interativo do rclone — que terminava numa página dizendo
+    // “All done. Please go back to rclone.”.
+    if provider == "drive" {
+        let par = (
+            parametros
+                .get("client_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            parametros
+                .get("client_secret")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        );
+        if !par.0.is_empty() && !par.1.is_empty() {
+            let token = crate::login_google::autorizar(&par.0, &par.1).await?;
+            parametros["token"] = Value::String(token.to_string());
+            // Sem isto o rclone pergunta “Token already configured - replace it?”
+            // e o remote fica pela metade.
+            parametros["config_refresh_token"] = Value::String("false".to_string());
+            opcoes = json!({ "nonInteractive": true });
+        }
+    }
+
+    // OneDrive pelo mesmo caminho: quem abre o navegador e recebe o retorno é o
+    // app, então a última página é a do BrisaSync (era a do rclone, “All done.
+    // Please go back to rclone.”). Com o token pronto, o remote é criado sem o
+    // fluxo interativo.
+    if provider == "onedrive" {
+        let token = crate::login_microsoft::autorizar().await?;
+        parametros["token"] = Value::String(token.to_string());
+        parametros["config_refresh_token"] = Value::String("false".to_string());
+        opcoes = json!({ "nonInteractive": true });
+    }
+
+    if provider == "dropbox" {
+        if let Some((client_id, client_secret)) = crate::login_dropbox::credenciais_do_build() {
+            let token = crate::login_dropbox::autorizar(&client_id, &client_secret).await?;
+            parametros["client_id"] = Value::String(client_id);
+            parametros["client_secret"] = Value::String(client_secret);
+            parametros["token"] = Value::String(token.to_string());
+            parametros["config_refresh_token"] = Value::String("false".to_string());
+            opcoes = json!({ "nonInteractive": true });
+        }
+    }
+
+    let mut rclone_type = provider.clone();
+    if provider == "nextcloud" {
+        let nc_user = user.unwrap_or_default().trim().to_string();
+        let nc_pass = pass.unwrap_or_default();
+        let nc_url = url.unwrap_or_default();
+        if nc_url.trim().is_empty() || nc_user.is_empty() || nc_pass.is_empty() {
+            return Err(AppError::new(
+                "informe o endereço do servidor, usuário e senha de aplicativo do Nextcloud",
+            ));
+        }
+        let endpoint = normalizar_url_nextcloud(&nc_url, &nc_user)?;
+        rclone_type = "webdav".to_string();
+        parametros = json!({
+            "url": endpoint,
+            "vendor": "nextcloud",
+            "user": nc_user,
+            "pass": nc_pass
+        });
+        opcoes = json!({ "nonInteractive": true, "obscure": true });
+    }
+
+    state
+        .rclone
+        .call(
+            "config/create",
+            json!({
+                "name": account_name,
+                "type": rclone_type,
+                "parameters": parametros,
+                "opt": opcoes
+            }),
+            Duration::from_secs(600),
+        )
+        .await
+        .map_err(|error| {
+            AppError::new(format!(
+                "não foi possível conectar a conta. Autorize no navegador e tente novamente. ({error})"
+            ))
+        })?;
+
+    if provider == "onedrive" {
+        // Sem isso a conta fica só com o token: listar ou sincronizar falha com
+        // "unable to get drive_id and drive_type".
+        if let Err(error) = completar_onedrive(&state, &account_name).await {
+            eprintln!("onedrive: não foi possível concluir a configuração: {error}");
+        }
+        // O `completar_onedrive` engole o erro (a conta pode ficar utilizável
+        // depois, na próxima sincronização). Aqui a checagem é explícita: sem
+        // `drive_id`, listar arquivos e sincronizar falham sempre.
+        let pronto = dump_da_configuracao(&state)
+            .await
+            .ok()
+            .and_then(|dump| dump.get(&account_name).cloned())
+            .map(|config| !config.get("drive_id").and_then(Value::as_str).unwrap_or_default().is_empty())
+            .unwrap_or(false);
+        if !pronto {
+            return Err(AppError::new(
+                "a conta foi autorizada, mas não foi possível descobrir qual drive usar. Remova a conta em Visão geral → Contas e conecte de novo.",
+            ));
+        }
+    }
+
+    let accounts = list_accounts_inner(&state).await?;
+    let account = accounts
+        .into_iter()
+        .find(|account| account.name == account_name)
+        .ok_or_else(|| AppError::new("a conta não apareceu na configuração do rclone"))?;
+
+    state
+        .push_activity(
+            "account",
+            crate::idioma::texto("Conta conectada", "Account connected"),
+            &format!("{} · {}", account.label, account.name),
+            None,
+        )
+        .await;
+    let _ = app.emit("sync://changed", ());
+    Ok(account)
+}
+
+/// Desconecta uma conta: apaga o remote do rclone e o cache do bisync dela.
+///
+/// Pastas que usam a conta precisam sair antes — apagar o remote com uma pasta
+/// ativa deixaria o perfil apontando para um caminho inexistente.
+#[tauri::command]
+pub async fn delete_account(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account: String,
+) -> AppResult<()> {
+    let usando: Vec<String> = {
+        let profiles = state.profiles.lock().await;
+        profiles
+            .iter()
+            .filter(|profile| profile.account == account)
+            .map(|profile| profile.remote_path.clone())
+            .collect()
+    };
+
+    if !usando.is_empty() {
+        let lista = usando
+            .iter()
+            .map(|path| format!("“{path}”"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(AppError::new(format!(
+            "remova antes a pasta {lista} — ela ainda usa esta conta."
+        )));
+    }
+
+    // Pode ser o primeiro comando depois de abrir o app: garante o daemon.
+    state.rclone.ensure().await?;
+    state
+        .rclone
+        .call("config/delete", json!({ "name": account }), Duration::from_secs(20))
+        .await?;
+
+    limpar_cache_da_conta(&state, &account).await;
+
+    state
+        .push_activity(
+            "account",
+            crate::idioma::texto("Conta removida", "Account removed"),
+            &account,
+            None,
+        )
+        .await;
+    let _ = app.emit("sync://changed", ());
+    Ok(())
+}
+
+/// O bisync guarda as listas em `<cache>/bisync/<remote>_<caminho>..<pasta>`. Sem
+/// isso, reconectar a mesma conta herdaria listas antigas e pediria resync.
+pub(super) async fn limpar_cache_da_conta(state: &AppState, account: &str) {
+    let Ok(paths) = state
+        .rclone
+        .call("config/paths", json!({}), Duration::from_secs(5))
+        .await
+    else {
+        return;
+    };
+    let Some(cache) = paths.get("cache").and_then(Value::as_str) else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(Path::new(cache).join("bisync")) else {
+        return;
+    };
+    let prefixo = format!("{account}_");
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(&prefixo) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// E-mail de cada conta, para a janela poder mostrar *qual* conta está
+/// conectada (`Google Drive 1` não diz nada a quem tem duas contas).
+///
+/// Silencioso por natureza: conta sem token, sem rede ou de provedor que não
+/// seja o Google simplesmente não entra no mapa. O cache evita uma ida ao
+/// Google a cada leitura de cota (30 s): só refaz quando o `access_token` muda.
+#[tauri::command]
+pub async fn account_emails(state: State<'_, AppState>) -> AppResult<HashMap<String, String>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (String, String)>>> = OnceLock::new();
+    let dump = dump_da_configuracao(&state).await?;
+    // Sem par embutido (build sem `.env.oauth`), os campos vazios mandam o
+    // Google recusar — e aí a interface só não mostra e-mail.
+    let (id_do_app, segredo_do_app) = oauth::do_build().unwrap_or_default();
+
+    let mut emails = HashMap::new();
+    for (nome, config) in dump {
+        let provider = config
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        if provider != "drive" && provider != "onedrive" {
+            continue;
+        }
+        let Some(bruto) = config.get("token").and_then(Value::as_str) else {
+            continue;
+        };
+        let Ok(token) = serde_json::from_str::<Value>(bruto) else {
+            continue;
+        };
+        let acesso = token
+            .get("access_token")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        if acesso.is_empty() {
+            continue;
+        }
+
+        let anterior = {
+            let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+            let guarda = cache.lock().unwrap_or_else(|erro| erro.into_inner());
+            guarda.get(&nome).cloned()
+        };
+        if let Some((guardado, mesmo_token)) = anterior {
+            if mesmo_token == acesso {
+                emails.insert(nome, guardado);
+                continue;
+            }
+        }
+
+        let client_id = config
+            .get("client_id")
+            .and_then(Value::as_str)
+            .filter(|valor| !valor.is_empty())
+            .unwrap_or(&id_do_app);
+        let client_secret = config
+            .get("client_secret")
+            .and_then(Value::as_str)
+            .filter(|valor| !valor.is_empty())
+            .unwrap_or(&segredo_do_app);
+
+        let achado = if provider == "onedrive" {
+            email_do_onedrive(&token).await
+        } else {
+            crate::login_google::email_da_conta(&token, client_id, client_secret).await
+        };
+
+        if let Some(email) = achado {
+            let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+            let mut guarda = cache.lock().unwrap_or_else(|erro| erro.into_inner());
+            guarda.insert(nome.clone(), (email.clone(), acesso));
+            drop(guarda);
+            emails.insert(nome, email);
+        }
+    }
+    Ok(emails)
+}
+
+/// E-mail de uma conta OneDrive.
+///
+/// O `about` do rclone não traz nada disso. O caminho direto é o `/me` do
+/// Graph (`User.Read`); se a permissão não estiver lá, o plano B é o dono do
+/// drive (`Files.ReadWrite.All`, que o rclone já pede). Conta de empresa pode
+/// vir sem `mail` — por isso o `userPrincipalName` também serve.
+pub(super) async fn email_do_onedrive(token: &Value) -> Option<String> {
+    let acesso = token.get("access_token").and_then(Value::as_str)?;
+    let cliente = reqwest::Client::new();
+
+    // (endereço, campos do `$select`, o e-mail está no dono do drive?)
+    let pedidos = [
+        ("https://graph.microsoft.com/v1.0/me", "mail,userPrincipalName", false),
+        ("https://graph.microsoft.com/v1.0/me/drive", "owner", true),
+    ];
+
+    for (endereco, campos, dono) in pedidos {
+        let resposta = cliente
+            .get(endereco)
+            .query(&[("$select", campos)])
+            .bearer_auth(acesso)
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await
+            .ok()?;
+        if !resposta.status().is_success() {
+            continue;
+        }
+        let Ok(corpo) = resposta.json::<Value>().await else {
+            continue;
+        };
+        let achado = if dono {
+            email_do_dono(&corpo)
+        } else {
+            email_do_usuario(&corpo)
+        };
+        if achado.is_some() {
+            return achado;
+        }
+    }
+    None
+}
+
+/// `{"mail":"ana@outlook.com"}` (conta pessoal) ou
+/// `{"userPrincipalName":"ana@contoso.com"}` (conta de empresa).
+pub(super) fn email_do_usuario(corpo: &Value) -> Option<String> {
+    ["mail", "userPrincipalName"]
+        .iter()
+        .find_map(|chave| corpo.get(*chave).and_then(Value::as_str).and_then(email_valido))
+}
+
+/// `{"owner":{"user":{"email":"ana@outlook.com"}}}` → `Some("ana@outlook.com")`.
+pub(super) fn email_do_dono(corpo: &Value) -> Option<String> {
+    let dono = corpo.get("owner")?.get("user")?;
+    ["email", "userPrincipalName"]
+        .iter()
+        .find_map(|chave| dono.get(*chave).and_then(Value::as_str).and_then(email_valido))
+}
+
+/// Sem `@` não é e-mail: melhor nada do que lixo no cartão.
+pub(super) fn email_valido(valor: &str) -> Option<String> {
+    let valor = valor.trim();
+    if valor.contains('@') && !valor.chars().any(char::is_whitespace) {
+        Some(valor.to_string())
+    } else {
+        None
+    }
+}
+
+/// Botão Cancelar da janela "aguardando autorização": o laço local desiste na
+/// hora, em vez de deixar a janela presa até o fim do prazo.
+#[tauri::command]
+pub fn cancel_authorization() {
+    crate::login_google::cancelar();
+}
+
+#[tauri::command]
+pub async fn account_usage(state: State<'_, AppState>) -> AppResult<Vec<AccountUsage>> {
+    let accounts = list_accounts_inner(&state).await?;
+    if accounts.is_empty() {
+        return Ok(Vec::new());
+    }
+    state.rclone.ensure().await?;
+
+    let mut usages = Vec::new();
+    for account in accounts {
+        let lido = ler_cota(&state, &account.name).await;
+        let usage = match lido {
+            Ok((total, used, free)) => {
+                let usage = AccountUsage {
+                    account: account.name.clone(),
+                    label: account.label.clone(),
+                    provider: account.provider.clone(),
+                    total,
+                    used,
+                    free,
+                    error: None,
+                    stale: false,
+                };
+                state
+                    .usage
+                    .lock()
+                    .await
+                    .insert(account.name.clone(), usage.clone());
+                usage
+            }
+            Err(error) => {
+                // O Google responde 403 de cota em rajada; o OneDrive some por
+                // alguns segundos quando o token é renovado. Em vez de trocar a
+                // cota por “indisponível”, segue mostrando o último número lido
+                // e sinaliza que está desatualizado.
+                let anterior = state.usage.lock().await.get(&account.name).cloned();
+                match anterior {
+                    Some(mut usage) => {
+                        usage.error = Some(error.message);
+                        usage.stale = true;
+                        usage
+                    }
+                    None => AccountUsage {
+                        account: account.name.clone(),
+                        label: account.label.clone(),
+                        provider: account.provider.clone(),
+                        total: None,
+                        used: None,
+                        free: None,
+                        error: Some(error.message),
+                        stale: false,
+                    },
+                }
+            }
+        };
+        usages.push(usage);
+    }
+
+    Ok(usages)
+}
+
+/// Lê `operations/about` com uma segunda chance.
+///
+/// A primeira tentativa pode falhar porque o daemon acabou de subir ou porque o
+/// provedor respondeu 403/limite — em ambos os casos repetir resolve.
+pub(super) async fn ler_cota(
+    state: &AppState,
+    account: &str,
+) -> AppResult<(Option<u64>, Option<u64>, Option<u64>)> {
+    let parametros = json!({ "fs": format!("{account}:") });
+    let mut ultimo = None;
+    for tentativa in 0..2 {
+        match state
+            .rclone
+            .call("operations/about", parametros.clone(), Duration::from_secs(25))
+            .await
+        {
+            Ok(value) => {
+                return Ok((
+                    value.get("total").and_then(Value::as_u64),
+                    value.get("used").and_then(Value::as_u64),
+                    value.get("free").and_then(Value::as_u64),
+                ))
+            }
+            Err(error) => {
+                ultimo = Some(error);
+                if tentativa == 0 {
+                    // Daemon caído no meio do caminho: sobe de novo antes de repetir.
+                    let _ = state.rclone.ensure().await;
+                    sleep(Duration::from_millis(700)).await;
+                }
+            }
+        }
+    }
+    Err(ultimo.unwrap_or_else(|| AppError::new("não foi possível ler a cota")))
+}
+
+/// O `config/create` guarda o token, mas o OneDrive só ganha `drive_id` e
+/// `drive_type` depois de escolher o drive — é uma “máquina de estados” de
+/// perguntas (`config/update` com `nonInteractive`). Sem essas duas chaves, toda
+/// listagem e toda sincronização falham com
+/// “unable to get drive_id and drive_type”.
+pub(crate) async fn completar_onedrive(state: &AppState, name: &str) -> AppResult<()> {
+    const LIMITE: usize = 8;
+    let mut resposta = state
+        .rclone
+        .call(
+            "config/update",
+            json!({
+                "name": name,
+                "parameters": {},
+                "opt": { "nonInteractive": true }
+            }),
+            Duration::from_secs(120),
+        )
+        .await?;
+
+    for _ in 0..LIMITE {
+        let estado = resposta
+            .get("State")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        if estado.is_empty() {
+            return Ok(());
+        }
+        let Some(opcao) = resposta.get("Option").filter(|opcao| !opcao.is_null()) else {
+            return Ok(());
+        };
+        let Some(escolha) = resposta_para(opcao) else {
+            return Ok(());
+        };
+        resposta = state
+            .rclone
+            .call(
+                "config/update",
+                json!({
+                    "name": name,
+                    "parameters": {},
+                    "opt": {
+                        "nonInteractive": true,
+                        "continue": true,
+                        "state": estado,
+                        "result": escolha
+                    }
+                }),
+                Duration::from_secs(120),
+            )
+            .await?;
+    }
+    Ok(())
+}
+
+/// Que resposta dar a cada pergunta da configuração do OneDrive.
+pub(super) fn resposta_para(opcao: &Value) -> Option<String> {
+    let nome = opcao.get("Name").and_then(Value::as_str).unwrap_or_default();
+    let exemplos: Vec<&Value> = opcao
+        .get("Examples")
+        .and_then(Value::as_array)
+        .map(|lista| lista.iter().collect())
+        .unwrap_or_default();
+
+    // Token já existe: não vale refazer a autorização no navegador.
+    if nome == "config_refresh_token" {
+        return Some("false".to_string());
+    }
+
+    // O padrão do rclone é o primeiro drive da lista, que na conta pessoal pode ser
+    // o "ODCMetadataArchive" — um arquivo de metadados, não o OneDrive do usuário.
+    if nome == "config_driveid" {
+        let principal = exemplos.iter().find(|exemplo| {
+            exemplo
+                .get("Help")
+                .and_then(Value::as_str)
+                .map(|ajuda| ajuda.to_lowercase().starts_with("onedrive"))
+                .unwrap_or(false)
+        });
+        if let Some(valor) = principal
+            .and_then(|exemplo| exemplo.get("Value"))
+            .and_then(Value::as_str)
+        {
+            return Some(valor.to_string());
+        }
+    }
+
+    if let Some(padrao) = opcao
+        .get("DefaultStr")
+        .and_then(Value::as_str)
+        .filter(|valor| !valor.is_empty())
+    {
+        return Some(padrao.to_string());
+    }
+
+    exemplos
+        .first()
+        .and_then(|exemplo| exemplo.get("Value"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
