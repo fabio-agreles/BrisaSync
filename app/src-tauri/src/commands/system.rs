@@ -178,7 +178,13 @@ mod shell_do_windows {
 
 #[tauri::command]
 pub fn reveal_path(path: String) -> AppResult<()> {
-    abrir_no_sistema(&path)
+    // Só pastas/arquivos que existem, por caminho absoluto: o `xdg-open` (e o
+    // `explorer`) também abririam um endereço ou entenderiam `-algo` como opção.
+    let alvo = std::path::Path::new(&path);
+    if !alvo.is_absolute() || !alvo.exists() {
+        return Err(AppError::new(format!("caminho local inválido: {path}")));
+    }
+    abrir_no_sistema(alvo)
         .map_err(|error| AppError::new(format!("não foi possível abrir {path}: {error}")))?;
     Ok(())
 }
