@@ -71,12 +71,17 @@ jobs:
           projectPath: app
           tagName: ${{ github.ref_name }}
           releaseName: "BrisaSync ${{ github.ref_name }}"
-          releaseBody: "Veja as notas da versão no repositório."
-          releaseDraft: true
-          prerelease: false
+          releaseBody: "${{ contains(github.ref_name, '-') && 'Versão de teste (beta): pode ter falhas. Relate problemas em https://github.com/fabio-agreles/BrisaSync/issues. A versão estável continua sendo a última release sem sufixo.' || 'Veja as notas da versão no repositório.' }}"
+          # Tag com sufixo (v1.2.0-beta.1, -rc.1) sai publicada como pré-release:
+          # o GitHub não a considera "latest", então o atualizador de quem usa a
+          # versão estável não a oferece. Versões estáveis seguem como rascunho.
+          releaseDraft: ${{ !contains(github.ref_name, '-') }}
+          prerelease: ${{ contains(github.ref_name, '-') }}
           args: ${{ matrix.args }}
 
   flatpak:
+    # Sobe o .flatpak para a release que o job `build` cria: precisa esperar.
+    needs: build
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
