@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { Icon } from "../../components/Icons";
 import { useT } from "../../lib/i18n";
+import { erroDoProxy } from "../../lib/proxy";
 import type { Settings as SettingsModel } from "../../lib/types";
 
-/** Aba de Ajustes: Sincronização automática, intervalo, banda e regras de ignorar. */
+/** Aba de Ajustes: Sincronização automática, intervalo, banda, regras de ignorar e proxy. */
 export function AbaSincronizacao({
   settings,
   onUpdate,
@@ -17,6 +18,23 @@ export function AbaSincronizacao({
   const [up, setUp] = useState(settings.bandwidthUp);
   const [down, setDown] = useState(settings.bandwidthDown);
   const [newRule, setNewRule] = useState("");
+  const [proxy, setProxy] = useState(settings.proxy);
+
+  useEffect(() => {
+    setProxy(settings.proxy);
+  }, [settings.proxy]);
+
+  const erroProxy = erroDoProxy(proxy);
+  const salvarProxy = () => {
+    if (erroProxy) return;
+    onUpdate({ proxy: proxy.trim() });
+    notify(
+      proxy.trim()
+        ? t("Proxy salvo. Vale para as próximas sincronizações.")
+        : t("Proxy removido: o BrisaSync usa o do sistema."),
+      "ok",
+    );
+  };
 
   useEffect(() => {
     setUp(settings.bandwidthUp);
@@ -227,6 +245,56 @@ export function AbaSincronizacao({
             />
             <button className="btn sm ghost" onClick={addRule} aria-label={t("Adicionar regra")}>
               <Icon name="plus" size={14} />
+            </button>
+          </div>
+        </div>
+      </section>
+      {/* Rede */}
+      <section className="card">
+        <div className="card-head">
+          <h2>{t("Rede")}</h2>
+        </div>
+        <div className="card-body" style={{ paddingTop: 8 }}>
+          <div className="row">
+            <div className="row-text">
+              <div className="row-title">{t("Proxy")}</div>
+              <div className="row-desc">
+                {t(
+                  "Vazio = usa o proxy do sistema (HTTP_PROXY). Vale para a sincronização, a checagem da nuvem, o login e as atualizações. Ex.: http://proxy.empresa:3128",
+                )}
+              </div>
+            </div>
+            <div className="row-control">
+              <input
+                className="input"
+                value={proxy}
+                placeholder={t("do sistema")}
+                spellCheck={false}
+                autoComplete="off"
+                onChange={(event) => setProxy(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") salvarProxy();
+                }}
+                aria-label={t("Proxy")}
+                aria-invalid={erroProxy ? true : undefined}
+                aria-describedby={erroProxy ? "erro-proxy" : undefined}
+              />
+            </div>
+          </div>
+          {erroProxy ? (
+            <div id="erro-proxy" className="row-desc" role="alert" style={{ color: "var(--danger)" }}>
+              {erroProxy === "esquema"
+                ? t("Use um proxy http:// ou https://.")
+                : t("Endereço de proxy inválido. Ex.: http://proxy.empresa:3128")}
+            </div>
+          ) : null}
+          <div style={{ display: "flex", justifyContent: "flex-end", paddingTop: 10 }}>
+            <button
+              className="btn sm ghost"
+              disabled={Boolean(erroProxy) || proxy.trim() === settings.proxy.trim()}
+              onClick={salvarProxy}
+            >
+              {t("Salvar proxy")}
             </button>
           </div>
         </div>

@@ -226,6 +226,11 @@ pub(super) async fn start_profile_inner(
         return Err(AppError::new("esta pasta está desativada"));
     }
 
+    // O proxy mudou enquanto havia tarefa rodando: o daemon ficou com o antigo
+    // (ele vai por variável de ambiente). Com tudo parado, reinicia.
+    if state.pending_jobs().await.is_empty() && state.rclone.proxy_desatualizado().await {
+        state.rclone.stop().await;
+    }
     state.rclone.ensure().await?;
 
     std::fs::create_dir_all(&profile.local_path).map_err(|error| {

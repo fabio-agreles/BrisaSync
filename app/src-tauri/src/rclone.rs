@@ -18,6 +18,9 @@ struct Daemon {
     /// Usuário e senha do painel RC (HTTP Basic), sorteados nesta execução.
     usuario: String,
     senha: String,
+    /// Proxy com que o processo foi iniciado (vai por variável de ambiente, então
+    /// só muda reiniciando).
+    proxy: String,
 }
 
 impl Daemon {
@@ -366,6 +369,7 @@ impl Rclone {
             port,
             usuario,
             senha,
+            proxy,
         });
         Ok(port)
     }
@@ -419,6 +423,18 @@ impl Rclone {
             return Err(AppError::new(format!("rclone {method}: {error}")));
         }
         Ok(value)
+    }
+
+    /// O daemon em execução foi iniciado com um proxy diferente do atual (o
+    /// ajuste mudou enquanto havia tarefa rodando)?
+    pub async fn proxy_desatualizado(&self) -> bool {
+        let atual = self.current_proxy();
+        self.inner
+            .daemon
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|daemon| daemon.proxy != atual)
     }
 
     pub async fn stop(&self) {

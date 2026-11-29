@@ -47,6 +47,50 @@ fn com_proxy(construtor: reqwest::ClientBuilder, proxy: &str) -> reqwest::Client
     }
 }
 
+/// Confere o proxy digitado em Ajustes antes de salvar. Vazio vale (= o do
+/// sistema). Só `http`/`https`: os pedidos do próprio app não falam SOCKS.
+pub fn validar_proxy(proxy: &str) -> Result<(), String> {
+    let Some(endereco) = endereco_do_proxy(proxy) else {
+        return Ok(());
+    };
+    let url = reqwest::Url::parse(&endereco).map_err(|erro| {
+        crate::idioma::escolhe(
+            format!("endereço de proxy inválido ({erro})"),
+            format!("invalid proxy address ({erro})"),
+        )
+    })?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(crate::idioma::escolhe(
+            format!("proxy {}:// não é suportado; use http:// ou https://", url.scheme()),
+            format!("{}:// proxies are not supported; use http:// or https://", url.scheme()),
+        ));
+    }
+    if url.host_str().unwrap_or_default().is_empty() {
+        return Err(crate::idioma::texto(
+            "o endereço do proxy precisa de um servidor",
+            "the proxy address needs a host",
+        )
+        .to_string());
+    }
+    Ok(())
+}
+
+/// O proxy como pode aparecer num relatório: sem a senha.
+pub fn proxy_sem_senha(proxy: &str) -> String {
+    let Some(endereco) = endereco_do_proxy(proxy) else {
+        return String::new();
+    };
+    match reqwest::Url::parse(&endereco) {
+        Ok(mut url) if url.password().is_some() => {
+            let _ = url.set_password(Some("***"));
+            url.to_string()
+        }
+        Ok(_) => proxy.trim().to_string(),
+        // Não deu para entender: não arrisca mostrar o que veio.
+        Err(_) => "(inválido)".to_string(),
+    }
+}
+
 /// `host:porta` sem esquema vale como `http://host:porta`, que é como o rclone
 /// (Go) lê a mesma variável.
 fn endereco_do_proxy(proxy: &str) -> Option<String> {
@@ -80,6 +124,29 @@ mod tests {
             endereco_do_proxy(" https://p.exemplo:8443 ").as_deref(),
             Some("https://p.exemplo:8443")
         );
+    }
+
+    #[test]
+    fn valida_o_proxy_de_ajustes() {
+        use super::validar_proxy;
+        assert!(validar_proxy("").is_ok());
+        assert!(validar_proxy("proxy.empresa:3128").is_ok());
+        assert!(validar_proxy("https://usuario:senha@p.exemplo:8443").is_ok());
+        assert!(validar_proxy("socks5://127.0.0.1:1080").is_err());
+        assert!(validar_proxy("http://").is_err());
+        assert!(validar_proxy("http://exemplo:porta").is_err());
+    }
+
+    #[test]
+    fn relatorio_nao_mostra_a_senha_do_proxy() {
+        use super::proxy_sem_senha;
+        assert_eq!(
+            proxy_sem_senha("http://ana:segredo@proxy.empresa:3128"),
+            "http://ana:***@proxy.empresa:3128/"
+        );
+        assert!(!proxy_sem_senha("ana:segredo@proxy:3128").contains("segredo"));
+        assert_eq!(proxy_sem_senha("proxy.empresa:3128"), "proxy.empresa:3128");
+        assert_eq!(proxy_sem_senha(""), "");
     }
 
     #[test]

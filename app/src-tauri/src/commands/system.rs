@@ -44,6 +44,11 @@ pub async fn save_settings(
 ) -> AppResult<Settings> {
     {
         let mut stored = state.settings.lock().await;
+        // Só quando o proxy mudou: um valor antigo inválido não pode impedir
+        // de salvar os outros ajustes.
+        if stored.proxy.trim() != settings.proxy.trim() {
+            crate::rede::validar_proxy(&settings.proxy).map_err(AppError::new)?;
+        }
         *stored = settings.clone();
         state.save_settings(&stored);
     }
@@ -322,7 +327,12 @@ pub(super) fn montar_relatorio(ctx: &ContextoRelatorio<'_>) -> String {
         "- banda: subir '{}', descer '{}'\n",
         settings.bandwidth_up, settings.bandwidth_down
     ));
-    texto.push_str(&format!("- proxy: '{}'\n", settings.proxy));
+    // O proxy pode trazer usuário e senha (`http://ana:segredo@host`): o
+    // relatório é para colar em público, então a senha sai.
+    texto.push_str(&format!(
+        "- proxy: '{}'\n",
+        crate::rede::proxy_sem_senha(&settings.proxy)
+    ));
     texto.push_str(&format!(
         "- fechar a janela: {}\n",
         if settings.close_quits {

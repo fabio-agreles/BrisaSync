@@ -380,6 +380,17 @@ const EN: Record<string, string> = {
   "compara os dois lados e propaga as mudanças. Ao alterar caminhos, a próxima execução faz uma ressincronização completa.":
     "mode compares both sides and propagates changes. When you change paths, the next run does a full resync.",
   "Remover pasta?": "Remove folder?",
+  "Rede": "Network",
+  "Proxy": "Proxy",
+  "do sistema": "system default",
+  "Salvar proxy": "Save proxy",
+  "Vazio = usa o proxy do sistema (HTTP_PROXY). Vale para a sincronização, a checagem da nuvem, o login e as atualizações. Ex.: http://proxy.empresa:3128":
+    "Empty = uses the system proxy (HTTP_PROXY). Applies to syncing, cloud checks, sign-in and updates. E.g. http://proxy.company:3128",
+  "Use um proxy http:// ou https://.": "Use an http:// or https:// proxy.",
+  "Endereço de proxy inválido. Ex.: http://proxy.empresa:3128":
+    "Invalid proxy address. E.g. http://proxy.company:3128",
+  "Proxy salvo. Vale para as próximas sincronizações.": "Proxy saved. It applies to the next syncs.",
+  "Proxy removido: o BrisaSync usa o do sistema.": "Proxy removed: BrisaSync uses the system one.",
   "Confirmar as exclusões?": "Confirm the deletions?",
   "Restaurar os arquivos": "Restore the files",
   "Confirmar exclusões": "Confirm deletions",
