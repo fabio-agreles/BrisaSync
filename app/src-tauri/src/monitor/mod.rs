@@ -1,5 +1,6 @@
 use crate::{
     commands::snapshot,
+    error::AppError,
     models::now_ms,
     state::{AppState, JobRecord},
     tray::Estado,
@@ -33,6 +34,10 @@ async fn tick(app: &AppHandle) {
         return;
     }
     if !state.rclone.is_running().await {
+        // O daemon caiu (OOM, encerrado por fora) com tarefas ainda pendentes:
+        // sem isto elas nunca mais seriam lidas e o autosync manteria os perfis
+        // como ocupados para sempre. Encerra os órfãos e libera os perfis.
+        reconciliar_jobs_orfaos(app, &state).await;
         set_status(
             app,
             Estado::Offline,
@@ -127,6 +132,49 @@ async fn mostrar_status_ocioso(app: &AppHandle, state: &AppState) {
     }
 }
 
+/// O daemon do rclone caiu com tarefas ainda pendentes. Elas pertenciam a essa
+/// "geração" do daemon e nunca mais seriam lidas; o autosync manteria os perfis
+/// como ocupados para sempre. Marca cada órfão como concluído (interrompido),
+/// registra o erro e libera o perfil. A recuperação é do autosync: o próximo
+/// `start` religa o daemon (`ensure`) e limpa a trava `.lck` que ficou.
+async fn reconciliar_jobs_orfaos(app: &AppHandle, state: &AppState) {
+    let pendentes = state.pending_jobs().await;
+    if pendentes.is_empty() {
+        return;
+    }
+    for (job_id, record) in pendentes {
+        state.mark_job_done(job_id).await;
+        {
+            let mut profiles = state.profiles.lock().await;
+            if let Some(profile) = profiles.iter_mut().find(|p| p.id == record.profile_id) {
+                profile.last_error = Some(
+                    crate::idioma::texto(
+                        "o motor de sincronização parou no meio da sincronização",
+                        "the sync engine stopped mid-sync",
+                    )
+                    .to_string(),
+                );
+            }
+            if let Err(erro) = state.save_profiles(&profiles) {
+                eprintln!("monitor: não foi possível salvar as pastas: {erro}");
+            }
+        }
+        state
+            .push_activity(
+                "error",
+                crate::idioma::texto("Sincronização interrompida", "Sync interrupted"),
+                crate::idioma::texto(
+                    "o motor parou antes de terminar; será tentada de novo",
+                    "the engine stopped before finishing; it will be retried",
+                ),
+                Some(&record.profile_id),
+            )
+            .await;
+    }
+    let _ = app.emit("sync://changed", ());
+    let _ = app.emit("sync://snapshot", snapshot(state).await);
+}
+
 /// O que `job/status` disse de uma tarefa.
 struct Resultado {
     finished: bool,
@@ -146,11 +194,14 @@ async fn ler_tarefa(state: &AppState, job_id: u64) -> Option<Resultado> {
             json!({ "jobid": job_id }),
             Duration::from_secs(5),
         )
-        .await
-        .ok();
+        .await;
 
     match fetched {
-        Some(status) => {
+        Ok(status) => {
+            // Leitura boa: zera o contador de falhas seguidas; senão timeouts
+            // espaçados (intercalados com leituras normais) somariam até o
+            // limite e encerrariam uma tarefa que ainda está rodando.
+            state.reset_job_miss(job_id).await;
             // O bisync devolve o log da execução em `output.output`; é por ele
             // que sabemos se a verificação automática moveu algum arquivo.
             let log = status
@@ -176,9 +227,21 @@ async fn ler_tarefa(state: &AppState, job_id: u64) -> Option<Resultado> {
                 log: log.to_string(),
             })
         }
-        None => {
-            // O rclone pode descartar tarefas antigas; depois de algumas
-            // tentativas seguidas desistimos em vez de ficar preso.
+        Err(erro) => {
+            // A tarefa deixou de existir no rclone (daemon reiniciou, ou o rclone
+            // descartou a tarefa antiga): só aí a rodada de fato acabou.
+            if job_inexistente(&erro) {
+                return Some(Resultado {
+                    finished: true,
+                    success: false,
+                    error: "a tarefa não está mais no motor de sincronização".to_string(),
+                    moved: true,
+                    log: String::new(),
+                });
+            }
+            // Falha de transporte (timeout, daemon ocupado): estado desconhecido.
+            // Tenta de novo nos próximos tiques; só desiste após várias seguidas,
+            // em vez de confundir uma consulta que falhou com o fim da tarefa.
             if state.record_job_miss(job_id).await < 5 {
                 return None;
             }
@@ -191,6 +254,13 @@ async fn ler_tarefa(state: &AppState, job_id: u64) -> Option<Resultado> {
             })
         }
     }
+}
+
+/// `true` quando o erro do `job/status` indica que a tarefa não existe mais no
+/// rclone — diferente de uma falha de transporte, que é temporária. O rclone
+/// responde com `job not found`; `mensagem_de_erro_rc` preserva esse texto.
+fn job_inexistente(erro: &AppError) -> bool {
+    erro.message.to_ascii_lowercase().contains("not found")
 }
 
 /// Uma tarefa terminou: atualiza a pasta, conserta o OneDrive se for o caso,
@@ -303,7 +373,9 @@ async fn atualizar_perfil(
             }
         }
     }
-    state.save_profiles(&profiles);
+    if let Err(erro) = state.save_profiles(&profiles) {
+        eprintln!("monitor: não foi possível salvar as pastas: {erro}");
+    }
     (caminhos, conta)
 }
 
@@ -318,7 +390,9 @@ async fn reparar_onedrive(app: &AppHandle, state: &AppState, record: &JobRecord,
                 {
                     profile.resync_needed = true;
                 }
-                state.save_profiles(&profiles);
+                if let Err(erro) = state.save_profiles(&profiles) {
+                    eprintln!("monitor: não foi possível salvar as pastas: {erro}");
+                }
             }
             state
                 .push_activity(
@@ -468,4 +542,22 @@ fn set_status(app: &AppHandle, estado: Estado, status: &str) {
         let _ = tray.set_tooltip(Some(format!("BrisaSync — {status}")));
     }
     crate::tray::apply_estado(app, estado);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{job_inexistente, AppError};
+
+    #[test]
+    fn distingue_tarefa_inexistente_de_falha_de_transporte() {
+        assert!(job_inexistente(&AppError::new(
+            "rclone job/status: job not found"
+        )));
+        assert!(!job_inexistente(&AppError::new(
+            "rclone job/status: connection timed out"
+        )));
+        assert!(!job_inexistente(&AppError::new(
+            "não foi possível consultar o estado da tarefa"
+        )));
+    }
 }

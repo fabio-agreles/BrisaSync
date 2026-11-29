@@ -42,6 +42,10 @@ getrandom = "0.3"
 # SHA-256 do desafio PKCE (RFC 7636) dos logins. Já vinha no Cargo.lock por
 # dependências do Tauri; aqui substitui uma implementação feita à mão.
 sha2 = "0.10"
+# Verificação de assinatura minisign do pacote baixado no caminho alternativo
+# do atualizador (o updater do Tauri já a aplica no caminho normal). Já vem no
+# Cargo.lock por `tauri-plugin-updater`.
+minisign-verify = "0.3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "process", "time", "sync", "fs"] }
 notify = "8"
 

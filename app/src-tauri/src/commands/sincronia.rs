@@ -169,6 +169,29 @@ pub(super) async fn stop_running_jobs(state: &AppState) {
     }
 }
 
+/// Para as tarefas de **uma** pasta, sem tocar nas das outras. Usada quando a
+/// pasta é desativada ou removida: sem isto o rclone seguiria enviando arquivos
+/// mesmo depois de o cartão sumir da tela.
+pub async fn stop_profile_jobs(state: &AppState, profile_id: &str) {
+    let ids: Vec<u64> = {
+        let jobs = state.jobs.lock().await;
+        jobs.iter()
+            .filter(|(_, record)| !record.done && record.profile_id == profile_id)
+            .map(|(id, _)| *id)
+            .collect()
+    };
+    for id in ids {
+        state.mark_job_done(id).await;
+        if let Err(erro) = state
+            .rclone
+            .call("job/stop", json!({ "jobid": id }), Duration::from_secs(5))
+            .await
+        {
+            eprintln!("não foi possível parar a tarefa {id}: {erro}");
+        }
+    }
+}
+
 pub async fn start_profile(state: &AppState, id: &str, force_resync: bool) -> AppResult<Snapshot> {
     start_profile_with(state, id, force_resync, false, true).await
 }
@@ -199,6 +222,15 @@ pub(super) async fn start_profile_with(
     // arquivo de trava. Se já existe um pedido em preparação, devolvemos o
     // estado atual, que é exatamente o que o usuário pediu.
     if !state.begin_start(id).await {
+        return Ok(snapshot(state).await);
+    }
+    // A trava `starting` só cobre a preparação e é liberada assim que o job é
+    // registrado. Sem esta checagem, um novo pedido depois disso (clique
+    // repetido, tentativa agendada) dispararia um segundo bisync para a mesma
+    // pasta — que brigaria pela trava do rclone e marcaria erro no perfil.
+    // Se já há uma rodada em andamento, devolvemos o estado atual.
+    if state.perfil_tem_job_pendente(id).await {
+        state.end_start(id).await;
         return Ok(snapshot(state).await);
     }
     let result = start_profile_inner(state, id, force_resync, confirmar_exclusoes, manual).await;
@@ -236,6 +268,9 @@ pub(super) async fn start_profile_inner(
         conferir_lados(state, &profile).await?;
     }
     let (bandwidth, conflict_resolve) = opcoes_da_rodada(state).await;
+    // O limite de banda vai pelo daemon (`core/bwlimit`): o `sync/bisync` ignora
+    // em silêncio um campo `bwlimit`, então antes ele não valia nada.
+    aplicar_bwlimit(state, &bandwidth).await;
     limpar_travas_se_nada_roda(state, &profile.id).await;
 
     let trash_dir = state.dir.join("lixeira").join(&profile.id);
@@ -248,9 +283,16 @@ pub(super) async fn start_profile_inner(
         filters,
         &trash_dir,
         conflict_resolve,
-        bandwidth,
         confirmar_exclusoes && !resync,
     );
+
+    // A pausa pode ter chegado durante a preparação (listagem remota lenta,
+    // criação de pastas, limpeza de travas). Sem reconferir aqui, uma rodada
+    // começaria logo depois de "Todas as tarefas foram paradas". Como ainda não
+    // registramos nenhuma tarefa, basta desistir antes de disparar o bisync.
+    if state.paused.load(Ordering::SeqCst) {
+        return Err(AppError::new("a sincronização está pausada"));
+    }
 
     let response = state
         .rclone
@@ -455,6 +497,26 @@ async fn opcoes_da_rodada(state: &AppState) -> (Option<String>, &'static str) {
     (bw, resolve)
 }
 
+/// Aplica o limite de banda no daemon via `core/bwlimit`. `None` desliga o
+/// limite — senão uma configuração antiga continuaria valendo depois de o
+/// usuário limpar os campos. O formato `subida:descida` é o mesmo do `--bwlimit`
+/// (Tx = subida, Rx = descida). É melhor-esforço: uma falha é registrada, mas
+/// não aborta a sincronização.
+async fn aplicar_bwlimit(state: &AppState, bandwidth: &Option<String>) {
+    let rate = bandwidth.as_deref().unwrap_or("off").to_string();
+    if let Err(erro) = state
+        .rclone
+        .call(
+            "core/bwlimit",
+            json!({ "rate": rate }),
+            Duration::from_secs(10),
+        )
+        .await
+    {
+        eprintln!("não foi possível aplicar o limite de banda ({rate}): {erro}");
+    }
+}
+
 /// Trava de execução interrompida (app fechado no meio de um bisync) faria a
 /// pasta falhar para sempre. Só limpa quando nada está rodando.
 async fn limpar_travas_se_nada_roda(state: &AppState, profile_id: &str) {
@@ -502,7 +564,6 @@ pub(crate) fn parametros_do_bisync(
     filters: Vec<String>,
     trash_dir: &Path,
     conflict_resolve: &str,
-    bandwidth: Option<String>,
     confirmar_exclusoes: bool,
 ) -> Value {
     let mut params = json!({
@@ -539,9 +600,6 @@ pub(crate) fn parametros_do_bisync(
         // Só com `resync`: no rclone, `resyncMode` implica `--resync`, e numa
         // rodada normal as exclusões deixariam de ser aplicadas.
         params["resyncMode"] = Value::String("newer".to_string());
-    }
-    if let Some(limit) = bandwidth {
-        params["bwlimit"] = Value::String(limit);
     }
     // Só quando o usuário confirmou: `force` desliga a trava do `maxDelete`
     // nesta rodada, e só nela.
@@ -645,7 +703,6 @@ mod tests {
             vec![],
             Path::new("/tmp/lixeira"),
             "none",
-            None,
             confirmar,
         )
     }

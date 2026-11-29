@@ -47,7 +47,7 @@ export type Backend = {
   autostartEnabled(): Promise<boolean>;
   listRemote(account: string, path: string): Promise<RemoteEntry[]>;
   folderSize(account: string, path: string): Promise<FolderSize>;
-  uploadFile(account: string, remoteDir: string, localPath: string): Promise<string>;
+  uploadFile(account: string, remoteDir: string, localPath: string, overwrite?: boolean): Promise<string>;
   downloadFile(account: string, remotePath: string, localDir: string): Promise<string>;
   scanConflicts(): Promise<Conflict[]>;
   resolveConflict(
@@ -108,8 +108,8 @@ const desktop: Backend = {
   autostartEnabled: () => invoke("autostart_enabled"),
   listRemote: (account, path) => invoke("list_remote", { account, path }),
   folderSize: (account, path) => invoke("folder_size", { account, path }),
-  uploadFile: (account, remoteDir, localPath) =>
-    invoke("upload_file", { account, remoteDir, localPath }),
+  uploadFile: (account, remoteDir, localPath, overwrite) =>
+    invoke("upload_file", { account, remoteDir, localPath, overwrite: overwrite ?? false }),
   downloadFile: (account, remotePath, localDir) =>
     invoke("download_file", { account, remotePath, localDir }),
   scanConflicts: () => invoke("scan_conflicts"),
@@ -161,8 +161,8 @@ const demo: Backend = {
   autostartEnabled: () => demoBackend.autostartEnabled(),
   listRemote: (account, path) => demoBackend.listRemote(account, path),
   folderSize: (account, path) => demoBackend.folderSize(account, path),
-  uploadFile: (account, remoteDir, localPath) =>
-    demoBackend.uploadFile(account, remoteDir, localPath),
+  uploadFile: (account, remoteDir, localPath, overwrite) =>
+    demoBackend.uploadFile(account, remoteDir, localPath, overwrite),
   downloadFile: (account, remotePath, localDir) =>
     demoBackend.downloadFile(account, remotePath, localDir),
   scanConflicts: () => demoBackend.scanConflicts(),
@@ -213,4 +213,14 @@ export function errorMessage(error: unknown): string {
     return String((error as { message: unknown }).message);
   }
   return "Algo deu errado.";
+}
+
+/// Código de erro legível por máquina enviado pelo backend (`AppError.code`),
+/// quando houver — por exemplo `"arquivo_existe"` numa colisão de upload.
+export function errorCode(error: unknown): string | undefined {
+  if (error && typeof error === "object" && "code" in error) {
+    const code = (error as { code: unknown }).code;
+    return typeof code === "string" ? code : undefined;
+  }
+  return undefined;
 }

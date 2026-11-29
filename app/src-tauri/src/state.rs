@@ -148,6 +148,18 @@ impl AppState {
         ids
     }
 
+    /// `true` quando a pasta já tem uma rodada em andamento (um job registrado e
+    /// ainda não concluído). Serve para não disparar um segundo bisync para a
+    /// mesma pasta depois que a preparação terminou e o `starting` já foi
+    /// liberado.
+    pub async fn perfil_tem_job_pendente(&self, profile_id: &str) -> bool {
+        self.jobs
+            .lock()
+            .await
+            .values()
+            .any(|record| !record.done && record.profile_id == profile_id)
+    }
+
     pub async fn pending_jobs(&self) -> Vec<(u64, JobRecord)> {
         let jobs = self.jobs.lock().await;
         let mut pending: Vec<(u64, JobRecord)> = jobs
@@ -193,6 +205,15 @@ impl AppState {
         }
     }
 
+    /// Zera o contador de falhas seguidas de `job/status` após uma leitura boa,
+    /// para que timeouts espaçados (não seguidos) não somem até o limite e
+    /// encerrem por engano uma tarefa que ainda roda.
+    pub async fn reset_job_miss(&self, job_id: u64) {
+        if let Some(record) = self.jobs.lock().await.get_mut(&job_id) {
+            record.misses = 0;
+        }
+    }
+
     /// Mantém apenas as `keep` tarefas concluídas mais recentes.
     pub async fn prune_jobs(&self, keep: usize) {
         let mut jobs = self.jobs.lock().await;
@@ -211,12 +232,12 @@ impl AppState {
         }
     }
 
-    pub fn save_profiles(&self, profiles: &[Profile]) {
-        write_json(&self.dir.join("profiles.json"), profiles);
+    pub fn save_profiles(&self, profiles: &[Profile]) -> std::io::Result<()> {
+        write_json(&self.dir.join("profiles.json"), profiles)
     }
 
-    pub fn save_settings(&self, settings: &Settings) {
-        write_json(&self.dir.join("settings.json"), settings);
+    pub fn save_settings(&self, settings: &Settings) -> std::io::Result<()> {
+        write_json(&self.dir.join("settings.json"), settings)
     }
 
     /// Ajuste "fechar a janela encerra o app", sincronizado com `settings`.
@@ -259,7 +280,7 @@ impl AppState {
     /// sobreviva ao fechamento do app.
     pub async fn clear_activity(&self) {
         self.activity.lock().await.clear();
-        write_json(
+        let _ = write_json(
             &self.dir.join("activity.json"),
             &Vec::<ActivityEntry>::new(),
         );
@@ -305,7 +326,7 @@ impl AppState {
             activity.truncate(200);
             activity.clone()
         };
-        write_json(&self.dir.join("activity.json"), &snapshot);
+        let _ = write_json(&self.dir.join("activity.json"), &snapshot);
     }
 }
 
@@ -407,14 +428,11 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> (Option<T>, Aviso) {
 }
 
 /// Grava de forma atômica, com permissão restrita e guardando a versão anterior.
-pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) {
-    let Ok(bytes) = serde_json::to_vec_pretty(value) else {
-        return;
-    };
+pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(value)
+        .map_err(|erro| std::io::Error::new(std::io::ErrorKind::InvalidData, erro))?;
     let temporary = path.with_extension("json.tmp");
-    if gravar_privado(&temporary, &bytes).is_err() {
-        return;
-    }
+    gravar_privado(&temporary, &bytes)?;
     // A versão anterior vira `.bak`: se a próxima leitura encontrar lixo (queda
     // no meio do `rename`, disco cheio), `read_json` ainda tem de onde voltar.
     // O `copy` herda o modo do original, que em instalações antigas era 0644.
@@ -424,7 +442,7 @@ pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) {
             restringir(&backup);
         }
     }
-    let _ = std::fs::rename(&temporary, path);
+    std::fs::rename(&temporary, path)
 }
 
 /// Grava texto com a mesma garantia dos JSONs: temporário, `0600` e `rename`.
@@ -533,9 +551,9 @@ mod tests {
 
             ..Settings::default()
         };
-        write_json(&path, &bom);
+        write_json(&path, &bom).expect("gravar");
         // Segunda gravação: a versão anterior passa a existir como `.bak`.
-        write_json(&path, &bom);
+        write_json(&path, &bom).expect("gravar");
         assert!(dir.join("settings.json.bak").is_file());
 
         std::fs::write(&path, b"{ isto nao e json").expect("corromper");
@@ -582,7 +600,7 @@ mod tests {
         assert!(!settings.close_quits);
 
         let dir = pasta_temporaria("close-quits-antigo");
-        write_json(&dir.join("settings.json"), &settings);
+        write_json(&dir.join("settings.json"), &settings).expect("gravar");
         let state = AppState::load(dir.clone());
         assert!(!state.encerra_ao_fechar());
         let _ = std::fs::remove_dir_all(&dir);
@@ -629,7 +647,7 @@ mod tests {
         let path = dir.join("settings.json");
         std::fs::write(&path, b"{}").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        write_json(&path, &Settings::default());
+        write_json(&path, &Settings::default()).expect("gravar");
 
         let modo = |p: &std::path::Path| {
             std::fs::metadata(p).expect("arquivo").permissions().mode() & 0o777

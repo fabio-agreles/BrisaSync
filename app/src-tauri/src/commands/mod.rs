@@ -135,7 +135,7 @@ pub async fn list_accounts_inner(state: &AppState) -> AppResult<Vec<Account>> {
             };
             let client_origem = oauth::fonte_da_conta(
                 config.get("client_id").and_then(Value::as_str),
-                oauth::do_build().as_ref().map(|par| par.0.as_str()),
+                do_build.as_ref().map(|par| par.0.as_str()),
             )
             .id()
             .to_string();

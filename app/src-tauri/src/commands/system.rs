@@ -50,7 +50,7 @@ pub async fn save_settings(
             crate::rede::validar_proxy(&settings.proxy).map_err(AppError::new)?;
         }
         *stored = settings.clone();
-        state.save_settings(&stored);
+        state.save_settings(&stored)?;
     }
     // Cópia atômica para o fechamento da janela, que não pode esperar o Mutex.
     state.guardar_close_quits(settings.close_quits);
@@ -568,6 +568,55 @@ fn escolher_asset_por_sufixo(assets: &[Value], sufixo: &str) -> Option<(String, 
     None
 }
 
+/// Chave pública minisign das versões do BrisaSync (a mesma de `tauri.conf.json`,
+/// aqui só a linha da chave). Usada para conferir o pacote baixado pelo caminho
+/// alternativo do atualizador.
+const CHAVE_PUBLICA_ATUALIZACAO: &str = "RWSkOn2zvPsJYgaoW+YJISdbSbcz32y7Z6VBDZYVDRSjwxOFRkN3wEe4";
+
+/// Baixa a assinatura minisign do pacote (`<url>.sig`) e confere os bytes contra
+/// a chave pública embutida. Qualquer falha — assinatura ausente, ilegível ou que
+/// não confere — cancela a instalação, para o caminho alternativo não rodar um
+/// instalador sem verificação.
+async fn verificar_assinatura(url: &str, bytes: &[u8]) -> AppResult<()> {
+    use minisign_verify::{PublicKey, Signature};
+
+    let sig_url = format!("{url}.sig");
+    if !url_de_atualizacao_valida(&sig_url) {
+        return Err(AppError::new("endereço de assinatura não permitido"));
+    }
+    let cliente = crate::rede::construtor()
+        .timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|erro| AppError::new(erro.to_string()))?;
+    let resposta = cliente
+        .get(&sig_url)
+        .header(
+            "User-Agent",
+            format!("BrisaSync/{}", env!("CARGO_PKG_VERSION")),
+        )
+        .send()
+        .await
+        .map_err(|erro| AppError::new(format!("não foi possível baixar a assinatura: {erro}")))?;
+    if !resposta.status().is_success() {
+        return Err(AppError::new(
+            "esta versão não tem assinatura publicada; instale pela página de versões",
+        ));
+    }
+    let assinatura_texto = resposta
+        .text()
+        .await
+        .map_err(|erro| AppError::new(format!("erro ao ler a assinatura: {erro}")))?;
+
+    let chave = PublicKey::from_base64(CHAVE_PUBLICA_ATUALIZACAO)
+        .map_err(|erro| AppError::new(format!("chave pública inválida: {erro}")))?;
+    let assinatura = Signature::decode(&assinatura_texto)
+        .map_err(|erro| AppError::new(format!("assinatura ilegível: {erro}")))?;
+    chave.verify(bytes, &assinatura, false).map_err(|_| {
+        AppError::new("a assinatura da atualização não confere; instalação cancelada")
+    })?;
+    Ok(())
+}
+
 fn url_de_atualizacao_valida(url: &str) -> bool {
     url.starts_with("https://github.com/fabio-agreles/BrisaSync/")
         || url.starts_with("https://objects.githubusercontent.com/")
@@ -624,6 +673,12 @@ pub async fn install_update(app: AppHandle, url: String, file_name: String) -> A
         .bytes()
         .await
         .map_err(|erro| AppError::new(format!("erro ao ler pacote baixado: {erro}")))?;
+
+    // Caminho alternativo (updater do Tauri indisponível — p.ex. no Flatpak, ou
+    // quando o manifesto não respondeu): antes de gravar e abrir o pacote, exigir
+    // a mesma assinatura minisign que o updater confere no caminho normal. Sem
+    // assinatura válida nada é gravado nem executado.
+    verificar_assinatura(&url, bytes.as_ref()).await?;
 
     let dest = std::env::temp_dir().join(&file_name);
     std::fs::write(&dest, &bytes)

@@ -88,6 +88,9 @@ export function locale(lang: Lang = idioma): string {
 // Agrupado por tela, na mesma ordem em que o usuário encontra as coisas.
 // ---------------------------------------------------------------------------
 const EN: Record<string, string> = {
+  "Já existe \"{nome}\" nessa pasta da nuvem. Substituir? A versão atual fica guardada com sufixo \".anterior-…\".":
+    "A file named \"{nome}\" already exists in that cloud folder. Replace it? The current version is kept with a \".anterior-…\" suffix.",
+  "Arquivo já existe": "File already exists",
   // ---- comum -------------------------------------------------------------
   Fechar: "Close",
   Cancelar: "Cancel",
@@ -597,9 +600,6 @@ const EN: Record<string, string> = {
   "Abrindo {caminho}": "Opening {caminho}",
   "Interrompe a sincronização até abrir de novo.": "Stops syncing until you open it again.",
   Sair: "Quit",
-  "Avançado · Google Drive": "Advanced · Google Drive",
-  "seu projeto": "your project",
-  "projeto do BrisaSync": "BrisaSync project",
   "Avançado · Dropbox": "Advanced · Dropbox",
   "seu app": "your app",
   "app do BrisaSync": "BrisaSync app",
@@ -632,6 +632,9 @@ const EN: Record<string, string> = {
     "Dropbox app cleared. New accounts go back to the default app.",
   "Salvar app do Dropbox": "Save Dropbox app",
   "Precisa de ajuda para criar o app?": "Need help creating the app?",
+  "Avançado · Google Drive": "Advanced · Google Drive",
+  "seu projeto": "your project",
+  "projeto do BrisaSync": "BrisaSync project",
   "projeto do rclone": "rclone project",
   "O Google cobra a cota de requisições por minuto no projeto OAuth usado na autorização. O projeto compartilhado do rclone é usado por todos os usuários dele e vive estourado — daí a sincronização arrastar mesmo com banda sobrando.":
     "Google charges the requests-per-minute quota to the OAuth project used for authorization. rclone's shared project is used by all of its users and is always maxed out — which is why sync crawls even with bandwidth to spare.",

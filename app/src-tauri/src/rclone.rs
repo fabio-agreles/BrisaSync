@@ -428,7 +428,13 @@ impl Rclone {
         let status = response.status();
         let body = response.text().await?;
         if !status.is_success() {
-            return Err(AppError::new(format!("rclone {method}: {body}")));
+            // Nunca repetir o corpo cru: numa falha de `config/create` o rclone
+            // ecoa em `input` os parâmetros recebidos (senha, `client_secret`,
+            // tokens). `mensagem_de_erro_rc` extrai só o campo `error`.
+            return Err(AppError::new(format!(
+                "rclone {method}: {}",
+                mensagem_de_erro_rc(&body)
+            )));
         }
         if body.trim().is_empty() {
             return Ok(Value::Null);
@@ -465,10 +471,44 @@ impl Rclone {
     }
 }
 
+/// Mensagem de erro de uma resposta RC sem vazar credenciais. O rclone devolve
+/// um JSON `{ error, input, status, path }` e repete em `input` os parâmetros
+/// recebidos — em `config/create` isso inclui senha, `client_secret` e tokens.
+/// Por isso só o campo `error` é aproveitado; um corpo que não seja esse JSON
+/// não é repetido cru.
+fn mensagem_de_erro_rc(body: &str) -> String {
+    match serde_json::from_str::<Value>(body) {
+        Ok(json) => json
+            .get("error")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| "erro não detalhado".to_string()),
+        Err(_) => "erro não detalhado".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// O corpo de erro do rclone traz os parâmetros enviados em `input`; a
+    /// mensagem que chega à tela não pode conter senha, `client_secret` nem token.
+    #[test]
+    fn erro_do_rc_nao_vaza_credenciais() {
+        let corpo = r#"{"error":"couldn't connect","input":{"parameters":{"pass":"segredo","client_secret":"abc","token":"xyz"}},"path":"config/create","status":500}"#;
+        let msg = mensagem_de_erro_rc(corpo);
+        assert_eq!(msg, "couldn't connect");
+        assert!(!msg.contains("segredo"));
+        assert!(!msg.contains("abc"));
+        assert!(!msg.contains("xyz"));
+    }
+
+    /// Corpo que não é o JSON de erro do RC não é repetido cru.
+    #[test]
+    fn erro_do_rc_sem_json_nao_repete_corpo() {
+        assert_eq!(mensagem_de_erro_rc("pass=segredo"), "erro não detalhado");
+    }
 
     /// Duas execuções nunca compartilham a senha e ela tem tamanho de sobra.
     #[test]

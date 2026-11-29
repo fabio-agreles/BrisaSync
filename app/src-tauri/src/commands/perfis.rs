@@ -2,6 +2,65 @@
 
 use super::*;
 
+/// Caminho local resolvido (segue symlinks quando a pasta existe). Sem a pasta
+/// no disco, cai para o caminho como foi digitado — melhor que recusar.
+fn caminho_normalizado(p: &str) -> std::path::PathBuf {
+    let pb = std::path::PathBuf::from(p);
+    std::fs::canonicalize(&pb).unwrap_or(pb)
+}
+
+/// Dois caminhos locais colidem quando são o mesmo ou um está dentro do outro.
+/// A comparação é por componente (`/a/bc` não "começa com" `/a/b`).
+fn locais_se_sobrepoem(a: &std::path::Path, b: &std::path::Path) -> bool {
+    a == b || a.starts_with(b) || b.starts_with(a)
+}
+
+/// Dois caminhos na nuvem (da mesma conta) colidem quando um é prefixo do
+/// outro. A raiz (`""`) contém tudo.
+fn remotos_se_sobrepoem(a: &str, b: &str) -> bool {
+    let partes = |s: &str| -> Vec<String> {
+        s.trim_matches('/')
+            .split('/')
+            .filter(|parte| !parte.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    let a = partes(a);
+    let b = partes(b);
+    let n = a.len().min(b.len());
+    a[..n] == b[..n]
+}
+
+/// Recusa uma pasta cujo lado local ou remoto se sobreponha ao de outra já
+/// cadastrada. Sem isto, a mesma pasta local ligada a duas contas faria os
+/// arquivos de uma viajarem para a outra (e as exclusões atravessarem os pares).
+async fn validar_sem_sobreposicao(
+    state: &AppState,
+    id_proprio: Option<&str>,
+    account: &str,
+    remote_path: &str,
+    local_path: &str,
+) -> AppResult<()> {
+    let local_novo = caminho_normalizado(local_path);
+    let profiles = state.profiles.lock().await;
+    for outro in profiles.iter() {
+        if id_proprio == Some(outro.id.as_str()) {
+            continue;
+        }
+        if locais_se_sobrepoem(&local_novo, &caminho_normalizado(&outro.local_path)) {
+            return Err(AppError::new(
+                "esta pasta local já está em outra sincronização (ela contém ou está dentro da pasta de outra). Escolha uma pasta que não se sobreponha.",
+            ));
+        }
+        if outro.account == account && remotos_se_sobrepoem(remote_path, &outro.remote_path) {
+            return Err(AppError::new(
+                "este caminho na nuvem se sobrepõe ao de outra pasta da mesma conta. Escolha outro caminho.",
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn list_profiles(state: State<'_, AppState>) -> AppResult<Vec<Profile>> {
     Ok(state.profiles.lock().await.clone())
@@ -29,6 +88,14 @@ pub async fn create_profile(
     })?;
 
     let remote_path = input.remote_path.trim().trim_matches('/').to_string();
+    validar_sem_sobreposicao(
+        &state,
+        None,
+        &input.account,
+        &remote_path,
+        &input.local_path,
+    )
+    .await?;
     let profile = Profile {
         id: new_id(),
         account: input.account,
@@ -48,7 +115,7 @@ pub async fn create_profile(
     {
         let mut profiles = state.profiles.lock().await;
         profiles.push(profile.clone());
-        state.save_profiles(&profiles);
+        state.save_profiles(&profiles)?;
     }
 
     state
@@ -56,7 +123,7 @@ pub async fn create_profile(
             "info",
             crate::idioma::texto("Pasta adicionada", "Folder added"),
             &format!("{} → {}", profile.remote_path, profile.local_path),
-            Some(&profile.id),
+            Some(profile.id.as_str()),
         )
         .await;
     let _ = app.emit("sync://changed", ());
@@ -69,7 +136,33 @@ pub async fn update_profile(
     state: State<'_, AppState>,
     profile: Profile,
 ) -> AppResult<Profile> {
-    let updated = {
+    let remote_norm = profile.remote_path.trim().trim_matches('/').to_string();
+
+    // Só revalida sobreposição quando conta/caminhos mudaram: alternar "ativada"
+    // ou ajustar o intervalo de uma pasta que já existe não deve esbarrar numa
+    // sobreposição herdada de dados antigos.
+    let caminhos_mudaram = {
+        let profiles = state.profiles.lock().await;
+        let stored = profiles
+            .iter()
+            .find(|stored| stored.id == profile.id)
+            .ok_or_else(|| AppError::new("pasta não encontrada"))?;
+        stored.account != profile.account
+            || stored.local_path != profile.local_path
+            || stored.remote_path != remote_norm
+    };
+    if caminhos_mudaram {
+        validar_sem_sobreposicao(
+            &state,
+            Some(profile.id.as_str()),
+            &profile.account,
+            &remote_norm,
+            &profile.local_path,
+        )
+        .await?;
+    }
+
+    let (updated, desativou) = {
         let mut profiles = state.profiles.lock().await;
         let stored = profiles
             .iter_mut()
@@ -81,11 +174,14 @@ pub async fn update_profile(
             || stored.account != profile.account
             || stored.excluded_folders != profile.excluded_folders;
 
+        let estava_ativa = stored.enabled;
+
         stored.account = profile.account;
         stored.remote_path = profile.remote_path.trim().trim_matches('/').to_string();
         stored.local_path = profile.local_path;
         stored.enabled = profile.enabled;
         stored.excluded_folders = profile.excluded_folders;
+        stored.sync_interval_min = profile.sync_interval_min;
         if paths_changed {
             stored.resync_needed = true;
             stored.deletes_blocked = false;
@@ -93,9 +189,16 @@ pub async fn update_profile(
             stored.last_error = None;
         }
         let updated = stored.clone();
-        state.save_profiles(&profiles);
-        updated
+        state.save_profiles(&profiles)?;
+        let desativou = estava_ativa && !updated.enabled;
+        (updated, desativou)
     };
+
+    // Desativar precisa parar o que já está em andamento — mudar `enabled` no
+    // cadastro, por si, não interrompe o bisync em curso.
+    if desativou {
+        stop_profile_jobs(&state, &updated.id).await;
+    }
 
     let _ = app.emit("sync://changed", ());
     Ok(updated)
@@ -110,8 +213,11 @@ pub async fn delete_profile(
     {
         let mut profiles = state.profiles.lock().await;
         profiles.retain(|profile| profile.id != id);
-        state.save_profiles(&profiles);
+        state.save_profiles(&profiles)?;
     }
+    // O cadastro sumiu; agora interrompe a sincronização que porventura esteja
+    // rodando para essa pasta, senão o rclone continuaria enviando arquivos.
+    stop_profile_jobs(&state, &id).await;
     let _ = app.emit("sync://changed", ());
     Ok(())
 }

@@ -501,7 +501,9 @@ async fn supervise<W: Watcher + ?Sized>(
                 if let Some(alvo) = profiles.iter_mut().find(|item| item.id == profile.id) {
                     alvo.last_error = Some(error.to_string());
                 }
-                state.save_profiles(&profiles);
+                if let Err(erro) = state.save_profiles(&profiles) {
+                    eprintln!("autosync: não foi possível salvar as pastas: {erro}");
+                }
             }
             state
                 .push_activity(

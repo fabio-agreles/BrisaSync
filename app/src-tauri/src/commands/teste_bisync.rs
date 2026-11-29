@@ -106,7 +106,6 @@ async fn bisync_real_aplica_filtros_conflitos_e_lixeira() {
             filtros.clone(),
             &lixeira,
             "none",
-            None,
             false,
         )
     };
@@ -210,7 +209,6 @@ async fn filtros_novos_nao_apagam_o_que_ja_estava_sincronizado() {
             filtros,
             &lixeira,
             "none",
-            None,
             false,
         )
     };
@@ -293,7 +291,6 @@ async fn exclusoes_barradas_so_passam_com_confirmacao() {
             vec![],
             &lixeira,
             "none",
-            None,
             confirmar,
         )
     };
@@ -367,7 +364,6 @@ async fn ressincronizacao_mantem_a_versao_mais_nova() {
             vec![],
             &lixeira,
             "none",
-            None,
             false,
         )
     };
@@ -442,7 +438,6 @@ async fn eventos_do_bisync_real_sao_reconhecidos_pelo_log() {
             vec![],
             &lixeira,
             "none",
-            None,
             false,
         )
     };
@@ -542,7 +537,6 @@ async fn resolver_conflito_em_pasta_pequena_chega_a_nuvem() {
             vec![],
             &lixeira,
             "none",
-            None,
             confirmar,
         )
     };

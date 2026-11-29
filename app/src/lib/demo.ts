@@ -371,7 +371,7 @@ class DemoBackend {
     return { count: listing.length, bytes, sizeless: 0 };
   }
 
-  async uploadFile(account: string, remoteDir: string, localPath: string) {
+  async uploadFile(account: string, remoteDir: string, localPath: string, _overwrite?: boolean) {
     await delay(600);
     const name = localPath.split("/").pop() ?? "arquivo";
     const entry = {

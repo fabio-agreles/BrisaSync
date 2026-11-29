@@ -238,6 +238,27 @@ pub async fn folder_size(
     })
 }
 
+/// `true` quando já há um arquivo nesse caminho na nuvem. Numa falha de consulta
+/// (sem rede, remoto sem `stat`) devolve `false` para não travar o upload — a
+/// proteção contra sobrescrita é melhor-esforço e vale no caso comum.
+async fn arquivo_remoto_existe(state: &AppState, fs: &str, remote: &str) -> bool {
+    match state
+        .rclone
+        .call(
+            "operations/stat",
+            json!({ "fs": fs, "remote": remote }),
+            Duration::from_secs(30),
+        )
+        .await
+    {
+        Ok(resposta) => resposta
+            .get("item")
+            .map(|item| !item.is_null())
+            .unwrap_or(false),
+        Err(_) => false,
+    }
+}
+
 /// Envia um arquivo ou pasta local para a pasta que está aberta na aba Arquivos.
 #[tauri::command]
 pub async fn upload_file(
@@ -246,6 +267,7 @@ pub async fn upload_file(
     account: String,
     remote_dir: String,
     local_path: String,
+    overwrite: Option<bool>,
 ) -> AppResult<String> {
     require_account(&state, &account).await?;
 
@@ -287,6 +309,35 @@ pub async fn upload_file(
             .map(|value| value.to_string_lossy().to_string())
             .ok_or_else(|| AppError::new("arquivo sem pasta de origem"))?;
         let destination = remote_fs(&account, &remote_dir);
+
+        // Já existe um arquivo com esse nome na nuvem? Sem esta checagem o upload
+        // sobrescrevia o arquivo remoto em silêncio (o `contrato.pdf` antigo
+        // sumia sem cópia). Só sobrescreve quando o usuário confirma, e mesmo
+        // assim a versão anterior é preservada com sufixo `.anterior-…`.
+        let conta_fs = format!("{account}:");
+        if arquivo_remoto_existe(&state, &conta_fs, &remote_path).await {
+            if !overwrite.unwrap_or(false) {
+                return Err(AppError::com_codigo(
+                    "arquivo_existe",
+                    format!("já existe \"{name}\" nessa pasta da nuvem"),
+                ));
+            }
+            let anterior = format!("{remote_path}.anterior-{}", now_ms());
+            state
+                .rclone
+                .call(
+                    "operations/movefile",
+                    json!({
+                        "srcFs": conta_fs,
+                        "srcRemote": remote_path,
+                        "dstFs": conta_fs,
+                        "dstRemote": anterior
+                    }),
+                    Duration::from_secs(120),
+                )
+                .await?;
+        }
+
         state
             .rclone
             .call(
@@ -592,14 +643,34 @@ fn unique_path(folder: &Path, name: &str) -> PathBuf {
 
 const TRASH_TTL_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
-fn collect_trash_items(root: &Path, dir: &Path, cutoff_ms: u64, items: &mut Vec<TrashItem>) {
+/// Caminho do índice de datas de exclusão. Fica **fora** da pasta `lixeira/` de
+/// propósito, para não aparecer como item dela (nem seus `.tmp`/`.bak`).
+fn indice_lixeira(state: &AppState) -> PathBuf {
+    state.dir.join("lixeira-indice.json")
+}
+
+fn carregar_indice_lixeira(path: &Path) -> HashMap<String, u64> {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn collect_trash_items(
+    root: &Path,
+    dir: &Path,
+    cutoff_ms: u64,
+    agora: u64,
+    indice: &mut HashMap<String, u64>,
+    items: &mut Vec<TrashItem>,
+) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            collect_trash_items(root, &path, cutoff_ms, items);
+            collect_trash_items(root, &path, cutoff_ms, agora, indice, items);
             if std::fs::read_dir(&path)
                 .map(|mut d| d.next().is_none())
                 .unwrap_or(false)
@@ -611,20 +682,20 @@ fn collect_trash_items(root: &Path, dir: &Path, cutoff_ms: u64, items: &mut Vec<
         let Ok(meta) = entry.metadata() else {
             continue;
         };
-        let modified_ms = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
-        if modified_ms > 0 && modified_ms < cutoff_ms {
-            let _ = std::fs::remove_file(&path);
-            continue;
-        }
         let Ok(rel) = path.strip_prefix(root) else {
             continue;
         };
         let rel_str = rel.to_string_lossy().replace('\\', "/");
+        // Data de exclusão: quando o arquivo entrou na lixeira, registrada no
+        // índice na primeira vez que o vemos. Não é o mtime do conteúdo — que o
+        // rclone preserva ao mover, e faria um arquivo antigo recém-excluído ser
+        // purgado na hora.
+        let deleted_at = *indice.entry(rel_str.clone()).or_insert(agora);
+        if deleted_at < cutoff_ms {
+            let _ = std::fs::remove_file(&path);
+            indice.remove(&rel_str);
+            continue;
+        }
         let profile_id = rel
             .components()
             .next()
@@ -639,7 +710,7 @@ fn collect_trash_items(root: &Path, dir: &Path, cutoff_ms: u64, items: &mut Vec<
             name,
             relative_path: rel_str,
             size: meta.len(),
-            deleted_at: modified_ms,
+            deleted_at,
             profile_id,
         });
     }
@@ -651,9 +722,16 @@ pub async fn list_trash(state: State<'_, AppState>) -> AppResult<Vec<TrashItem>>
     if !root.exists() {
         return Ok(Vec::new());
     }
-    let cutoff = now_ms().saturating_sub(TRASH_TTL_MS);
+    let agora = now_ms();
+    let cutoff = agora.saturating_sub(TRASH_TTL_MS);
+    let index_path = indice_lixeira(&state);
+    let mut indice = carregar_indice_lixeira(&index_path);
     let mut items = Vec::new();
-    collect_trash_items(&root, &root, cutoff, &mut items);
+    collect_trash_items(&root, &root, cutoff, agora, &mut indice, &mut items);
+    // Tira do índice o que não está mais no disco (purgado, restaurado ou
+    // apagado por fora), para o arquivo não crescer sem limite.
+    indice.retain(|rel, _| root.join(rel).is_file());
+    let _ = crate::state::write_json(&index_path, &indice);
     items.sort_by_key(|a| std::cmp::Reverse(a.deleted_at));
     Ok(items)
 }
@@ -690,6 +768,11 @@ pub async fn restore_trash_item(
             .map_err(|e| AppError::new(format!("não foi possível restaurar: {e}")))?;
         let _ = std::fs::remove_file(&candidate);
     }
+    let index_path = indice_lixeira(&state);
+    let mut indice = carregar_indice_lixeira(&index_path);
+    if indice.remove(&id).is_some() {
+        let _ = crate::state::write_json(&index_path, &indice);
+    }
     Ok(target.to_string_lossy().to_string())
 }
 
@@ -700,5 +783,61 @@ pub async fn empty_trash(state: State<'_, AppState>) -> AppResult<()> {
         std::fs::remove_dir_all(&root)
             .map_err(|e| AppError::new(format!("não foi possível esvaziar a lixeira: {e}")))?;
     }
+    let _ = std::fs::remove_file(indice_lixeira(&state));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn pasta_temporaria(nome: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("brisasync-lixeira-{nome}-{}", now_ms()));
+        std::fs::create_dir_all(&dir).expect("criar pasta temporária");
+        dir
+    }
+
+    #[test]
+    fn data_de_exclusao_vem_do_indice_nao_do_mtime() {
+        let root = pasta_temporaria("indice");
+        let arquivo = root.join("doc.txt");
+        std::fs::write(&arquivo, b"x").expect("escrever");
+
+        let agora = 1_000_000_000_000_u64;
+        let cutoff = agora.saturating_sub(TRASH_TTL_MS);
+        let mut indice = HashMap::new();
+        let mut itens = Vec::new();
+        collect_trash_items(&root, &root, cutoff, agora, &mut indice, &mut itens);
+
+        assert_eq!(itens.len(), 1);
+        assert_eq!(itens[0].deleted_at, agora);
+        assert_eq!(indice.get("doc.txt"), Some(&agora));
+        assert!(
+            arquivo.is_file(),
+            "arquivo recém-visto não pode ser purgado"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn purga_quando_a_data_de_exclusao_passou_do_ttl() {
+        let root = pasta_temporaria("purga");
+        let arquivo = root.join("velho.txt");
+        std::fs::write(&arquivo, b"x").expect("escrever");
+
+        let agora = 2_000_000_000_000_u64;
+        let cutoff = agora.saturating_sub(TRASH_TTL_MS);
+        // Registrado como excluído antes do cutoff: deve ser purgado.
+        let mut indice = HashMap::from([("velho.txt".to_string(), cutoff - 1)]);
+        let mut itens = Vec::new();
+        collect_trash_items(&root, &root, cutoff, agora, &mut indice, &mut itens);
+
+        assert!(itens.is_empty());
+        assert!(!arquivo.exists(), "arquivo além do TTL deve ser purgado");
+        assert!(!indice.contains_key("velho.txt"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
