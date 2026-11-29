@@ -68,6 +68,18 @@
   </screenshots>
 
   <releases>
+    <release version="1.2.0-beta.3" date="2026-11-29" type="development">
+      <description>
+        <p>Terceira versão de teste (beta): app próprio do Dropbox e mais proteções contra perder arquivos.</p>
+        <ul>
+          <li>App próprio do Dropbox em Ajustes, para a cota de requisições ser só sua; há um guia ilustrado no site.</li>
+          <li>Enviar um arquivo que já existe na nuvem pede confirmação, e a versão anterior é guardada.</li>
+          <li>Uma pasta não pode mais se sobrepor a outra já cadastrada, e desativar ou remover uma pasta para a sincronização dela na hora.</li>
+          <li>O limite de banda passa a valer de verdade, e a pausa é respeitada mesmo durante a preparação.</li>
+          <li>Arquivos antigos que acabaram de ir para a lixeira não são mais apagados na hora.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.2.0-beta.2" date="2026-11-29" type="development">
       <description>
         <p>Segunda versão de teste (beta), focada em não desfazer o que o usuário fez.</p>
