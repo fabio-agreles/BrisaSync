@@ -72,7 +72,8 @@
 
   header {
     position: relative;
-    z-index: 2;
+    /* Acima da .hero (z-index 2), para o menu "Guias OAuth" abrir por cima dela. */
+    z-index: 3;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -146,7 +147,7 @@
   }
   .nav-menu-list {
     position: absolute;
-    top: calc(100% + 10px);
+    top: calc(100% + 6px);
     left: -12px;
     z-index: 20;
     min-width: 170px;
@@ -159,7 +160,8 @@
     box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
   }
   .nav-menu-list a {
-    padding: 8px 10px;
+    display: block;
+    padding: 10px 12px;
     border-radius: 6px;
     white-space: nowrap;
   }

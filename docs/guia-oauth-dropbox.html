@@ -544,11 +544,27 @@
     document.querySelectorAll("[data-set-lang]").forEach((btn) => {
       btn.classList.toggle("active", btn.getAttribute("data-set-lang") === lang);
     });
+    try { localStorage.setItem("brisasync_site_lang", lang === "en" ? "en" : "pt"); } catch {}
   }
 
   document.querySelectorAll("[data-set-lang]").forEach((btn) => {
     btn.addEventListener("click", () => applyLang(btn.getAttribute("data-set-lang")));
   });
+
+  // Mesmo idioma em todas as páginas do site: ?lang= na URL, senão a escolha
+  // guardada (a mesma chave do index e da privacidade), senão o do navegador.
+  (function () {
+    const urlLang = new URLSearchParams(window.location.search).get('lang');
+    let saved = null;
+    try { saved = localStorage.getItem('brisasync_site_lang'); } catch {}
+    const nav = (navigator.language || '').toLowerCase();
+    let lang;
+    if (urlLang === 'pt' || urlLang === 'pt-br' || urlLang === 'pt-BR') lang = 'pt';
+    else if (urlLang === 'en') lang = 'en';
+    else if (saved === 'pt' || saved === 'en') lang = saved;
+    else lang = nav.startsWith('pt') ? 'pt' : 'en';
+    applyLang(lang);
+  })();
 </script>
 </body>
 </html>
