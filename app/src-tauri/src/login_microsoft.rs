@@ -24,8 +24,8 @@ use tokio::net::TcpListener;
 
 use crate::login_comum::PRAZO_DO_NAVEGADOR;
 use crate::login_comum::{
-    agora_em_segundos, campo, campos_da_consulta, cancelada, consulta_do_pedido, falha,
-    ler_pedido, motivo, pagina_de_erro, pagina_de_sucesso, responder, rfc3339, sorteio,
+    agora_em_segundos, campo, campos_da_consulta, cancelada, consulta_do_pedido, falha, ler_pedido,
+    motivo, pagina_de_erro, pagina_de_sucesso, responder, rfc3339, sorteio,
 };
 
 /// Registro “BrisaSync” no Entra: cliente público. Não é segredo.
@@ -44,7 +44,7 @@ const URL_AUTORIZACAO: &str = "https://login.microsoftonline.com/common/oauth2/v
 pub async fn renovar_token(token: &Value, client_id: Option<&str>) -> Option<String> {
     let refresh = token.get("refresh_token").and_then(Value::as_str)?;
     let cliente = client_id.filter(|s| !s.is_empty()).unwrap_or(CLIENTE);
-    let resposta = reqwest::Client::new()
+    let resposta = crate::rede::cliente()
         .post(URL_TOKEN)
         .form(&[
             ("client_id", cliente),
@@ -245,7 +245,9 @@ async fn esperar_codigo(ouvintes: Vec<TcpListener>, estado: &str) -> AppResult<S
 }
 
 /// Aceita a conexão em qualquer um dos ouvintes (IPv4 e IPv6).
-async fn receber(ouvintes: &[TcpListener]) -> AppResult<(tokio::net::TcpStream, std::net::SocketAddr)> {
+async fn receber(
+    ouvintes: &[TcpListener],
+) -> AppResult<(tokio::net::TcpStream, std::net::SocketAddr)> {
     match ouvintes.len() {
         0 => Err(falha(
             "não há porta aberta para receber a autorização.",
@@ -281,7 +283,7 @@ async fn trocar_codigo_por_token(codigo: &str, verificador: &str) -> AppResult<V
 /// Troca o código pelo token, com o endereço do serviço explícito (os testes
 /// usam uma Microsoft de mentira em `127.0.0.1`).
 async fn trocar_codigo_em(endereco: &str, codigo: &str, verificador: &str) -> AppResult<Value> {
-    let resposta = reqwest::Client::new()
+    let resposta = crate::rede::cliente()
         .post(endereco)
         .form(&[
             ("client_id", CLIENTE),
@@ -413,9 +415,18 @@ mod testes {
     fn endereco_pede_os_escopos_e_o_retorno_registrado() {
         let endereco = endereco_de_autorizacao("abc123", "desafio-xyz");
         assert!(endereco.starts_with(URL_AUTORIZACAO), "{endereco}");
-        assert!(endereco.contains("code_challenge=desafio-xyz"), "{endereco}");
-        assert!(endereco.contains("code_challenge_method=S256"), "{endereco}");
-        assert!(endereco.contains(&format!("client_id={CLIENTE}")), "{endereco}");
+        assert!(
+            endereco.contains("code_challenge=desafio-xyz"),
+            "{endereco}"
+        );
+        assert!(
+            endereco.contains("code_challenge_method=S256"),
+            "{endereco}"
+        );
+        assert!(
+            endereco.contains(&format!("client_id={CLIENTE}")),
+            "{endereco}"
+        );
         assert!(
             endereco.contains("redirect_uri=http%3A%2F%2Flocalhost%3A53682%2F"),
             "{endereco}"
@@ -432,14 +443,18 @@ mod testes {
 
     #[tokio::test]
     async fn troca_do_codigo_vira_token_no_formato_do_rclone() {
-        let _trava = crate::idioma::TRAVA.lock().unwrap_or_else(|erro| erro.into_inner());
+        let _trava = crate::idioma::TRAVA
+            .lock()
+            .unwrap_or_else(|erro| erro.into_inner());
         let endereco = microsoft_de_mentira(
             200,
             r#"{"access_token":"EwB.teste","token_type":"Bearer","expires_in":3599,"refresh_token":"M.R3_BAY.teste","scope":"Files.ReadWrite.All User.Read"}"#,
         )
         .await;
 
-        let token = trocar_codigo_em(&endereco, "M.R3_BAY.codigo", "verificador-teste").await.unwrap();
+        let token = trocar_codigo_em(&endereco, "M.R3_BAY.codigo", "verificador-teste")
+            .await
+            .unwrap();
         assert_eq!(token["access_token"], "EwB.teste");
         assert_eq!(token["refresh_token"], "M.R3_BAY.teste");
         assert_eq!(token["token_type"], "Bearer");
@@ -452,7 +467,9 @@ mod testes {
 
     #[tokio::test]
     async fn token_sem_renovacao_vira_erro_explicado() {
-        let _trava = crate::idioma::TRAVA.lock().unwrap_or_else(|erro| erro.into_inner());
+        let _trava = crate::idioma::TRAVA
+            .lock()
+            .unwrap_or_else(|erro| erro.into_inner());
         crate::idioma::definir("pt");
         let endereco = microsoft_de_mentira(
             200,
@@ -470,7 +487,9 @@ mod testes {
 
     #[tokio::test]
     async fn recusa_da_microsoft_mostra_o_codigo_e_a_descricao() {
-        let _trava = crate::idioma::TRAVA.lock().unwrap_or_else(|erro| erro.into_inner());
+        let _trava = crate::idioma::TRAVA
+            .lock()
+            .unwrap_or_else(|erro| erro.into_inner());
         crate::idioma::definir("pt");
         let endereco = microsoft_de_mentira(
             400,

@@ -10,11 +10,12 @@ Sincronização bidirecional entre pastas deste computador e **Google Drive**, *
 
 - **Bisync de verdade**: alterações locais e da nuvem descem e sobem sozinhas, sem sincronização em um sentido só.
 - **Quatro provedores integrados**: conecte contas do **Google Drive**, **OneDrive**, **Dropbox** e **Nextcloud** no mesmo lugar, com opção de usar suas próprias credenciais OAuth do Google.
-- **Detecção rápida na nuvem**: consulta leve às APIs de alterações do Google Drive e OneDrive a cada 30 segundos, evitando varreduras pesadas quando nada mudou.
+- **Detecção rápida na nuvem**: consulta leve às APIs de alterações do Google Drive, OneDrive e Dropbox a cada 30 segundos (e à listagem da raiz da conta no Nextcloud), evitando varreduras pesadas quando nada mudou. No Drive, OneDrive e Dropbox, só a pasta sincronizada que contém a mudança roda: um arquivo novo em outro canto da conta não acorda todas as pastas. Edições feitas no computador no meio de uma sincronização longa sobem logo que ela termina.
 - **Sincronização seletiva visual**: escolha quais subpastas da nuvem sincronizar ou ignorar em cada perfil sem editar filtros manualmente.
 - **Navegador de arquivos com arrastar e soltar**: explore pastas remotas, baixe itens avulsos ou arraste múltiplos arquivos e pastas para enviar.
 - **Conflitos lado a lado**: compare versões conflitantes, escolha qual fica e retome a sincronização imediatamente.
 - **Trava de segurança**: se um dos lados ficar vazio e o outro não, a sincronização é barrada em vez de apagar o lado cheio.
+- **Proxy**: defina um proxy `http://` ou `https://` em Ajustes → Sincronização → Rede, ou deixe vazio para usar o do sistema (`HTTP_PROXY`). Vale para a sincronização, a checagem da nuvem, o login e as atualizações; o relatório de diagnóstico esconde a senha.
 - **Integração com o sistema**: bandeja com velocidade e progresso ao vivo, iniciar com o sistema, notificações nativas, limites de banda, regras de ignorar, tema claro/escuro, atualizador integrado e relatório de diagnóstico sem segredos.
 - **Português e inglês**, trocados em Ajustes → Geral → Idioma (sem reiniciar), sem telemetria: nada sai do computador além do tráfego direto para o provedor escolhido.
 - **Doações opcionais via Pix** em Ajustes, para quem quiser ajudar a manter o projeto — com QR code e "copia e cola". Nada do app depende disso.

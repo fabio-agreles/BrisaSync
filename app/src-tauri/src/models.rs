@@ -39,6 +39,12 @@ pub struct Profile {
     /// em que os filtros não chegavam ao rclone, ou seja, nenhuma regra.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filters_applied: Option<String>,
+    /// O bisync parou com "too many deletes": a rodada apagaria mais da metade
+    /// dos arquivos de um lado. A pasta espera o usuário escolher entre
+    /// confirmar as exclusões (`force`) e restaurar os arquivos (`--resync`);
+    /// o agendador não a roda sozinho enquanto isso.
+    #[serde(default)]
+    pub deletes_blocked: bool,
 }
 
 impl Profile {
@@ -166,6 +172,10 @@ pub struct OAuthInfo {
     pub fonte: String,
     /// `client_id` do projeto em vigor (público; o segredo nunca sai daqui).
     pub client_id: Option<String>,
+    /// Mesma ideia para o Dropbox: `usuario`, `brisasync` ou `rclone`.
+    pub dropbox_fonte: String,
+    /// `app key` do app do Dropbox em vigor (pública; o secret nunca sai daqui).
+    pub dropbox_client_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -249,6 +259,12 @@ pub struct Settings {
     pub drive_client_id: String,
     #[serde(default)]
     pub drive_client_secret: String,
+    /// App próprio do Dropbox (App Console): `app key` e `app secret`.
+    /// Vazios = usa o app do BrisaSync embutido no build ou, sem ele, o do rclone.
+    #[serde(default)]
+    pub dropbox_client_id: String,
+    #[serde(default)]
+    pub dropbox_client_secret: String,
     /// Idioma da interface: "pt" (padrão) ou "en".
     #[serde(default = "default_language")]
     pub language: String,
@@ -297,6 +313,8 @@ impl Default for Settings {
             sync_interval_min: default_interval(),
             drive_client_id: String::new(),
             drive_client_secret: String::new(),
+            dropbox_client_id: String::new(),
+            dropbox_client_secret: String::new(),
             language: default_language(),
             close_quits: false,
             conflict_policy: default_conflict_policy(),

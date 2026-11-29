@@ -44,8 +44,13 @@ pub async fn save_settings(
 ) -> AppResult<Settings> {
     {
         let mut stored = state.settings.lock().await;
+        // Só quando o proxy mudou: um valor antigo inválido não pode impedir
+        // de salvar os outros ajustes.
+        if stored.proxy.trim() != settings.proxy.trim() {
+            crate::rede::validar_proxy(&settings.proxy).map_err(AppError::new)?;
+        }
         *stored = settings.clone();
-        state.save_settings(&stored);
+        state.save_settings(&stored)?;
     }
     // Cópia atômica para o fechamento da janela, que não pode esperar o Mutex.
     state.guardar_close_quits(settings.close_quits);
@@ -101,7 +106,9 @@ pub(crate) fn abrir_no_sistema<P: AsRef<std::path::Path>>(path: P) -> std::io::R
     let program = "xdg-open";
     let mut command = std::process::Command::new(program);
     #[cfg(target_os = "linux")]
-    command.env_remove("LD_LIBRARY_PATH").env_remove("LD_PRELOAD");
+    command
+        .env_remove("LD_LIBRARY_PATH")
+        .env_remove("LD_PRELOAD");
     command.arg(path.as_ref()).sem_console();
     command.spawn().map(|_| ())
 }
@@ -290,11 +297,19 @@ pub(super) fn montar_relatorio(ctx: &ContextoRelatorio<'_>) -> String {
     }
     texto.push_str(&format!("\nContas ({})\n", contas.len()));
     for conta in contas {
-        texto.push_str(&format!("- {} ({})\n", conta.name, provider_label(&conta.provider)));
+        texto.push_str(&format!(
+            "- {} ({})\n",
+            conta.name,
+            provider_label(&conta.provider)
+        ));
     }
     texto.push_str(&format!("\nPastas ({})\n", profiles.len()));
     for perfil in profiles {
-        let estado = if perfil.enabled { "ligada" } else { "desligada" };
+        let estado = if perfil.enabled {
+            "ligada"
+        } else {
+            "desligada"
+        };
         texto.push_str(&format!(
             "- {}:{} -> {} [{estado}]\n",
             perfil.account, perfil.remote_path, perfil.local_path
@@ -316,13 +331,22 @@ pub(super) fn montar_relatorio(ctx: &ContextoRelatorio<'_>) -> String {
     ));
     texto.push_str(&format!(
         "- notificações: {}\n",
-        if settings.notifications { "sim" } else { "não" }
+        if settings.notifications {
+            "sim"
+        } else {
+            "não"
+        }
     ));
     texto.push_str(&format!(
         "- banda: subir '{}', descer '{}'\n",
         settings.bandwidth_up, settings.bandwidth_down
     ));
-    texto.push_str(&format!("- proxy: '{}'\n", settings.proxy));
+    // O proxy pode trazer usuário e senha (`http://ana:segredo@host`): o
+    // relatório é para colar em público, então a senha sai.
+    texto.push_str(&format!(
+        "- proxy: '{}'\n",
+        crate::rede::proxy_sem_senha(&settings.proxy)
+    ));
     texto.push_str(&format!(
         "- fechar a janela: {}\n",
         if settings.close_quits {
@@ -331,10 +355,17 @@ pub(super) fn montar_relatorio(ctx: &ContextoRelatorio<'_>) -> String {
             "continua na bandeja"
         }
     ));
-    texto.push_str(&format!("- regras de ignorar: {}\n", settings.ignore_rules.len()));
+    texto.push_str(&format!(
+        "- regras de ignorar: {}\n",
+        settings.ignore_rules.len()
+    ));
     texto.push_str(&format!(
         "- conversão de docs Google: {}, symlinks: {}\n",
-        if settings.docs_conversion { "sim" } else { "não" },
+        if settings.docs_conversion {
+            "sim"
+        } else {
+            "não"
+        },
         if settings.symlinks { "sim" } else { "não" }
     ));
     let credenciais = oauth::efetivas((&settings.drive_client_id, &settings.drive_client_secret));
@@ -345,6 +376,18 @@ pub(super) fn montar_relatorio(ctx: &ContextoRelatorio<'_>) -> String {
     if let Some(id) = &credenciais.client_id {
         // Público por natureza (vai na URL de autorização); ajuda no suporte.
         texto.push_str(&format!("- client_id: {id}\n"));
+    }
+    let dropbox = crate::login_dropbox::efetivas((
+        &settings.dropbox_client_id,
+        &settings.dropbox_client_secret,
+    ));
+    texto.push_str(&format!(
+        "- app do Dropbox: {}\n",
+        dropbox.fonte.descricao()
+    ));
+    if let Some(id) = &dropbox.client_id {
+        // A app key é pública (vai na URL de autorização); o secret, nunca.
+        texto.push_str(&format!("- app key do Dropbox: {id}\n"));
     }
 
     if !recuperacao.is_empty() {
@@ -442,19 +485,23 @@ fn sistema_legivel() -> String {
 #[tauri::command]
 pub async fn check_update() -> AppResult<Option<UpdateInfo>> {
     const URL: &str = "https://api.github.com/repos/fabio-agreles/BrisaSync/releases/latest";
-    let cliente = reqwest::Client::builder()
-        .no_proxy()
+    let cliente = crate::rede::construtor()
         .timeout(Duration::from_secs(12))
         .build()
         .map_err(|erro| AppError::new(erro.to_string()))?;
     let resposta = cliente
         .get(URL)
         // A API do GitHub recusa requisição sem User-Agent.
-        .header("User-Agent", format!("BrisaSync/{}", env!("CARGO_PKG_VERSION")))
+        .header(
+            "User-Agent",
+            format!("BrisaSync/{}", env!("CARGO_PKG_VERSION")),
+        )
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
-        .map_err(|erro| AppError::new(format!("não foi possível consultar a atualização: {erro}")))?;
+        .map_err(|erro| {
+            AppError::new(format!("não foi possível consultar a atualização: {erro}"))
+        })?;
 
     if !resposta.status().is_success() {
         return Ok(None);
@@ -506,7 +553,10 @@ fn escolher_asset_da_release(assets: &[Value]) -> Option<(String, String)> {
 
 fn escolher_asset_por_sufixo(assets: &[Value], sufixo: &str) -> Option<(String, String)> {
     for asset in assets {
-        let name = asset.get("name").and_then(Value::as_str).unwrap_or_default();
+        let name = asset
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         let url = asset
             .get("browser_download_url")
             .and_then(Value::as_str)
@@ -518,6 +568,55 @@ fn escolher_asset_por_sufixo(assets: &[Value], sufixo: &str) -> Option<(String, 
     None
 }
 
+/// Chave pública minisign das versões do BrisaSync (a mesma de `tauri.conf.json`,
+/// aqui só a linha da chave). Usada para conferir o pacote baixado pelo caminho
+/// alternativo do atualizador.
+const CHAVE_PUBLICA_ATUALIZACAO: &str = "RWSkOn2zvPsJYgaoW+YJISdbSbcz32y7Z6VBDZYVDRSjwxOFRkN3wEe4";
+
+/// Baixa a assinatura minisign do pacote (`<url>.sig`) e confere os bytes contra
+/// a chave pública embutida. Qualquer falha — assinatura ausente, ilegível ou que
+/// não confere — cancela a instalação, para o caminho alternativo não rodar um
+/// instalador sem verificação.
+async fn verificar_assinatura(url: &str, bytes: &[u8]) -> AppResult<()> {
+    use minisign_verify::{PublicKey, Signature};
+
+    let sig_url = format!("{url}.sig");
+    if !url_de_atualizacao_valida(&sig_url) {
+        return Err(AppError::new("endereço de assinatura não permitido"));
+    }
+    let cliente = crate::rede::construtor()
+        .timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|erro| AppError::new(erro.to_string()))?;
+    let resposta = cliente
+        .get(&sig_url)
+        .header(
+            "User-Agent",
+            format!("BrisaSync/{}", env!("CARGO_PKG_VERSION")),
+        )
+        .send()
+        .await
+        .map_err(|erro| AppError::new(format!("não foi possível baixar a assinatura: {erro}")))?;
+    if !resposta.status().is_success() {
+        return Err(AppError::new(
+            "esta versão não tem assinatura publicada; instale pela página de versões",
+        ));
+    }
+    let assinatura_texto = resposta
+        .text()
+        .await
+        .map_err(|erro| AppError::new(format!("erro ao ler a assinatura: {erro}")))?;
+
+    let chave = PublicKey::from_base64(CHAVE_PUBLICA_ATUALIZACAO)
+        .map_err(|erro| AppError::new(format!("chave pública inválida: {erro}")))?;
+    let assinatura = Signature::decode(&assinatura_texto)
+        .map_err(|erro| AppError::new(format!("assinatura ilegível: {erro}")))?;
+    chave.verify(bytes, &assinatura, false).map_err(|_| {
+        AppError::new("a assinatura da atualização não confere; instalação cancelada")
+    })?;
+    Ok(())
+}
+
 fn url_de_atualizacao_valida(url: &str) -> bool {
     url.starts_with("https://github.com/fabio-agreles/BrisaSync/")
         || url.starts_with("https://objects.githubusercontent.com/")
@@ -525,11 +624,7 @@ fn url_de_atualizacao_valida(url: &str) -> bool {
 
 /// Baixa o pacote da nova versão e inicia a instalação (ou abre o instalador).
 #[tauri::command]
-pub async fn install_update(
-    app: AppHandle,
-    url: String,
-    file_name: String,
-) -> AppResult<String> {
+pub async fn install_update(app: AppHandle, url: String, file_name: String) -> AppResult<String> {
     if !url_de_atualizacao_valida(&url) {
         return Err(AppError::new("endereço de atualização não permitido"));
     }
@@ -544,21 +639,25 @@ pub async fn install_update(
                 update
                     .download_and_install(|_, _| {}, || {})
                     .await
-                    .map_err(|erro| AppError::new(format!("falha ao instalar atualização: {erro}")))?;
+                    .map_err(|erro| {
+                        AppError::new(format!("falha ao instalar atualização: {erro}"))
+                    })?;
                 app.restart();
             }
         }
     }
 
-    let cliente = reqwest::Client::builder()
-        .no_proxy()
+    let cliente = crate::rede::construtor()
         .timeout(Duration::from_secs(300))
         .build()
         .map_err(|erro| AppError::new(erro.to_string()))?;
 
     let resposta = cliente
         .get(&url)
-        .header("User-Agent", format!("BrisaSync/{}", env!("CARGO_PKG_VERSION")))
+        .header(
+            "User-Agent",
+            format!("BrisaSync/{}", env!("CARGO_PKG_VERSION")),
+        )
         .send()
         .await
         .map_err(|erro| AppError::new(format!("não foi possível baixar a atualização: {erro}")))?;
@@ -575,6 +674,12 @@ pub async fn install_update(
         .await
         .map_err(|erro| AppError::new(format!("erro ao ler pacote baixado: {erro}")))?;
 
+    // Caminho alternativo (updater do Tauri indisponível — p.ex. no Flatpak, ou
+    // quando o manifesto não respondeu): antes de gravar e abrir o pacote, exigir
+    // a mesma assinatura minisign que o updater confere no caminho normal. Sem
+    // assinatura válida nada é gravado nem executado.
+    verificar_assinatura(&url, bytes.as_ref()).await?;
+
     let dest = std::env::temp_dir().join(&file_name);
     std::fs::write(&dest, &bytes)
         .map_err(|erro| AppError::new(format!("não foi possível salvar o instalador: {erro}")))?;
@@ -589,9 +694,9 @@ pub async fn install_update(
 
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new(&dest)
-            .spawn()
-            .map_err(|erro| AppError::new(format!("não foi possível abrir o instalador: {erro}")))?;
+        std::process::Command::new(&dest).spawn().map_err(|erro| {
+            AppError::new(format!("não foi possível abrir o instalador: {erro}"))
+        })?;
         app.exit(0);
     }
 

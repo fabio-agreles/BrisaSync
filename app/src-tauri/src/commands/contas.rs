@@ -17,6 +17,9 @@ pub async fn list_accounts(state: State<'_, AppState>) -> AppResult<Vec<Account>
 /// Precedência: credenciais do usuário (Ajustes → Avançado) > projeto do BrisaSync
 /// embutido no build > projeto compartilhado do rclone.
 pub(super) async fn parametros_do_provedor(state: &AppState, provider: &str) -> AppResult<Value> {
+    if provider == "dropbox" {
+        return parametros_do_dropbox(state).await;
+    }
     if provider != "drive" {
         return Ok(json!({}));
     }
@@ -47,6 +50,32 @@ pub(super) async fn parametros_do_provedor(state: &AppState, provider: &str) -> 
     }
 }
 
+/// App do Dropbox usado para conectar uma conta nova, com a mesma precedência do
+/// Google: app do usuário (Ajustes → Avançado) > app do BrisaSync embutido no
+/// build > app do rclone (objeto vazio: o rclone faz o login sozinho).
+async fn parametros_do_dropbox(state: &AppState) -> AppResult<Value> {
+    let (id, secret) = {
+        let settings = state.settings.lock().await;
+        (
+            settings.dropbox_client_id.trim().to_string(),
+            settings.dropbox_client_secret.trim().to_string(),
+        )
+    };
+
+    match (id.is_empty(), secret.is_empty()) {
+        (true, true) => Ok(crate::login_dropbox::efetivas(("", "")).como_json()),
+        (false, false) => match crate::login_dropbox::par_valido(&id, &secret) {
+            Some((id, secret)) => Ok(json!({ "client_id": id, "client_secret": secret })),
+            None => Err(AppError::new(
+                "o app key e o app secret do Dropbox não podem ter espaços — confira se colou só os valores.",
+            )),
+        },
+        _ => Err(AppError::new(
+            "preencha o app key e o app secret do Dropbox — ou deixe os dois em branco para usar o app do BrisaSync.",
+        )),
+    }
+}
+
 /// Diz qual projeto OAuth está em vigor, para a interface e para o suporte.
 ///
 /// Nunca devolve o `client_secret`: só a origem e o `client_id` (público).
@@ -60,17 +89,36 @@ pub async fn oauth_info(state: State<'_, AppState>) -> AppResult<OAuthInfo> {
         )
     };
     let credenciais = oauth::efetivas((&id, &secret));
+    let dropbox = {
+        let settings = state.settings.lock().await;
+        crate::login_dropbox::efetivas((
+            &settings.dropbox_client_id,
+            &settings.dropbox_client_secret,
+        ))
+    };
     Ok(OAuthInfo {
         fonte: credenciais.fonte.id().to_string(),
         client_id: credenciais.client_id,
+        dropbox_fonte: dropbox.fonte.id().to_string(),
+        dropbox_client_id: dropbox.client_id,
     })
 }
 
 pub(super) fn normalizar_url_nextcloud(raw_url: &str, user: &str) -> AppResult<String> {
     let trimmed = raw_url.trim().trim_end_matches('/');
-    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+    let eh_https = trimmed.starts_with("https://");
+    let eh_http = trimmed.starts_with("http://");
+    if !eh_https && !eh_http {
         return Err(AppError::new(
             "o endereço do Nextcloud precisa começar com https:// ou http://",
+        ));
+    }
+    // Por http:// o usuário e a senha de aplicativo trafegam em texto puro. Só
+    // toleramos isso para um servidor na própria máquina (desenvolvimento);
+    // qualquer outro endereço precisa de https://.
+    if eh_http && !endereco_local(trimmed) {
+        return Err(AppError::new(
+            "use https:// no endereço do Nextcloud: por http:// o usuário e a senha de aplicativo trafegam sem proteção. http:// só é aceito para um servidor local (localhost).",
         ));
     }
     if trimmed.contains("/remote.php/dav") {
@@ -78,6 +126,23 @@ pub(super) fn normalizar_url_nextcloud(raw_url: &str, user: &str) -> AppResult<S
     } else {
         Ok(format!("{trimmed}/remote.php/dav/files/{}/", user.trim()))
     }
+}
+
+/// `true` quando o host é a própria máquina — único caso em que http:// é
+/// tolerado para o Nextcloud, já que o tráfego não sai do computador.
+fn endereco_local(url: &str) -> bool {
+    let resto = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))
+        .unwrap_or(url)
+        .to_ascii_lowercase();
+    resto == "localhost"
+        || resto.starts_with("localhost:")
+        || resto.starts_with("localhost/")
+        || resto == "127.0.0.1"
+        || resto.starts_with("127.0.0.1:")
+        || resto.starts_with("127.0.0.1/")
+        || resto.starts_with("[::1]")
 }
 
 #[tauri::command]
@@ -169,11 +234,22 @@ pub async fn connect_account(
         opcoes = json!({ "nonInteractive": true });
     }
 
+    // Dropbox: com um app em mãos (o do usuário ou o do BrisaSync, já escolhido
+    // em `parametros_do_provedor`), quem autoriza é o app; sem nenhum, segue o
+    // fluxo interativo do rclone com o app dele.
     if provider == "dropbox" {
-        if let Some((client_id, client_secret)) = crate::login_dropbox::credenciais_do_build() {
+        let par = (
+            parametros
+                .get("client_id")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            parametros
+                .get("client_secret")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        );
+        if let (Some(client_id), Some(client_secret)) = par {
             let token = crate::login_dropbox::autorizar(&client_id, &client_secret).await?;
-            parametros["client_id"] = Value::String(client_id);
-            parametros["client_secret"] = Value::String(client_secret);
             parametros["token"] = Value::String(token.to_string());
             parametros["config_refresh_token"] = Value::String("false".to_string());
             opcoes = json!({ "nonInteractive": true });
@@ -233,7 +309,13 @@ pub async fn connect_account(
             .await
             .ok()
             .and_then(|dump| dump.get(&account_name).cloned())
-            .map(|config| !config.get("drive_id").and_then(Value::as_str).unwrap_or_default().is_empty())
+            .map(|config| {
+                !config
+                    .get("drive_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .is_empty()
+            })
             .unwrap_or(false);
         if !pronto {
             return Err(AppError::new(
@@ -294,7 +376,11 @@ pub async fn delete_account(
     state.rclone.ensure().await?;
     state
         .rclone
-        .call("config/delete", json!({ "name": account }), Duration::from_secs(20))
+        .call(
+            "config/delete",
+            json!({ "name": account }),
+            Duration::from_secs(20),
+        )
         .await?;
 
     limpar_cache_da_conta(&state, &account).await;
@@ -422,11 +508,15 @@ pub async fn account_emails(state: State<'_, AppState>) -> AppResult<HashMap<Str
 /// vir sem `mail` — por isso o `userPrincipalName` também serve.
 pub(super) async fn email_do_onedrive(token: &Value) -> Option<String> {
     let acesso = token.get("access_token").and_then(Value::as_str)?;
-    let cliente = reqwest::Client::new();
+    let cliente = crate::rede::cliente();
 
     // (endereço, campos do `$select`, o e-mail está no dono do drive?)
     let pedidos = [
-        ("https://graph.microsoft.com/v1.0/me", "mail,userPrincipalName", false),
+        (
+            "https://graph.microsoft.com/v1.0/me",
+            "mail,userPrincipalName",
+            false,
+        ),
         ("https://graph.microsoft.com/v1.0/me/drive", "owner", true),
     ];
 
@@ -460,17 +550,22 @@ pub(super) async fn email_do_onedrive(token: &Value) -> Option<String> {
 /// `{"mail":"ana@outlook.com"}` (conta pessoal) ou
 /// `{"userPrincipalName":"ana@contoso.com"}` (conta de empresa).
 pub(super) fn email_do_usuario(corpo: &Value) -> Option<String> {
-    ["mail", "userPrincipalName"]
-        .iter()
-        .find_map(|chave| corpo.get(*chave).and_then(Value::as_str).and_then(email_valido))
+    ["mail", "userPrincipalName"].iter().find_map(|chave| {
+        corpo
+            .get(*chave)
+            .and_then(Value::as_str)
+            .and_then(email_valido)
+    })
 }
 
 /// `{"owner":{"user":{"email":"ana@outlook.com"}}}` → `Some("ana@outlook.com")`.
 pub(super) fn email_do_dono(corpo: &Value) -> Option<String> {
     let dono = corpo.get("owner")?.get("user")?;
-    ["email", "userPrincipalName"]
-        .iter()
-        .find_map(|chave| dono.get(*chave).and_then(Value::as_str).and_then(email_valido))
+    ["email", "userPrincipalName"].iter().find_map(|chave| {
+        dono.get(*chave)
+            .and_then(Value::as_str)
+            .and_then(email_valido)
+    })
 }
 
 /// Sem `@` não é e-mail: melhor nada do que lixo no cartão.
@@ -564,7 +659,11 @@ pub(super) async fn ler_cota(
     for tentativa in 0..2 {
         match state
             .rclone
-            .call("operations/about", parametros.clone(), Duration::from_secs(25))
+            .call(
+                "operations/about",
+                parametros.clone(),
+                Duration::from_secs(25),
+            )
             .await
         {
             Ok(value) => {
@@ -645,7 +744,10 @@ pub(crate) async fn completar_onedrive(state: &AppState, name: &str) -> AppResul
 
 /// Que resposta dar a cada pergunta da configuração do OneDrive.
 pub(super) fn resposta_para(opcao: &Value) -> Option<String> {
-    let nome = opcao.get("Name").and_then(Value::as_str).unwrap_or_default();
+    let nome = opcao
+        .get("Name")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     let exemplos: Vec<&Value> = opcao
         .get("Examples")
         .and_then(Value::as_array)
@@ -688,4 +790,35 @@ pub(super) fn resposta_para(opcao: &Value) -> Option<String> {
         .and_then(|exemplo| exemplo.get("Value"))
         .and_then(Value::as_str)
         .map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{endereco_local, normalizar_url_nextcloud};
+
+    #[test]
+    fn https_e_aceito_e_vira_webdav() {
+        let url = normalizar_url_nextcloud("https://nuvem.exemplo.com", "ana").expect("https");
+        assert_eq!(url, "https://nuvem.exemplo.com/remote.php/dav/files/ana/");
+    }
+
+    #[test]
+    fn http_remoto_e_recusado() {
+        assert!(normalizar_url_nextcloud("http://nuvem.exemplo.com", "ana").is_err());
+    }
+
+    #[test]
+    fn http_local_e_aceito() {
+        assert!(normalizar_url_nextcloud("http://localhost:8080", "ana").is_ok());
+        assert!(normalizar_url_nextcloud("http://127.0.0.1", "ana").is_ok());
+        assert!(endereco_local("http://[::1]:8080"));
+    }
+
+    #[test]
+    fn caminho_dav_existente_e_preservado() {
+        let url =
+            normalizar_url_nextcloud("https://nuvem.exemplo.com/remote.php/dav/files/ana", "ana")
+                .expect("dav");
+        assert_eq!(url, "https://nuvem.exemplo.com/remote.php/dav/files/ana");
+    }
 }

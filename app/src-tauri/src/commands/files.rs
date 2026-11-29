@@ -1,6 +1,6 @@
 use super::{
     completar_onedrive, list_accounts_inner, remote_fs, require_account, snapshot, split_remote,
-    start_profile,
+    start_profile_confirmando_exclusoes,
 };
 use crate::{
     error::{AppError, AppResult},
@@ -157,10 +157,8 @@ fn file_meta(path: &Option<String>) -> (Option<u64>, Option<u64>) {
 /// (`--conflict-loser num`), que fica para trás em pastas sincronizadas por
 /// versões anteriores do app — sem ele, esses arquivos ficariam invisíveis na
 /// aba Conflitos.
-const SUFIXOS_DE_CONFLITO: [(&str, &str); 2] = [
-    ("..path1", "..path2"),
-    (".conflict1", ".conflict2"),
-];
+const SUFIXOS_DE_CONFLITO: [(&str, &str); 2] =
+    [("..path1", "..path2"), (".conflict1", ".conflict2")];
 
 #[derive(Clone, Copy)]
 enum LadoDoConflito {
@@ -191,9 +189,10 @@ pub(super) fn collect_conflict_files(
 
         let name = entry.file_name().to_string_lossy().to_string();
         let full = path.to_string_lossy().to_string();
-        for (lado, suffix) in SUFIXOS_DE_CONFLITO.iter().flat_map(|(nuvem, local)| {
-            [("nuvem", *nuvem), ("local", *local)]
-        }) {
+        for (lado, suffix) in SUFIXOS_DE_CONFLITO
+            .iter()
+            .flat_map(|(nuvem, local)| [("nuvem", *nuvem), ("local", *local)])
+        {
             if let Some(base) = name.strip_suffix(suffix) {
                 let key = format!("{dir}\u{0}{base}");
                 let slot = found.entry(key).or_insert_with(|| ConflictSlot {
@@ -232,8 +231,32 @@ pub async fn folder_size(
     Ok(FolderSize {
         count: response.get("count").and_then(Value::as_u64).unwrap_or(0),
         bytes: response.get("bytes").and_then(Value::as_u64).unwrap_or(0),
-        sizeless: response.get("sizeless").and_then(Value::as_u64).unwrap_or(0),
+        sizeless: response
+            .get("sizeless")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
     })
+}
+
+/// `true` quando já há um arquivo nesse caminho na nuvem. Numa falha de consulta
+/// (sem rede, remoto sem `stat`) devolve `false` para não travar o upload — a
+/// proteção contra sobrescrita é melhor-esforço e vale no caso comum.
+async fn arquivo_remoto_existe(state: &AppState, fs: &str, remote: &str) -> bool {
+    match state
+        .rclone
+        .call(
+            "operations/stat",
+            json!({ "fs": fs, "remote": remote }),
+            Duration::from_secs(30),
+        )
+        .await
+    {
+        Ok(resposta) => resposta
+            .get("item")
+            .map(|item| !item.is_null())
+            .unwrap_or(false),
+        Err(_) => false,
+    }
 }
 
 /// Envia um arquivo ou pasta local para a pasta que está aberta na aba Arquivos.
@@ -244,6 +267,7 @@ pub async fn upload_file(
     account: String,
     remote_dir: String,
     local_path: String,
+    overwrite: Option<bool>,
 ) -> AppResult<String> {
     require_account(&state, &account).await?;
 
@@ -285,6 +309,35 @@ pub async fn upload_file(
             .map(|value| value.to_string_lossy().to_string())
             .ok_or_else(|| AppError::new("arquivo sem pasta de origem"))?;
         let destination = remote_fs(&account, &remote_dir);
+
+        // Já existe um arquivo com esse nome na nuvem? Sem esta checagem o upload
+        // sobrescrevia o arquivo remoto em silêncio (o `contrato.pdf` antigo
+        // sumia sem cópia). Só sobrescreve quando o usuário confirma, e mesmo
+        // assim a versão anterior é preservada com sufixo `.anterior-…`.
+        let conta_fs = format!("{account}:");
+        if arquivo_remoto_existe(&state, &conta_fs, &remote_path).await {
+            if !overwrite.unwrap_or(false) {
+                return Err(AppError::com_codigo(
+                    "arquivo_existe",
+                    format!("já existe \"{name}\" nessa pasta da nuvem"),
+                ));
+            }
+            let anterior = format!("{remote_path}.anterior-{}", now_ms());
+            state
+                .rclone
+                .call(
+                    "operations/movefile",
+                    json!({
+                        "srcFs": conta_fs,
+                        "srcRemote": remote_path,
+                        "dstFs": conta_fs,
+                        "dstRemote": anterior
+                    }),
+                    Duration::from_secs(120),
+                )
+                .await?;
+        }
+
         state
             .rclone
             .call(
@@ -411,11 +464,14 @@ pub async fn resolve_conflict(
 
     let profile_id = {
         let profiles = state.profiles.lock().await;
-        profiles.iter().find(|profile| {
-            std::fs::canonicalize(&profile.local_path)
-                .map(|candidate| folder.starts_with(&candidate))
-                .unwrap_or(false)
-        }).map(|p| p.id.clone())
+        profiles
+            .iter()
+            .find(|profile| {
+                std::fs::canonicalize(&profile.local_path)
+                    .map(|candidate| folder.starts_with(&candidate))
+                    .unwrap_or(false)
+            })
+            .map(|p| p.id.clone())
     };
     if profile_id.is_none() {
         return Err(AppError::new(
@@ -441,7 +497,9 @@ pub async fn resolve_conflict(
         let path = std::fs::canonicalize(raw)
             .map_err(|_| AppError::new("a versão escolhida não está mais disponível"))?;
         if path.parent() != Some(folder.as_path()) {
-            return Err(AppError::new("a versão escolhida não está na pasta esperada"));
+            return Err(AppError::new(
+                "a versão escolhida não está na pasta esperada",
+            ));
         }
         let name = path
             .file_name()
@@ -472,26 +530,32 @@ pub async fn resolve_conflict(
             if let Ok(loser) = verify(&path2, LadoDoConflito::Local) {
                 move_to_backup(&loser, &backup_dir)?;
             }
-            std::fs::rename(&winner, &target)
-                .map_err(|error| AppError::new(format!("não foi possível restaurar o arquivo: {error}")))?;
+            std::fs::rename(&winner, &target).map_err(|error| {
+                AppError::new(format!("não foi possível restaurar o arquivo: {error}"))
+            })?;
         }
         "local" => {
             let winner = verify(&path2, LadoDoConflito::Local)?;
             if let Ok(loser) = verify(&path1, LadoDoConflito::Nuvem) {
                 move_to_backup(&loser, &backup_dir)?;
             }
-            std::fs::rename(&winner, &target)
-                .map_err(|error| AppError::new(format!("não foi possível restaurar o arquivo: {error}")))?;
+            std::fs::rename(&winner, &target).map_err(|error| {
+                AppError::new(format!("não foi possível restaurar o arquivo: {error}"))
+            })?;
         }
         _ => {
             let remote = verify(&path1, LadoDoConflito::Nuvem)?;
             let local = verify(&path2, LadoDoConflito::Local)?;
             let remote_target = unique_path(&folder, &variant_name(&base_name, "nuvem"));
             let local_target = unique_path(&folder, &variant_name(&base_name, "local"));
-            std::fs::rename(&remote, &remote_target)
-                .map_err(|error| AppError::new(format!("não foi possível renomear a versão da nuvem: {error}")))?;
-            std::fs::rename(&local, &local_target)
-                .map_err(|error| AppError::new(format!("não foi possível renomear a versão local: {error}")))?;
+            std::fs::rename(&remote, &remote_target).map_err(|error| {
+                AppError::new(format!(
+                    "não foi possível renomear a versão da nuvem: {error}"
+                ))
+            })?;
+            std::fs::rename(&local, &local_target).map_err(|error| {
+                AppError::new(format!("não foi possível renomear a versão local: {error}"))
+            })?;
         }
     }
 
@@ -504,10 +568,14 @@ pub async fn resolve_conflict(
         )
         .await;
 
-    // Dispara a sincronização imediata da pasta para propagar a resolução para a nuvem
+    // Dispara a sincronização imediata da pasta para propagar a resolução para a
+    // nuvem. Com `force`: resolver apaga as cópias `..path1`/`..path2`, e numa
+    // pasta pequena isso passa dos 50% do `maxDelete` — a rodada pararia com
+    // "too many deletes" logo depois de o usuário escolher. Essas exclusões
+    // foram pedidas por ele; a trava de lado vazio continua valendo.
     if let Some(id) = profile_id {
         state.reset_attempts(&id).await;
-        let _ = start_profile(&state, &id, false).await;
+        let _ = start_profile_confirmando_exclusoes(&state, &id).await;
     }
     let _ = app.emit("sync://changed", ());
     let _ = app.emit("sync://snapshot", snapshot(&state).await);
@@ -517,10 +585,7 @@ pub async fn resolve_conflict(
 
 fn action_label(action: &str) -> &'static str {
     match action {
-        "remote" => crate::idioma::texto(
-            "mantida a versão da nuvem",
-            "kept the cloud version",
-        ),
+        "remote" => crate::idioma::texto("mantida a versão da nuvem", "kept the cloud version"),
         "local" => crate::idioma::texto("mantida a versão local", "kept the local version"),
         _ => crate::idioma::texto("mantidas as duas versões", "kept both versions"),
     }
@@ -578,10 +643,25 @@ fn unique_path(folder: &Path, name: &str) -> PathBuf {
 
 const TRASH_TTL_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
+/// Caminho do índice de datas de exclusão. Fica **fora** da pasta `lixeira/` de
+/// propósito, para não aparecer como item dela (nem seus `.tmp`/`.bak`).
+fn indice_lixeira(state: &AppState) -> PathBuf {
+    state.dir.join("lixeira-indice.json")
+}
+
+fn carregar_indice_lixeira(path: &Path) -> HashMap<String, u64> {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
 fn collect_trash_items(
     root: &Path,
     dir: &Path,
     cutoff_ms: u64,
+    agora: u64,
+    indice: &mut HashMap<String, u64>,
     items: &mut Vec<TrashItem>,
 ) {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -590,7 +670,7 @@ fn collect_trash_items(
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            collect_trash_items(root, &path, cutoff_ms, items);
+            collect_trash_items(root, &path, cutoff_ms, agora, indice, items);
             if std::fs::read_dir(&path)
                 .map(|mut d| d.next().is_none())
                 .unwrap_or(false)
@@ -602,20 +682,20 @@ fn collect_trash_items(
         let Ok(meta) = entry.metadata() else {
             continue;
         };
-        let modified_ms = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
-        if modified_ms > 0 && modified_ms < cutoff_ms {
-            let _ = std::fs::remove_file(&path);
-            continue;
-        }
         let Ok(rel) = path.strip_prefix(root) else {
             continue;
         };
         let rel_str = rel.to_string_lossy().replace('\\', "/");
+        // Data de exclusão: quando o arquivo entrou na lixeira, registrada no
+        // índice na primeira vez que o vemos. Não é o mtime do conteúdo — que o
+        // rclone preserva ao mover, e faria um arquivo antigo recém-excluído ser
+        // purgado na hora.
+        let deleted_at = *indice.entry(rel_str.clone()).or_insert(agora);
+        if deleted_at < cutoff_ms {
+            let _ = std::fs::remove_file(&path);
+            indice.remove(&rel_str);
+            continue;
+        }
         let profile_id = rel
             .components()
             .next()
@@ -630,7 +710,7 @@ fn collect_trash_items(
             name,
             relative_path: rel_str,
             size: meta.len(),
-            deleted_at: modified_ms,
+            deleted_at,
             profile_id,
         });
     }
@@ -642,9 +722,16 @@ pub async fn list_trash(state: State<'_, AppState>) -> AppResult<Vec<TrashItem>>
     if !root.exists() {
         return Ok(Vec::new());
     }
-    let cutoff = now_ms().saturating_sub(TRASH_TTL_MS);
+    let agora = now_ms();
+    let cutoff = agora.saturating_sub(TRASH_TTL_MS);
+    let index_path = indice_lixeira(&state);
+    let mut indice = carregar_indice_lixeira(&index_path);
     let mut items = Vec::new();
-    collect_trash_items(&root, &root, cutoff, &mut items);
+    collect_trash_items(&root, &root, cutoff, agora, &mut indice, &mut items);
+    // Tira do índice o que não está mais no disco (purgado, restaurado ou
+    // apagado por fora), para o arquivo não crescer sem limite.
+    indice.retain(|rel, _| root.join(rel).is_file());
+    let _ = crate::state::write_json(&index_path, &indice);
     items.sort_by_key(|a| std::cmp::Reverse(a.deleted_at));
     Ok(items)
 }
@@ -681,6 +768,11 @@ pub async fn restore_trash_item(
             .map_err(|e| AppError::new(format!("não foi possível restaurar: {e}")))?;
         let _ = std::fs::remove_file(&candidate);
     }
+    let index_path = indice_lixeira(&state);
+    let mut indice = carregar_indice_lixeira(&index_path);
+    if indice.remove(&id).is_some() {
+        let _ = crate::state::write_json(&index_path, &indice);
+    }
     Ok(target.to_string_lossy().to_string())
 }
 
@@ -691,6 +783,61 @@ pub async fn empty_trash(state: State<'_, AppState>) -> AppResult<()> {
         std::fs::remove_dir_all(&root)
             .map_err(|e| AppError::new(format!("não foi possível esvaziar a lixeira: {e}")))?;
     }
+    let _ = std::fs::remove_file(indice_lixeira(&state));
     Ok(())
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn pasta_temporaria(nome: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("brisasync-lixeira-{nome}-{}", now_ms()));
+        std::fs::create_dir_all(&dir).expect("criar pasta temporária");
+        dir
+    }
+
+    #[test]
+    fn data_de_exclusao_vem_do_indice_nao_do_mtime() {
+        let root = pasta_temporaria("indice");
+        let arquivo = root.join("doc.txt");
+        std::fs::write(&arquivo, b"x").expect("escrever");
+
+        let agora = 1_000_000_000_000_u64;
+        let cutoff = agora.saturating_sub(TRASH_TTL_MS);
+        let mut indice = HashMap::new();
+        let mut itens = Vec::new();
+        collect_trash_items(&root, &root, cutoff, agora, &mut indice, &mut itens);
+
+        assert_eq!(itens.len(), 1);
+        assert_eq!(itens[0].deleted_at, agora);
+        assert_eq!(indice.get("doc.txt"), Some(&agora));
+        assert!(
+            arquivo.is_file(),
+            "arquivo recém-visto não pode ser purgado"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn purga_quando_a_data_de_exclusao_passou_do_ttl() {
+        let root = pasta_temporaria("purga");
+        let arquivo = root.join("velho.txt");
+        std::fs::write(&arquivo, b"x").expect("escrever");
+
+        let agora = 2_000_000_000_000_u64;
+        let cutoff = agora.saturating_sub(TRASH_TTL_MS);
+        // Registrado como excluído antes do cutoff: deve ser purgado.
+        let mut indice = HashMap::from([("velho.txt".to_string(), cutoff - 1)]);
+        let mut itens = Vec::new();
+        collect_trash_items(&root, &root, cutoff, agora, &mut indice, &mut itens);
+
+        assert!(itens.is_empty());
+        assert!(!arquivo.exists(), "arquivo além do TTL deve ser purgado");
+        assert!(!indice.contains_key("velho.txt"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

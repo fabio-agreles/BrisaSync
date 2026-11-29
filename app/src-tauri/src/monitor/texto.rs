@@ -80,6 +80,37 @@ pub(super) fn file_changes(log: &str, remote: &str, local: &str) -> Vec<FileChan
     changes
 }
 
+/// Caminhos da pasta local que o próprio rclone escreveu ou apagou na rodada.
+/// As linhas de fila trazem o destino: no lado local (`Path2`), o caminho
+/// absoluto. O observador de arquivos usa isso para separar os eventos do
+/// rclone dos do usuário. `None` sem log (não deu para ler a tarefa) ou com
+/// lista grande demais para comparar.
+pub(crate) fn escritas_locais(log: &str) -> Option<Vec<String>> {
+    const LIMITE: usize = 20_000;
+    if log.trim().is_empty() {
+        return None;
+    }
+    let mut caminhos = Vec::new();
+    for raw in log.lines() {
+        let line = clean_error(raw);
+        let Some((_, resto)) = line.split_once(" - ") else {
+            continue;
+        };
+        let Some((descricao, caminho)) = resto.rsplit_once(" - ") else {
+            continue;
+        };
+        let local = descricao.contains("Queue copy to Path2")
+            || (descricao.trim_start().starts_with("Path2") && descricao.contains("Queue delete"));
+        if local {
+            caminhos.push(caminho.trim().to_string());
+            if caminhos.len() > LIMITE {
+                return None;
+            }
+        }
+    }
+    Some(caminhos)
+}
+
 /// `/home/ana/Brisa/sub/tres.txt` + `/home/ana/Brisa` → `sub/tres.txt`
 pub(super) fn relativo(caminho: &str, base: &str) -> String {
     let caminho = caminho.trim();
@@ -133,9 +164,10 @@ pub(super) fn friendly_error(error: &str) -> String {
         return "a conta OneDrive foi conectada sem escolher o drive. O BrisaSync tenta completar isso sozinho — se a mensagem voltar, remova a conta em Visão geral → Contas e conecte de novo.".to_string();
     }
     if lower.contains("too many deletes") {
-        // Proteção do bisync: ele recusa apagar muita coisa de uma vez para não
-        // mascarar uma listagem incompleta. Uma nova sincronização confirma.
-        return "o rclone bloqueou muitas exclusões de uma vez. Toque em sincronizar de novo para confirmar as exclusões (ressincronização).".to_string();
+        // Proteção do bisync: ele recusa apagar mais da metade dos arquivos de
+        // uma vez para não mascarar uma listagem incompleta. A decisão é do
+        // usuário: confirmar as exclusões ou trazer os arquivos de volta.
+        return "a sincronização foi barrada porque apagaria mais da metade dos arquivos de uma vez. Toque no aviso para confirmar as exclusões ou restaurar os arquivos.".to_string();
     }
     if lower.contains("prior lock file found") || lower.contains("is locked by") {
         // Trava deixada por uma execução interrompida (app fechado no meio). O app
@@ -152,7 +184,12 @@ pub(super) fn precisa_reparar_onedrive(error: &str) -> bool {
     error.contains("drive_id and drive_type")
 }
 
-pub(super) fn needs_resync(error: &str) -> bool {
+/// A trava de exclusões em massa do bisync (`maxDelete`) parou a rodada.
+pub(crate) fn barrou_exclusoes(error: &str) -> bool {
+    error.to_lowercase().contains("too many deletes")
+}
+
+pub(crate) fn needs_resync(error: &str) -> bool {
     let lower = error.to_lowercase();
     [
         "resync",
@@ -160,7 +197,6 @@ pub(super) fn needs_resync(error: &str) -> bool {
         "cannot find prior",
         "listing not found",
         "previous listing",
-        "too many deletes",
         // O rclone pede confirmação quando a lista anterior foi descartada.
         "empty prior",
     ]
@@ -234,11 +270,11 @@ pub(crate) fn formatar_status_sincronizando(snap: &Snapshot) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        clean_error, file_changes, formatar_status_sincronizando, formatar_velocidade,
-        friendly_error, moved_anything, needs_resync, precisa_reparar_onedrive, relativo,
+        barrou_exclusoes, clean_error, escritas_locais, file_changes,
+        formatar_status_sincronizando, formatar_velocidade, friendly_error, moved_anything,
+        needs_resync, precisa_reparar_onedrive, relativo,
     };
     use crate::models::{FileChange, Snapshot, Transfer};
-
 
     fn mudanca(nome: &str, action: &str) -> FileChange {
         FileChange {
@@ -279,8 +315,14 @@ mod tests {
 
     #[test]
     fn caminho_fica_relativo_a_pasta() {
-        assert_eq!(relativo("/home/ana/Brisa/sub/a.txt", "/home/ana/Brisa/"), "sub/a.txt");
-        assert_eq!(relativo("gdrive:Documentos/a.txt", "gdrive:Documentos"), "a.txt");
+        assert_eq!(
+            relativo("/home/ana/Brisa/sub/a.txt", "/home/ana/Brisa/"),
+            "sub/a.txt"
+        );
+        assert_eq!(
+            relativo("gdrive:Documentos/a.txt", "gdrive:Documentos"),
+            "a.txt"
+        );
         // Base sem o nome do remote: recorta pelo caminho do perfil.
         assert_eq!(relativo("gdrive:Documentos/a.txt", "Documentos"), "a.txt");
         // Fora da base (não deveria acontecer) mantém o caminho como veio.
@@ -307,10 +349,35 @@ mod tests {
     }
 
     #[test]
+    fn escritas_locais_saem_das_linhas_de_fila_do_path2() {
+        // Linhas como o bisync do rclone 1.75 escreve (com as cores).
+        let log = "2026/11/29 13:07:04 INFO  : - \u{1b}[36mPath1\u{1b}[0m    \u{1b}[35m\u{1b}[32mQueue copy to\u{1b}[0m Path2\u{1b}[0m       - \u{1b}[36m/home/ana/Brisa/sub/novo.txt\u{1b}[0m
+2026/11/29 13:07:04 INFO  : - \u{1b}[34mPath2\u{1b}[0m    \u{1b}[35m\u{1b}[31mQueue delete\u{1b}[0m\u{1b}[0m              - \u{1b}[36m/home/ana/Brisa/x.txt\u{1b}[0m
+2026/11/29 13:07:04 INFO  : - \u{1b}[34mPath2\u{1b}[0m    \u{1b}[35m\u{1b}[32mQueue copy to\u{1b}[0m Path1\u{1b}[0m       - \u{1b}[36mgdrive:Docs/meu.txt\u{1b}[0m
+2026/11/29 13:07:04 INFO  : - \u{1b}[34mPath2\u{1b}[0m    \u{1b}[35mDo queued copies to\u{1b}[0m                - \u{1b}[36mPath1\u{1b}[0m";
+        assert_eq!(
+            escritas_locais(log),
+            Some(vec![
+                "/home/ana/Brisa/sub/novo.txt".to_string(),
+                "/home/ana/Brisa/x.txt".to_string(),
+            ])
+        );
+        assert_eq!(escritas_locais(""), None);
+        assert_eq!(escritas_locais("INFO : No changes found"), Some(vec![]));
+    }
+
+    #[test]
     fn pede_resync_quando_a_lista_anterior_sumiu() {
         assert!(needs_resync("cannot find prior listing"));
         assert!(needs_resync("Bisync aborted. Try running with --resync"));
-        assert!(needs_resync("too many deletes"));
+        // O resync traria de volta os arquivos apagados: essa trava pede a
+        // escolha do usuário, não uma ressincronização automática.
+        assert!(!needs_resync("too many deletes"));
+        assert!(!needs_resync(
+            "Safety abort: too many deletes (>50%, 2 of 3) on Path2. Bisync aborted. Please try again."
+        ));
+        assert!(barrou_exclusoes("Failed to bisync: too many deletes"));
+        assert!(!barrou_exclusoes("cannot find prior listing"));
         assert!(!needs_resync("no such host"));
     }
 
@@ -341,7 +408,9 @@ mod tests {
 
     #[test]
     fn formatacao_de_velocidade_cobre_escalas_e_idioma() {
-        let _trava = crate::idioma::TRAVA.lock().unwrap_or_else(|e| e.into_inner());
+        let _trava = crate::idioma::TRAVA
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         crate::idioma::definir("pt");
         assert_eq!(formatar_velocidade(0.0), None);
         assert_eq!(formatar_velocidade(-10.0), None);
@@ -365,7 +434,9 @@ mod tests {
 
     #[test]
     fn formatacao_de_status_sincronizando() {
-        let _trava = crate::idioma::TRAVA.lock().unwrap_or_else(|e| e.into_inner());
+        let _trava = crate::idioma::TRAVA
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         crate::idioma::definir("pt");
 
         // Sem dados de velocidade ou progresso

@@ -18,6 +18,9 @@ struct Daemon {
     /// Usuário e senha do painel RC (HTTP Basic), sorteados nesta execução.
     usuario: String,
     senha: String,
+    /// Proxy com que o processo foi iniciado (vai por variável de ambiente, então
+    /// só muda reiniciando).
+    proxy: String,
 }
 
 impl Daemon {
@@ -131,6 +134,8 @@ impl Rclone {
     /// Atualiza o proxy usado pelo daemon `rclone rcd`. Devolve `true` se o valor mudou.
     pub fn set_proxy(&self, proxy: &str) -> bool {
         let normalized = proxy.trim().to_string();
+        // Os pedidos HTTP do próprio app seguem o mesmo proxy (ver `rede`).
+        crate::rede::definir_proxy(&normalized);
         let mut guard = self.inner.proxy.lock().expect("proxy mutex");
         if *guard == normalized {
             return false;
@@ -208,7 +213,12 @@ impl Rclone {
             if let Some(local) = std::env::var_os("LOCALAPPDATA") {
                 for produto in ["BrisaSync"] {
                     candidates.push(PathBuf::from(&local).join(produto).join(RCLONE));
-                    candidates.push(PathBuf::from(&local).join("Programs").join(produto).join(RCLONE));
+                    candidates.push(
+                        PathBuf::from(&local)
+                            .join("Programs")
+                            .join(produto)
+                            .join(RCLONE),
+                    );
                 }
             }
         }
@@ -233,8 +243,10 @@ impl Rclone {
         command.arg("version").sem_console();
         let output = command.output().await.ok()?;
         let text = String::from_utf8_lossy(&output.stdout);
-        text.lines()
-            .find_map(|line| line.strip_prefix("rclone v").map(|rest| format!("v{}", rest.trim())))
+        text.lines().find_map(|line| {
+            line.strip_prefix("rclone v")
+                .map(|rest| format!("v{}", rest.trim()))
+        })
     }
 
     pub async fn is_running(&self) -> bool {
@@ -262,8 +274,11 @@ impl Rclone {
         }
 
         let binary = self.binary().await?;
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0))
-            .map_err(|error| AppError::new(format!("não foi possível reservar uma porta local: {error}")))?;
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(|error| {
+            AppError::new(format!(
+                "não foi possível reservar uma porta local: {error}"
+            ))
+        })?;
         let port = listener
             .local_addr()
             .map_err(|error| AppError::new(format!("porta local inválida: {error}")))?
@@ -330,14 +345,21 @@ impl Rclone {
         }
         // Sem console piscando no Windows (o rclone roda escondido a vida toda).
         command.sem_console();
-        let mut child = command
-            .spawn()
-            .map_err(|error| AppError::new(format!("não foi possível iniciar o rclone: {error}")))?;
+        let mut child = command.spawn().map_err(|error| {
+            AppError::new(format!("não foi possível iniciar o rclone: {error}"))
+        })?;
 
         let mut ready = false;
         for _ in 0..40 {
             if self
-                .call_at(port, &usuario, &senha, "core/version", json!({}), Duration::from_secs(2))
+                .call_at(
+                    port,
+                    &usuario,
+                    &senha,
+                    "core/version",
+                    json!({}),
+                    Duration::from_secs(2),
+                )
                 .await
                 .is_ok()
             {
@@ -364,6 +386,7 @@ impl Rclone {
             port,
             usuario,
             senha,
+            proxy,
         });
         Ok(port)
     }
@@ -371,7 +394,9 @@ impl Rclone {
     pub async fn call(&self, method: &str, params: Value, timeout: Duration) -> AppResult<Value> {
         let atual = {
             let guard = self.inner.daemon.lock().await;
-            guard.as_ref().map(|daemon| (daemon.port, daemon.credenciais()))
+            guard
+                .as_ref()
+                .map(|daemon| (daemon.port, daemon.credenciais()))
         };
         let (port, (usuario, senha)) =
             atual.ok_or_else(|| AppError::new("motor de sincronização não está em execução"))?;
@@ -403,7 +428,13 @@ impl Rclone {
         let status = response.status();
         let body = response.text().await?;
         if !status.is_success() {
-            return Err(AppError::new(format!("rclone {method}: {body}")));
+            // Nunca repetir o corpo cru: numa falha de `config/create` o rclone
+            // ecoa em `input` os parâmetros recebidos (senha, `client_secret`,
+            // tokens). `mensagem_de_erro_rc` extrai só o campo `error`.
+            return Err(AppError::new(format!(
+                "rclone {method}: {}",
+                mensagem_de_erro_rc(&body)
+            )));
         }
         if body.trim().is_empty() {
             return Ok(Value::Null);
@@ -419,6 +450,18 @@ impl Rclone {
         Ok(value)
     }
 
+    /// O daemon em execução foi iniciado com um proxy diferente do atual (o
+    /// ajuste mudou enquanto havia tarefa rodando)?
+    pub async fn proxy_desatualizado(&self) -> bool {
+        let atual = self.current_proxy();
+        self.inner
+            .daemon
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|daemon| daemon.proxy != atual)
+    }
+
     pub async fn stop(&self) {
         let mut guard = self.inner.daemon.lock().await;
         if let Some(mut daemon) = guard.take() {
@@ -428,10 +471,44 @@ impl Rclone {
     }
 }
 
+/// Mensagem de erro de uma resposta RC sem vazar credenciais. O rclone devolve
+/// um JSON `{ error, input, status, path }` e repete em `input` os parâmetros
+/// recebidos — em `config/create` isso inclui senha, `client_secret` e tokens.
+/// Por isso só o campo `error` é aproveitado; um corpo que não seja esse JSON
+/// não é repetido cru.
+fn mensagem_de_erro_rc(body: &str) -> String {
+    match serde_json::from_str::<Value>(body) {
+        Ok(json) => json
+            .get("error")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| "erro não detalhado".to_string()),
+        Err(_) => "erro não detalhado".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// O corpo de erro do rclone traz os parâmetros enviados em `input`; a
+    /// mensagem que chega à tela não pode conter senha, `client_secret` nem token.
+    #[test]
+    fn erro_do_rc_nao_vaza_credenciais() {
+        let corpo = r#"{"error":"couldn't connect","input":{"parameters":{"pass":"segredo","client_secret":"abc","token":"xyz"}},"path":"config/create","status":500}"#;
+        let msg = mensagem_de_erro_rc(corpo);
+        assert_eq!(msg, "couldn't connect");
+        assert!(!msg.contains("segredo"));
+        assert!(!msg.contains("abc"));
+        assert!(!msg.contains("xyz"));
+    }
+
+    /// Corpo que não é o JSON de erro do RC não é repetido cru.
+    #[test]
+    fn erro_do_rc_sem_json_nao_repete_corpo() {
+        assert_eq!(mensagem_de_erro_rc("pass=segredo"), "erro não detalhado");
+    }
 
     /// Duas execuções nunca compartilham a senha e ela tem tamanho de sobra.
     #[test]
@@ -467,7 +544,14 @@ mod tests {
 
         let rclone = Rclone::new();
         let _ = rclone
-            .call_at(port, "brisasync", "segredo", "core/version", json!({}), Duration::from_secs(5))
+            .call_at(
+                port,
+                "brisasync",
+                "segredo",
+                "core/version",
+                json!({}),
+                Duration::from_secs(5),
+            )
             .await;
         let requisicao = servidor.await.expect("servidor");
 
@@ -502,7 +586,10 @@ mod tests {
             .call("core/version", json!({}), Duration::from_secs(10))
             .await
             .expect("daemon respondeu com autenticação");
-        assert!(versao.get("version").is_some(), "resposta inesperada: {versao}");
+        assert!(
+            versao.get("version").is_some(),
+            "resposta inesperada: {versao}"
+        );
 
         let sem_auth = reqwest::Client::new()
             .post(format!("http://127.0.0.1:{porta}/core/version"))

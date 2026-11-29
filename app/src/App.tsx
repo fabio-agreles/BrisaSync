@@ -37,6 +37,8 @@ const DEFAULT_SETTINGS: Settings = {
   syncIntervalMin: 5,
   driveClientId: "",
   driveClientSecret: "",
+  dropboxClientId: "",
+  dropboxClientSecret: "",
   language: "pt",
   closeQuits: false,
   conflictPolicy: "ask",
@@ -523,7 +525,7 @@ export default function App() {
               onAddFolder={() => setAddFolderOpen(true)}
               onUpdate={(profile) => void updateProfile(profile)}
               onDelete={(id) => void deleteProfile(id)}
-              onSync={(id, resync) => void syncProfile(id, resync)}
+              onSync={(id, resync, force) => void syncProfile(id, resync, force)}
               notify={notify}
             />
           ) : null}

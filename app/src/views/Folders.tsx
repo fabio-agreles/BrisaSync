@@ -28,12 +28,14 @@ export function Folders({
   onAddFolder: () => void;
   onUpdate: (profile: Profile) => void;
   onDelete: (id: string) => void;
-  onSync: (id: string, resync?: boolean) => void;
+  onSync: (id: string, resync?: boolean, force?: boolean) => void;
   notify: (message: string, kind?: "info" | "ok" | "error") => void;
 }) {
   const t = useT();
   const [confirming, setConfirming] = useState<Profile | null>(null);
   const [selecting, setSelecting] = useState<Profile | null>(null);
+  // Pasta em que o bisync barrou exclusões em massa: o usuário decide.
+  const [blocked, setBlocked] = useState<Profile | null>(null);
 
   return (
     <div>
@@ -125,12 +127,25 @@ export function Folders({
                       overflow: "hidden",
                       textOverflow: "ellipsis",
                     }}
-                    title={`${profile.lastError}\n\n${t("Clique para Ressincronizar: aceita o estado atual das duas pastas e refaz a base de comparação.")}`}
-                    aria-label={t("{erro} — Ressincronizar {pasta}", {
-                      erro: profile.lastError,
-                      pasta: profile.remotePath || profile.account,
-                    })}
-                    onClick={() => onSync(profile.id, true)}
+                    title={
+                      profile.deletesBlocked
+                        ? `${profile.lastError}\n\n${t("Clique para escolher: confirmar as exclusões ou restaurar os arquivos.")}`
+                        : `${profile.lastError}\n\n${t("Clique para Ressincronizar: aceita o estado atual das duas pastas e refaz a base de comparação.")}`
+                    }
+                    aria-label={
+                      profile.deletesBlocked
+                        ? t("{erro} — Decidir sobre as exclusões em {pasta}", {
+                            erro: profile.lastError,
+                            pasta: profile.remotePath || profile.account,
+                          })
+                        : t("{erro} — Ressincronizar {pasta}", {
+                            erro: profile.lastError,
+                            pasta: profile.remotePath || profile.account,
+                          })
+                    }
+                    onClick={() =>
+                      profile.deletesBlocked ? setBlocked(profile) : onSync(profile.id, true)
+                    }
                   >
                     <Icon name="alert" size={12} />
                     {resumoDoErro(profile.lastError)}
@@ -267,6 +282,50 @@ export function Folders({
             {t("A pasta local")} <strong>{confirming.localPath}</strong>{" "}
             {t(
               "não será apagada nem enviada. Apenas o par de sincronização sai do BrisaSync.",
+            )}
+          </p>
+        </Modal>
+      ) : null}
+
+      {blocked ? (
+        <Modal
+          title={t("Confirmar as exclusões?")}
+          onClose={() => setBlocked(null)}
+          footer={
+            <>
+              <button className="btn ghost" onClick={() => setBlocked(null)}>
+                {t("Cancelar")}
+              </button>
+              <button
+                className="btn"
+                onClick={() => {
+                  onSync(blocked.id, true);
+                  setBlocked(null);
+                }}
+              >
+                {t("Restaurar os arquivos")}
+              </button>
+              <button
+                className="btn danger"
+                onClick={() => {
+                  onSync(blocked.id, false, true);
+                  setBlocked(null);
+                }}
+              >
+                {t("Confirmar exclusões")}
+              </button>
+            </>
+          }
+        >
+          <p style={{ fontSize: 13, color: "var(--text-soft)" }}>
+            {t(
+              "A última sincronização de {pasta} apagaria mais da metade dos arquivos de um dos lados, e o BrisaSync parou por segurança.",
+              { pasta: blocked.remotePath || blocked.account },
+            )}
+          </p>
+          <p style={{ fontSize: 13, color: "var(--text-soft)" }}>
+            {t(
+              "Se foi você que apagou, confirme e as exclusões serão aplicadas no outro lado. Se não foi, restaure: os arquivos que sumiram voltam a partir do lado que ainda os tem.",
             )}
           </p>
         </Modal>

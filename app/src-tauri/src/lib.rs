@@ -15,9 +15,10 @@ mod login_dropbox;
 mod login_google;
 mod login_microsoft;
 mod models;
-mod oauth;
 mod monitor;
+mod oauth;
 mod rclone;
+mod rede;
 mod remote_changes;
 mod retry;
 mod state;
@@ -73,10 +74,7 @@ pub fn run() {
                         estado
                             .push_activity(
                                 "error",
-                                idioma::texto(
-                                    "Configuração recuperada",
-                                    "Configuration recovered",
-                                ),
+                                idioma::texto("Configuração recuperada", "Configuration recovered"),
                                 &aviso,
                                 None,
                             )
@@ -151,7 +149,7 @@ pub fn run() {
             commands::check_update,
             commands::install_update,
             commands::open_url,
-        commands::oauth_info,
+            commands::oauth_info,
             commands::quit_app,
             commands::request_quit,
             commands::hide_window,

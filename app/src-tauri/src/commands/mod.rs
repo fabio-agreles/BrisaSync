@@ -80,11 +80,7 @@ pub(super) fn remote_fs(account: &str, dir: &str) -> String {
 
 pub(super) fn new_id() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
-    format!(
-        "{}-{}",
-        now_ms(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    )
+    format!("{}-{}", now_ms(), COUNTER.fetch_add(1, Ordering::Relaxed))
 }
 
 /// `rclone config dump` — a configuração inteira, com os tokens.
@@ -131,9 +127,15 @@ pub async fn list_accounts_inner(state: &AppState) -> AppResult<Vec<Account>> {
             // Quem autorizou a conta: sem `client_id` é o projeto compartilhado
             // do rclone; igual ao do build é o projeto do BrisaSync; qualquer outro
             // é o par que a pessoa colou em Ajustes → Avançado.
+            // O Dropbox compara com o app dele embutido no build, não com o do Google.
+            let do_build = if provider == "dropbox" {
+                crate::login_dropbox::credenciais_do_build()
+            } else {
+                oauth::do_build()
+            };
             let client_origem = oauth::fonte_da_conta(
                 config.get("client_id").and_then(Value::as_str),
-                oauth::do_build().as_ref().map(|par| par.0.as_str()),
+                do_build.as_ref().map(|par| par.0.as_str()),
             )
             .id()
             .to_string();
@@ -152,7 +154,11 @@ pub async fn list_accounts_inner(state: &AppState) -> AppResult<Vec<Account>> {
 pub async fn snapshot(state: &AppState) -> Snapshot {
     let paused = state.paused.load(Ordering::SeqCst);
     let until = state.pause_until.load(Ordering::SeqCst);
-    let pause_until = if paused && until > 0 { Some(until) } else { None };
+    let pause_until = if paused && until > 0 {
+        Some(until)
+    } else {
+        None
+    };
     if !state.rclone.is_running().await {
         return Snapshot {
             pause_until,
@@ -199,10 +205,7 @@ pub async fn snapshot(state: &AppState) -> Snapshot {
         running: true,
         speed: stats.get("speed").and_then(Value::as_f64).unwrap_or(0.0),
         bytes: stats.get("bytes").and_then(Value::as_u64).unwrap_or(0),
-        total_bytes: stats
-            .get("totalBytes")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
+        total_bytes: stats.get("totalBytes").and_then(Value::as_u64).unwrap_or(0),
         errors: stats.get("errors").and_then(Value::as_u64).unwrap_or(0),
         transfers,
         jobs: running_ids.len(),
@@ -296,6 +299,8 @@ mod tests {
         let settings = Settings {
             drive_client_id: "1234-abc.apps.googleusercontent.com".to_string(),
             drive_client_secret: "GOCSPX-nao-pode-vazar".to_string(),
+            dropbox_client_id: "chave_dropbox_publica".to_string(),
+            dropbox_client_secret: "dropbox-secret-nao-pode-vazar".to_string(),
             ..Settings::default()
         };
 
@@ -316,7 +321,10 @@ mod tests {
             recuperacao: &[],
         });
 
-        assert!(!texto.contains("GOCSPX-nao-pode-vazar"), "segredo no relatório");
+        assert!(
+            !texto.contains("GOCSPX-nao-pode-vazar"),
+            "segredo no relatório"
+        );
         assert!(
             texto.contains("credenciais OAuth: credenciais próprias do usuário"),
             "origem das credenciais não aparece no relatório"
@@ -326,6 +334,14 @@ mod tests {
         assert!(
             texto.contains("client_id: 1234-abc.apps.googleusercontent.com"),
             "client_id (público) deveria aparecer para o suporte"
+        );
+        assert!(
+            !texto.contains("dropbox-secret-nao-pode-vazar"),
+            "secret do Dropbox no relatório"
+        );
+        assert!(
+            texto.contains("app key do Dropbox: chave_dropbox_publica"),
+            "app key (pública) do Dropbox deveria aparecer para o suporte"
         );
         assert!(texto.contains("BrisaSync 1.0.0"));
         assert!(texto.contains("pessoal (Google Drive)"));
@@ -339,7 +355,12 @@ mod tests {
         // Perfil antigo com regras: a primeira rodada com `_filter` ressincroniza.
         assert!(precisa_ressincronizar(false, false, None, "- *.tmp"));
         // Regras iguais às da última rodada: sem resync.
-        assert!(!precisa_ressincronizar(false, false, Some("- *.tmp"), "- *.tmp"));
+        assert!(!precisa_ressincronizar(
+            false,
+            false,
+            Some("- *.tmp"),
+            "- *.tmp"
+        ));
         // Regra removida ou trocada: resync.
         assert!(precisa_ressincronizar(false, false, Some("- *.tmp"), ""));
         assert!(precisa_ressincronizar(true, false, Some(""), ""));
@@ -361,6 +382,7 @@ mod tests {
             excluded_folders: Vec::new(),
             sync_interval_min: None,
             filters_applied: None,
+            deletes_blocked: false,
         };
 
         let entrada = ActivityEntry {
@@ -446,11 +468,17 @@ mod tests {
         std::fs::write(dir.join("lista.path1.lst"), "x").expect("lista");
 
         // Recém-criada: pode ser uma sincronização de verdade rodando agora.
-        assert_eq!(super::remover_travas_antigas(&dir, Duration::from_secs(60)), 0);
+        assert_eq!(
+            super::remover_travas_antigas(&dir, Duration::from_secs(60)),
+            0
+        );
         assert!(trava.exists());
 
         // Sem idade mínima, a trava antiga sai — e só ela.
-        assert_eq!(super::remover_travas_antigas(&dir, Duration::from_secs(0)), 1);
+        assert_eq!(
+            super::remover_travas_antigas(&dir, Duration::from_secs(0)),
+            1
+        );
         assert!(!trava.exists());
         assert!(dir.join("lista.path1.lst").exists());
 
@@ -494,8 +522,14 @@ mod tests {
 
     #[test]
     fn risco_parcial_detecta_queda_acima_de_50_por_cento() {
-        assert_eq!(risco_parcial_de_apagar(false, 2, 10), Some(LadoVazio::Nuvem));
-        assert_eq!(risco_parcial_de_apagar(false, 10, 2), Some(LadoVazio::Local));
+        assert_eq!(
+            risco_parcial_de_apagar(false, 2, 10),
+            Some(LadoVazio::Nuvem)
+        );
+        assert_eq!(
+            risco_parcial_de_apagar(false, 10, 2),
+            Some(LadoVazio::Local)
+        );
         assert_eq!(risco_parcial_de_apagar(false, 5, 10), None);
         assert_eq!(risco_parcial_de_apagar(true, 2, 10), None);
         assert_eq!(risco_parcial_de_apagar(false, 0, 10), None);
@@ -505,10 +539,16 @@ mod tests {
     fn email_do_onedrive_vem_do_usuario_ou_do_dono_do_drive() {
         // Caminho direto: `/me` (User.Read).
         let pessoal = json!({ "mail": "ana@outlook.com", "userPrincipalName": "ana@outlook.com" });
-        assert_eq!(email_do_usuario(&pessoal), Some("ana@outlook.com".to_string()));
+        assert_eq!(
+            email_do_usuario(&pessoal),
+            Some("ana@outlook.com".to_string())
+        );
         // Conta de empresa costuma trazer só `userPrincipalName`.
         let empresa = json!({ "mail": null, "userPrincipalName": "ana@contoso.com" });
-        assert_eq!(email_do_usuario(&empresa), Some("ana@contoso.com".to_string()));
+        assert_eq!(
+            email_do_usuario(&empresa),
+            Some("ana@contoso.com".to_string())
+        );
 
         // Plano B: dono do drive (Files.ReadWrite.All).
         let dono = json!({ "owner": { "user": { "email": "ana@outlook.com" } } });
@@ -516,7 +556,10 @@ mod tests {
         let dono_empresa = json!({
             "owner": { "user": { "email": "", "userPrincipalName": "ana@contoso.com" } }
         });
-        assert_eq!(email_do_dono(&dono_empresa), Some("ana@contoso.com".to_string()));
+        assert_eq!(
+            email_do_dono(&dono_empresa),
+            Some("ana@contoso.com".to_string())
+        );
 
         // Sem nada legível: o cartão segue com o nome do provedor.
         assert_eq!(email_do_usuario(&json!({})), None);
@@ -573,8 +616,14 @@ mod tests {
             let local = slot.path2.as_deref().expect("versão local");
             assert!(nuvem.contains(&slot.base), "{nuvem}");
             assert!(local.contains(&slot.base), "{local}");
-            assert!(nuvem.ends_with("..path1") || nuvem.ends_with(".conflict1"), "{nuvem}");
-            assert!(local.ends_with("..path2") || local.ends_with(".conflict2"), "{local}");
+            assert!(
+                nuvem.ends_with("..path1") || nuvem.ends_with(".conflict1"),
+                "{nuvem}"
+            );
+            assert!(
+                local.ends_with("..path2") || local.ends_with(".conflict2"),
+                "{local}"
+            );
         }
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -585,7 +634,8 @@ mod tests {
         use super::{collect_conflict_files, ConflictSlot};
         use std::collections::HashMap;
 
-        let dir = std::env::temp_dir().join(format!("brisasync-sem-conflito-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("brisasync-sem-conflito-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("pasta temporária");
         std::fs::write(dir.join("relatorio..path1.bak"), "x").expect("arquivo");
@@ -600,7 +650,8 @@ mod tests {
 
     #[tokio::test]
     async fn credenciais_do_drive_precisam_vir_em_par() {
-        let dir = std::env::temp_dir().join(format!("brisasync-credenciais-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("brisasync-credenciais-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("pasta temporária");
         let state = crate::state::AppState::load(dir.clone());
 
@@ -608,13 +659,18 @@ mod tests {
         let vazio = super::parametros_do_provedor(&state, "drive")
             .await
             .expect("sem credenciais");
-        assert!(vazio.as_object().map(|mapa| mapa.is_empty()).unwrap_or(false));
+        assert!(vazio
+            .as_object()
+            .map(|mapa| mapa.is_empty())
+            .unwrap_or(false));
 
         {
             let mut settings = state.settings.lock().await;
             settings.drive_client_id = "123-abc.apps.googleusercontent.com".to_string();
         }
-        assert!(super::parametros_do_provedor(&state, "drive").await.is_err());
+        assert!(super::parametros_do_provedor(&state, "drive")
+            .await
+            .is_err());
 
         {
             let mut settings = state.settings.lock().await;
@@ -624,11 +680,15 @@ mod tests {
             .await
             .expect("credenciais completas");
         assert_eq!(
-            parametros.get("client_id").and_then(serde_json::Value::as_str),
+            parametros
+                .get("client_id")
+                .and_then(serde_json::Value::as_str),
             Some("123-abc.apps.googleusercontent.com")
         );
         assert_eq!(
-            parametros.get("client_secret").and_then(serde_json::Value::as_str),
+            parametros
+                .get("client_secret")
+                .and_then(serde_json::Value::as_str),
             Some("GOCSPX-segredo")
         );
 
@@ -636,14 +696,76 @@ mod tests {
         let onedrive = super::parametros_do_provedor(&state, "onedrive")
             .await
             .expect("onedrive");
-        assert!(onedrive.as_object().map(|mapa| mapa.is_empty()).unwrap_or(false));
+        assert!(onedrive
+            .as_object()
+            .map(|mapa| mapa.is_empty())
+            .unwrap_or(false));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn app_proprio_do_dropbox_vai_para_o_config_create() {
+        let dir =
+            std::env::temp_dir().join(format!("brisasync-dropbox-app-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("pasta temporária");
+        let state = crate::state::AppState::load(dir.clone());
+
+        // Só a app key, sem o secret: erro (começou a preencher e parou no meio).
+        {
+            let mut settings = state.settings.lock().await;
+            settings.dropbox_client_id = "minha_chave".to_string();
+        }
+        assert!(super::parametros_do_provedor(&state, "dropbox")
+            .await
+            .is_err());
+
+        // Espaço no meio (colou o rótulo junto): erro.
+        {
+            let mut settings = state.settings.lock().await;
+            settings.dropbox_client_secret = "App secret meu_segredo".to_string();
+        }
+        assert!(super::parametros_do_provedor(&state, "dropbox")
+            .await
+            .is_err());
+
+        // Par completo: vira o app usado na autorização.
+        {
+            let mut settings = state.settings.lock().await;
+            settings.dropbox_client_secret = " meu_segredo ".to_string();
+        }
+        let parametros = super::parametros_do_provedor(&state, "dropbox")
+            .await
+            .expect("par completo");
+        assert_eq!(
+            parametros
+                .get("client_id")
+                .and_then(serde_json::Value::as_str),
+            Some("minha_chave")
+        );
+        assert_eq!(
+            parametros
+                .get("client_secret")
+                .and_then(serde_json::Value::as_str),
+            Some("meu_segredo")
+        );
+
+        // O par do Dropbox não vaza para o Google Drive.
+        let drive = super::parametros_do_provedor(&state, "drive")
+            .await
+            .expect("drive");
+        assert_ne!(
+            drive.get("client_id").and_then(serde_json::Value::as_str),
+            Some("minha_chave")
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn client_id_com_formato_errado_e_recusado() {
-        let dir = std::env::temp_dir().join(format!("brisasync-credenciais-id-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("brisasync-credenciais-id-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("pasta temporária");
         let state = crate::state::AppState::load(dir.clone());
         {
@@ -651,7 +773,9 @@ mod tests {
             settings.drive_client_id = "colei-errado".to_string();
             settings.drive_client_secret = "GOCSPX-segredo".to_string();
         }
-        assert!(super::parametros_do_provedor(&state, "drive").await.is_err());
+        assert!(super::parametros_do_provedor(&state, "drive")
+            .await
+            .is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

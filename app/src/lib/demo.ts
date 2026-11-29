@@ -169,6 +169,8 @@ class DemoBackend {
     syncIntervalMin: 5,
     driveClientId: "",
     driveClientSecret: "",
+    dropboxClientId: "",
+    dropboxClientSecret: "",
     language: "pt",
     closeQuits: false,
     conflictPolicy: "ask",
@@ -217,7 +219,8 @@ class DemoBackend {
       provider,
       label,
       clientOrigem:
-        provider === "drive" && Boolean(this.settings.driveClientId.trim())
+        (provider === "drive" && Boolean(this.settings.driveClientId.trim())) ||
+        (provider === "dropbox" && Boolean(this.settings.dropboxClientId.trim()))
           ? "usuario"
           : "rclone",
     };
@@ -265,7 +268,7 @@ class DemoBackend {
     this.profiles = this.profiles.filter((item) => item.id !== id);
   }
 
-  async startSync(id: string, resync = false) {
+  async startSync(id: string, resync = false, force = false) {
     await delay(220);
     this.paused = false;
     this.running = true;
@@ -277,9 +280,18 @@ class DemoBackend {
     this.bytes = 0;
     this.totalBytes = this.transfers.reduce((sum, item) => sum + item.size, 0);
     const profile = this.profiles.find((item) => item.id === id);
+    if (resync || force) {
+      this.profiles = this.profiles.map((item) =>
+        item.id === id ? { ...item, deletesBlocked: false, lastError: null } : item,
+      );
+    }
     this.pushActivity(
-      resync ? "sync" : "sync",
-      resync ? "Ressincronização iniciada" : "Sincronização iniciada",
+      "sync",
+      resync
+        ? "Ressincronização iniciada"
+        : force
+          ? "Exclusões confirmadas"
+          : "Sincronização iniciada",
       profile ? `${profile.account}:${profile.remotePath} ↔ ${profile.localPath}` : "pasta",
       id,
     );
@@ -359,7 +371,7 @@ class DemoBackend {
     return { count: listing.length, bytes, sizeless: 0 };
   }
 
-  async uploadFile(account: string, remoteDir: string, localPath: string) {
+  async uploadFile(account: string, remoteDir: string, localPath: string, _overwrite?: boolean) {
     await delay(600);
     const name = localPath.split("/").pop() ?? "arquivo";
     const entry = {
@@ -505,7 +517,12 @@ class DemoBackend {
 
   async oauthInfo() {
     await delay(30);
-    return { fonte: "rclone" as const, clientId: null };
+    return {
+      fonte: "rclone" as const,
+      clientId: null,
+      dropboxFonte: this.settings.dropboxClientId.trim() ? ("usuario" as const) : ("rclone" as const),
+      dropboxClientId: this.settings.dropboxClientId.trim() || null,
+    };
   }
 
   async quitApp() {

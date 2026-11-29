@@ -6,12 +6,24 @@ use std::fmt;
 #[serde(rename_all = "camelCase")]
 pub struct AppError {
     pub message: String,
+    /// Código opcional legível por máquina, para o frontend tratar certos erros
+    /// (ex.: colisão de nome no upload) sem depender do texto da mensagem.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
 }
 
 impl AppError {
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            code: None,
+        }
+    }
+
+    pub fn com_codigo(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            code: Some(code.into()),
         }
     }
 }

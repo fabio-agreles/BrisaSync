@@ -77,12 +77,14 @@ jobs:
           projectPath: app
           tagName: ${{ github.ref_name }}
           releaseName: "BrisaSync ${{ github.ref_name }}"
-          releaseBody: "${{ contains(github.ref_name, '-') && 'Versão de teste (beta): pode ter falhas. Relate problemas em https://github.com/fabio-agreles/BrisaSync/issues. A versão estável continua sendo a última release sem sufixo.' || 'Veja as notas da versão no repositório.' }}"
-          # Tag com sufixo (v1.2.0-beta.1, -rc.1) sai publicada como pré-release:
-          # o GitHub não a considera "latest", então o atualizador de quem usa a
-          # versão estável não a oferece. Versões estáveis seguem como rascunho.
+          releaseBody: "${{ contains(github.ref_name, '-') && 'Versão de teste (beta): pode ter falhas. Relate problemas em https://github.com/fabio-agreles/BrisaSync/issues.' || 'Veja as notas da versão no repositório.' }}"
+          # Desde a 1.2.0-beta.2 a beta é a versão principal: tag com sufixo sai
+          # publicada (e vira a "latest", que o atualizador do app lê). Versões
+          # sem sufixo seguem como rascunho para revisão das notas. Obs.: o
+          # tauri-action perdia o `prerelease: true` ao publicar no fim, então
+          # marcar beta como pré-release exigiria um `gh release edit` depois.
           releaseDraft: ${{ !contains(github.ref_name, '-') }}
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          prerelease: false
           # O RPM não aceita "-" na versão: em pré-release ele sai no passo seguinte.
           args: ${{ matrix.platform == 'ubuntu-22.04' && contains(github.ref_name, '-') && '--bundles deb,appimage' || matrix.args }}
 

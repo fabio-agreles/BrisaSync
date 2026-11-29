@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { open } from "@tauri-apps/plugin-dialog";
+import { ask, open } from "@tauri-apps/plugin-dialog";
 import { Icon } from "../components/Icons";
-import { api, errorMessage, isDesktop } from "../lib/bridge";
+import { api, errorCode, errorMessage, isDesktop } from "../lib/bridge";
 import { formatBytes, joinPath, parentPath } from "../lib/format";
 import { locale, useT } from "../lib/i18n";
 import type { Account, FolderSize, RemoteEntry } from "../lib/types";
@@ -69,7 +69,23 @@ export function Files({
       try {
         for (let index = 0; index < files.length; index += 1) {
           setUploadProgress({ current: index + 1, total: files.length });
-          await api.uploadFile(account, path, files[index]);
+          const file = files[index];
+          try {
+            await api.uploadFile(account, path, file);
+          } catch (cause) {
+            if (errorCode(cause) !== "arquivo_existe") throw cause;
+            const nome = file.split(/[\\/]/).pop() ?? file;
+            const substituir = await ask(
+              t(
+                `Já existe "{nome}" nessa pasta da nuvem. Substituir? A versão atual fica guardada com sufixo ".anterior-…".`,
+                { nome },
+              ),
+              { title: t("Arquivo já existe"), kind: "warning" },
+            );
+            if (substituir) {
+              await api.uploadFile(account, path, file, true);
+            }
+          }
         }
         notify(
           files.length === 1

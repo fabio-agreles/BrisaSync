@@ -10,11 +10,12 @@ Two-way sync between folders on this computer and **Google Drive**, **OneDrive**
 
 - **Real bisync**: changes made locally and in the cloud travel both ways automatically — not a one-way mirror.
 - **Four cloud providers**: connect **Google Drive**, **OneDrive**, **Dropbox**, and **Nextcloud** accounts in one place, with support for your own Google OAuth credentials.
-- **Fast cloud change detection**: lightweight polling of Google Drive and OneDrive change APIs every 30 seconds, avoiding heavy full scans when nothing changed.
+- **Fast cloud change detection**: lightweight polling of the Google Drive, OneDrive, and Dropbox change APIs every 30 seconds (and of the account root listing on Nextcloud), avoiding heavy full scans when nothing changed. On Drive, OneDrive, and Dropbox, only the synced folder that contains the change runs: a new file elsewhere in the account doesn't wake every folder. Local edits made in the middle of a long sync go up right after it finishes.
 - **Visual selective sync**: choose which cloud subfolders to sync or ignore per profile without editing filter rules by hand.
 - **Drag-and-drop cloud browser**: browse remote folders, download individual files, or drag and drop multiple files and folders to upload.
 - **Side-by-side conflict resolution**: compare conflicting versions and pick which one stays, then resume syncing immediately.
 - **Safety brake**: if one side becomes empty while the other is not, sync is blocked instead of wiping the full side.
+- **Proxy support**: set an `http://` or `https://` proxy in Settings → Sync → Network, or leave it empty to use the system one (`HTTP_PROXY`). It applies to syncing, cloud change checks, sign-in, and updates; the diagnostics report hides its password.
 - **Desktop integration**: system tray with live speed and progress, autostart, native notifications, bandwidth limits, ignore rules, light/dark theme, built-in updater, and a secret-free diagnostics report.
 - **Portuguese and English**, switched in Settings → General → Language (no restart), with zero telemetry: nothing leaves your computer except direct traffic to your cloud provider.
 - **Optional Pix donations** in Settings, for anyone who wants to support the project (QR code and copy-and-paste code). No feature depends on it.

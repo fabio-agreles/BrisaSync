@@ -135,11 +135,12 @@ usa o backend Rust (`src-tauri/`). A UI escolhe automaticamente.
 
 | Pacote | Arquivo | Tamanho | rclone |
 | --- | --- | --- | --- |
-| `.deb` | `src-tauri/target/release/bundle/deb/BrisaSync_1.1.0_amd64.deb` | 31,1 MB | embutido em `/usr/lib/BrisaSync/rclone` |
-| AppImage | `src-tauri/target/release/bundle/appimage/BrisaSync_1.1.0_amd64.AppImage` | 124,7 MB local · 102,8 MB no CI | embutido em `usr/lib/BrisaSync/rclone` |
-| Flatpak | repositório local em `flatpak-repo/` | 91,5 MB instalado | compilado em `/app/bin/rclone` |
-| Windows (portátil) | `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/windows-portatil/BrisaSync-1.1.0-windows-x64.zip` | 30 MB | `rclone.exe` ao lado do `BrisaSync.exe` |
-| Windows (instalador) | Release `v1.1.0`, `BrisaSync_1.1.0_x64-setup.exe` (gerado no CI) | 23,2 MB | `resources/rclone.exe` dentro do NSIS |
+| `.deb` | Release `v1.2.0-beta.3`, `BrisaSync_1.2.0-beta.3_amd64.deb` | 34,0 MB | embutido em `/usr/lib/BrisaSync/rclone` |
+| `.rpm` | Release `v1.2.0-beta.3`, `BrisaSync-1.2.0-0.beta.3.x86_64.rpm` | 34,1 MB | embutido em `/usr/lib/BrisaSync/rclone` |
+| AppImage | Release `v1.2.0-beta.3`, `BrisaSync_1.2.0-beta.3_amd64.AppImage` | 109,0 MB | embutido em `usr/lib/BrisaSync/rclone` |
+| Flatpak | Release `v1.2.0-beta.3`, `BrisaSync-v1.2.0-beta.3-x86_64.flatpak` (bundle) | 23,9 MB | compilado em `/app/bin/rclone` |
+| Windows (portátil) | `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/windows-portatil/BrisaSync-<versão>-windows-x64.zip` (local) | ~30 MB | `rclone.exe` ao lado do `BrisaSync.exe` |
+| Windows (instalador) | Release `v1.2.0-beta.3`, `BrisaSync_1.2.0-beta.3_x64-setup.exe` | 23,5 MB | `resources/rclone.exe` dentro do NSIS |
 
 Os pacotes do Linux também saem no CI, na página de Releases do repositório — o
 `.deb` de lá passa por `scripts/fix-deb.sh` e leva `LICENSE` em
@@ -178,7 +179,7 @@ aplica só a correção, sem reconstruir).
 Instalar o pacote:
 
 ```bash
-sudo dpkg -i src-tauri/target/release/bundle/deb/BrisaSync_1.1.0_amd64.deb
+sudo dpkg -i src-tauri/target/release/bundle/deb/BrisaSync_1.2.0-beta.3_amd64.deb
 # se faltar alguma dependência:
 sudo apt -f install
 ```

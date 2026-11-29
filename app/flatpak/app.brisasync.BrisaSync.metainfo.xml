@@ -68,6 +68,30 @@
   </screenshots>
 
   <releases>
+    <release version="1.2.0-beta.3" date="2026-11-29" type="development">
+      <description>
+        <p>Terceira versão de teste (beta): app próprio do Dropbox e mais proteções contra perder arquivos.</p>
+        <ul>
+          <li>App próprio do Dropbox em Ajustes, para a cota de requisições ser só sua; há um guia ilustrado no site.</li>
+          <li>Enviar um arquivo que já existe na nuvem pede confirmação, e a versão anterior é guardada.</li>
+          <li>Uma pasta não pode mais se sobrepor a outra já cadastrada, e desativar ou remover uma pasta para a sincronização dela na hora.</li>
+          <li>O limite de banda passa a valer de verdade, e a pausa é respeitada mesmo durante a preparação.</li>
+          <li>Arquivos antigos que acabaram de ir para a lixeira não são mais apagados na hora.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="1.2.0-beta.2" date="2026-11-29" type="development">
+      <description>
+        <p>Segunda versão de teste (beta), focada em não desfazer o que o usuário fez.</p>
+        <ul>
+          <li>Arquivos apagados não voltam sozinhos: quando a sincronização apagaria mais da metade de uma pasta, o app pergunta se confirma as exclusões ou restaura os arquivos.</li>
+          <li>Na ressincronização fica a versão mais nova de cada arquivo, e resolver um conflito numa pasta pequena chega à nuvem.</li>
+          <li>Mudança na nuvem só sincroniza a pasta que a contém, e uma edição feita durante uma sincronização longa sobe logo em seguida.</li>
+          <li>Campo de proxy em Ajustes, valendo também para a checagem da nuvem, o login e as atualizações.</li>
+          <li>Pasta grande demais para o limite do sistema não consome mais CPU sem parar, e o app explica como aumentar o limite.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.2.0-beta.1" date="2026-11-28" type="development">
       <description>
         <p>Versão de teste (beta) com correções de sincronização e segurança.</p>
@@ -76,19 +100,6 @@
           <li>Login do Google e da Microsoft com PKCE, como o do Dropbox.</li>
           <li>Ajustes separados em abas e navegação por teclado nos modais e nas abas.</li>
           <li>Arquivo de ajustes criado já com permissão restrita e rclone embutido conferido por SHA256.</li>
-        </ul>
-      </description>
-    </release>
-    <release version="1.1.0" date="2026-11-26">
-      <description>
-        <p>Lixeira com histórico de 30 dias, política de conflitos, pausa temporizada e novos idiomas.</p>
-        <ul>
-          <li>Lixeira local com retenção de 30 dias e restauração pela aba Conflitos.</li>
-          <li>Política de conflito configurável (perguntar, mais recente, nuvem ou local).</li>
-          <li>Pausa temporizada (15 min, 1 hora ou até amanhã) e intervalo de sincronização por pasta.</li>
-          <li>Detecção rápida de alterações remotas também para Dropbox e Nextcloud, com renovação automática de token.</li>
-          <li>Tema "Sistema" reativo, proxy aplicado ao motor, download múltiplo e busca na Atividade.</li>
-          <li>Suporte inicial a Espanhol, Francês e Alemão.</li>
         </ul>
       </description>
     </release>

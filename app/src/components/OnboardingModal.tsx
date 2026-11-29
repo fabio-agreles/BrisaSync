@@ -21,16 +21,16 @@ export function OnboardingModal({
       onClose={onDismiss}
       footer={
         <>
-          <button type="button" className="btn btn-ghost" onClick={onDismiss}>
+          <button type="button" className="btn ghost" onClick={onDismiss}>
             {t("Configurar depois")}
           </button>
           {hasAccount ? (
-            <button type="button" className="btn btn-primary" onClick={onAddFolder}>
+            <button type="button" className="btn primary" onClick={onAddFolder}>
               <Icon name="folder" size={15} />
               {t("Escolher primeira pasta")}
             </button>
           ) : (
-            <button type="button" className="btn btn-primary" onClick={onConnectAccount}>
+            <button type="button" className="btn primary" onClick={onConnectAccount}>
               <Icon name="link" size={15} />
               {t("Conectar primeira conta")}
             </button>

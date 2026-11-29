@@ -25,6 +25,9 @@ pub struct JobRecord {
     /// Regras de filtro usadas nesta rodada; vão para `Profile::filters_applied`
     /// se ela terminar bem.
     pub filtros: String,
+    /// Caminhos da pasta local que o próprio rclone escreveu ou apagou nesta
+    /// rodada (lidos do log ao terminar). `None` = não deu para saber.
+    pub escritas_locais: Option<Vec<String>>,
 }
 
 pub struct AppState {
@@ -121,10 +124,7 @@ impl AppState {
     /// Reserva a pasta para um novo pedido. `false` significa que já existe um
     /// pedido em preparação para ela.
     pub async fn begin_start(&self, profile_id: &str) -> bool {
-        self.starting
-            .lock()
-            .await
-            .insert(profile_id.to_string())
+        self.starting.lock().await.insert(profile_id.to_string())
     }
 
     pub async fn end_start(&self, profile_id: &str) {
@@ -148,6 +148,18 @@ impl AppState {
         ids
     }
 
+    /// `true` quando a pasta já tem uma rodada em andamento (um job registrado e
+    /// ainda não concluído). Serve para não disparar um segundo bisync para a
+    /// mesma pasta depois que a preparação terminou e o `starting` já foi
+    /// liberado.
+    pub async fn perfil_tem_job_pendente(&self, profile_id: &str) -> bool {
+        self.jobs
+            .lock()
+            .await
+            .values()
+            .any(|record| !record.done && record.profile_id == profile_id)
+    }
+
     pub async fn pending_jobs(&self) -> Vec<(u64, JobRecord)> {
         let jobs = self.jobs.lock().await;
         let mut pending: Vec<(u64, JobRecord)> = jobs
@@ -160,9 +172,25 @@ impl AppState {
     }
 
     pub async fn mark_job_done(&self, job_id: u64) {
+        self.concluir_job(job_id, None).await;
+    }
+
+    /// Marca a tarefa como concluída junto com o que ela escreveu na pasta
+    /// local, de uma vez: quem vê `done` já encontra as escritas.
+    pub async fn concluir_job(&self, job_id: u64, escritas_locais: Option<Vec<String>>) {
         if let Some(record) = self.jobs.lock().await.get_mut(&job_id) {
             record.done = true;
+            record.escritas_locais = escritas_locais;
         }
+    }
+
+    /// O que a rodada concluída mais recente da pasta escreveu localmente.
+    pub async fn escritas_da_ultima_rodada(&self, profile_id: &str) -> Option<Vec<String>> {
+        let jobs = self.jobs.lock().await;
+        jobs.iter()
+            .filter(|(_, record)| record.done && record.profile_id == profile_id)
+            .max_by_key(|(id, _)| **id)
+            .and_then(|(_, record)| record.escritas_locais.clone())
     }
 
     /// Conta mais uma leitura falha de `job/status` e devolve o total.
@@ -174,6 +202,15 @@ impl AppState {
                 record.misses
             }
             None => 0,
+        }
+    }
+
+    /// Zera o contador de falhas seguidas de `job/status` após uma leitura boa,
+    /// para que timeouts espaçados (não seguidos) não somem até o limite e
+    /// encerrem por engano uma tarefa que ainda roda.
+    pub async fn reset_job_miss(&self, job_id: u64) {
+        if let Some(record) = self.jobs.lock().await.get_mut(&job_id) {
+            record.misses = 0;
         }
     }
 
@@ -195,12 +232,12 @@ impl AppState {
         }
     }
 
-    pub fn save_profiles(&self, profiles: &[Profile]) {
-        write_json(&self.dir.join("profiles.json"), profiles);
+    pub fn save_profiles(&self, profiles: &[Profile]) -> std::io::Result<()> {
+        write_json(&self.dir.join("profiles.json"), profiles)
     }
 
-    pub fn save_settings(&self, settings: &Settings) {
-        write_json(&self.dir.join("settings.json"), settings);
+    pub fn save_settings(&self, settings: &Settings) -> std::io::Result<()> {
+        write_json(&self.dir.join("settings.json"), settings)
     }
 
     /// Ajuste "fechar a janela encerra o app", sincronizado com `settings`.
@@ -228,7 +265,13 @@ impl AppState {
         let _ = std::fs::write(self.arquivo_do_aviso(), b"1");
     }
 
-    pub async fn push_activity(&self, kind: &str, title: &str, detail: &str, profile: Option<&str>) {
+    pub async fn push_activity(
+        &self,
+        kind: &str,
+        title: &str,
+        detail: &str,
+        profile: Option<&str>,
+    ) {
         self.push_activity_with_files(kind, title, detail, profile, Vec::new())
             .await;
     }
@@ -237,7 +280,10 @@ impl AppState {
     /// sobreviva ao fechamento do app.
     pub async fn clear_activity(&self) {
         self.activity.lock().await.clear();
-        write_json(&self.dir.join("activity.json"), &Vec::<ActivityEntry>::new());
+        let _ = write_json(
+            &self.dir.join("activity.json"),
+            &Vec::<ActivityEntry>::new(),
+        );
     }
 
     /// Mesma atividade de `push_activity`, com a lista de arquivos que mudaram.
@@ -280,7 +326,7 @@ impl AppState {
             activity.truncate(200);
             activity.clone()
         };
-        write_json(&self.dir.join("activity.json"), &snapshot);
+        let _ = write_json(&self.dir.join("activity.json"), &snapshot);
     }
 }
 
@@ -382,14 +428,11 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> (Option<T>, Aviso) {
 }
 
 /// Grava de forma atômica, com permissão restrita e guardando a versão anterior.
-pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) {
-    let Ok(bytes) = serde_json::to_vec_pretty(value) else {
-        return;
-    };
+pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(value)
+        .map_err(|erro| std::io::Error::new(std::io::ErrorKind::InvalidData, erro))?;
     let temporary = path.with_extension("json.tmp");
-    if gravar_privado(&temporary, &bytes).is_err() {
-        return;
-    }
+    gravar_privado(&temporary, &bytes)?;
     // A versão anterior vira `.bak`: se a próxima leitura encontrar lixo (queda
     // no meio do `rename`, disco cheio), `read_json` ainda tem de onde voltar.
     // O `copy` herda o modo do original, que em instalações antigas era 0644.
@@ -399,7 +442,7 @@ pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) {
             restringir(&backup);
         }
     }
-    let _ = std::fs::rename(&temporary, path);
+    std::fs::rename(&temporary, path)
 }
 
 /// Grava texto com a mesma garantia dos JSONs: temporário, `0600` e `rename`.
@@ -504,15 +547,13 @@ mod tests {
         let path = dir.join("settings.json");
 
         let bom = Settings {
-
             sync_interval_min: 15,
 
             ..Settings::default()
-
         };
-        write_json(&path, &bom);
+        write_json(&path, &bom).expect("gravar");
         // Segunda gravação: a versão anterior passa a existir como `.bak`.
-        write_json(&path, &bom);
+        write_json(&path, &bom).expect("gravar");
         assert!(dir.join("settings.json.bak").is_file());
 
         std::fs::write(&path, b"{ isto nao e json").expect("corromper");
@@ -559,7 +600,7 @@ mod tests {
         assert!(!settings.close_quits);
 
         let dir = pasta_temporaria("close-quits-antigo");
-        write_json(&dir.join("settings.json"), &settings);
+        write_json(&dir.join("settings.json"), &settings).expect("gravar");
         let state = AppState::load(dir.clone());
         assert!(!state.encerra_ao_fechar());
         let _ = std::fs::remove_dir_all(&dir);
@@ -606,11 +647,18 @@ mod tests {
         let path = dir.join("settings.json");
         std::fs::write(&path, b"{}").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        write_json(&path, &Settings::default());
+        write_json(&path, &Settings::default()).expect("gravar");
 
-        let modo = |p: &std::path::Path| std::fs::metadata(p).expect("arquivo").permissions().mode() & 0o777;
+        let modo = |p: &std::path::Path| {
+            std::fs::metadata(p).expect("arquivo").permissions().mode() & 0o777
+        };
         assert_eq!(modo(&path), 0o600, "modo {:o}", modo(&path));
-        assert_eq!(modo(&super::backup_de(&path)), 0o600, "bak {:o}", modo(&super::backup_de(&path)));
+        assert_eq!(
+            modo(&super::backup_de(&path)),
+            0o600,
+            "bak {:o}",
+            modo(&super::backup_de(&path))
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
