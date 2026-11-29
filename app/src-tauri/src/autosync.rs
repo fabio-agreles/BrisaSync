@@ -32,6 +32,10 @@ const QUIET: Duration = Duration::from_secs(4);
 /// Carência depois da última sincronização: as escritas do rclone não podem
 /// disparar outra tarefa em seguida.
 const COOLDOWN: Duration = Duration::from_secs(12);
+/// Espera antes de tentar de novo observar uma pasta que falhou (quase sempre
+/// o limite de inotify do sistema). Cada tentativa percorre a árvore inteira:
+/// repetir a cada tique deixaria o app consumindo CPU sem parar.
+const RETRY_WATCH: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Default)]
 struct Shared {
@@ -43,6 +47,17 @@ struct Shared {
     attempted: Mutex<HashMap<String, Instant>>,
     /// Pastas observadas → perfil dono.
     watched: Mutex<HashMap<PathBuf, String>>,
+    /// Pastas que não deu para observar → momento da última tentativa.
+    watch_failed: Mutex<HashMap<PathBuf, Instant>>,
+}
+
+/// Uma pasta que passou a não poder ser observada em tempo real.
+struct WatchFalhou {
+    path: PathBuf,
+    profile_id: String,
+    /// O limite `fs.inotify.max_user_watches` acabou.
+    limite: bool,
+    erro: String,
 }
 
 impl Shared {
@@ -143,11 +158,17 @@ fn handle_event(shared: &Shared, event: Event) {
 }
 
 /// Alinha as pastas observadas com os perfis ativos, criando e removendo watches.
+///
+/// Devolve as pastas que acabaram de falhar pela primeira vez (as que voltam a
+/// falhar nas novas tentativas não são repetidas), para a atividade avisar.
 fn sync_watches<W: Watcher + ?Sized>(
     watcher: &mut W,
     shared: &Shared,
     wanted: &HashMap<PathBuf, String>,
-) {
+) -> Vec<WatchFalhou> {
+    if let Ok(mut falhas) = shared.watch_failed.lock() {
+        falhas.retain(|path, _| wanted.contains_key(path));
+    }
     let atuais: Vec<PathBuf> = shared
         .watched
         .lock()
@@ -164,6 +185,7 @@ fn sync_watches<W: Watcher + ?Sized>(
         }
     }
 
+    let mut novas_falhas = Vec::new();
     for (path, profile_id) in wanted {
         let ja_observada = shared
             .watched
@@ -173,12 +195,49 @@ fn sync_watches<W: Watcher + ?Sized>(
         if ja_observada {
             continue;
         }
-        if watcher.watch(path, RecursiveMode::Recursive).is_ok() {
-            if let Ok(mut watched) = shared.watched.lock() {
-                watched.insert(path.clone(), profile_id.clone());
+        let tentou_ha_pouco = shared
+            .watch_failed
+            .lock()
+            .map(|falhas| {
+                falhas
+                    .get(path)
+                    .is_some_and(|quando| quando.elapsed() < RETRY_WATCH)
+            })
+            .unwrap_or(false);
+        if tentou_ha_pouco {
+            continue;
+        }
+        match watcher.watch(path, RecursiveMode::Recursive) {
+            Ok(()) => {
+                if let Ok(mut watched) = shared.watched.lock() {
+                    watched.insert(path.clone(), profile_id.clone());
+                }
+                if let Ok(mut falhas) = shared.watch_failed.lock() {
+                    falhas.remove(path);
+                }
+            }
+            Err(error) => {
+                // O inotify registra subpasta por subpasta e para no meio quando
+                // bate no limite: as que entraram ficariam ocupando o limite das
+                // outras pastas (e avisando só de parte desta). Libera todas.
+                let _ = watcher.unwatch(path);
+                let primeira = shared
+                    .watch_failed
+                    .lock()
+                    .map(|mut falhas| falhas.insert(path.clone(), Instant::now()).is_none())
+                    .unwrap_or(false);
+                if primeira {
+                    novas_falhas.push(WatchFalhou {
+                        path: path.clone(),
+                        profile_id: profile_id.clone(),
+                        limite: matches!(error.kind, notify::ErrorKind::MaxFilesWatch),
+                        erro: error.to_string(),
+                    });
+                }
             }
         }
     }
+    novas_falhas
 }
 
 pub fn spawn(app: AppHandle) {
@@ -212,6 +271,44 @@ pub fn spawn(app: AppHandle) {
     });
 }
 
+/// Explica na atividade por que a pasta deixou de reagir na hora às mudanças
+/// locais. Ela continua sincronizando pelo intervalo e pela checagem da nuvem.
+async fn avisar_falha_de_watch(state: &AppState, falha: &WatchFalhou) {
+    let pasta = falha.path.display();
+    let detalhe = if falha.limite {
+        crate::idioma::escolhe(
+            format!(
+                "{pasta}: tem subpastas demais para o limite do sistema (fs.inotify.max_user_watches). As mudanças deste computador sobem no intervalo da pasta. Para reagir na hora, aumente o limite: sudo sysctl fs.inotify.max_user_watches=524288"
+            ),
+            format!(
+                "{pasta}: has more subfolders than the system limit (fs.inotify.max_user_watches). Changes on this computer are uploaded at the folder's interval. To react right away, raise the limit: sudo sysctl fs.inotify.max_user_watches=524288"
+            ),
+        )
+    } else {
+        crate::idioma::escolhe(
+            format!(
+                "{pasta}: não foi possível observar a pasta ({}). As mudanças deste computador sobem no intervalo da pasta.",
+                falha.erro
+            ),
+            format!(
+                "{pasta}: the folder could not be watched ({}). Changes on this computer are uploaded at the folder's interval.",
+                falha.erro
+            ),
+        )
+    };
+    state
+        .push_activity(
+            "info",
+            crate::idioma::texto(
+                "Pasta sem acompanhamento em tempo real",
+                "Folder not watched in real time",
+            ),
+            &detalhe,
+            Some(&falha.profile_id),
+        )
+        .await;
+}
+
 async fn supervise<W: Watcher + ?Sized>(
     app: &AppHandle,
     state: &AppState,
@@ -228,7 +325,7 @@ async fn supervise<W: Watcher + ?Sized>(
     if !settings.auto_sync {
         shared.clear_dirty();
         // Sem sincronização automática não há motivo para observar pastas.
-        sync_watches(watcher, shared, &HashMap::new());
+        let _ = sync_watches(watcher, shared, &HashMap::new());
         return;
     }
 
@@ -252,7 +349,9 @@ async fn supervise<W: Watcher + ?Sized>(
             path.is_dir().then(|| (path, profile.id.clone()))
         })
         .collect();
-    sync_watches(watcher, shared, &wanted);
+    for falha in sync_watches(watcher, shared, &wanted) {
+        avisar_falha_de_watch(state, &falha).await;
+    }
 
     let interval = Duration::from_secs(settings.sync_interval_min.max(1) * 60);
 
@@ -332,9 +431,139 @@ async fn supervise<W: Watcher + ?Sized>(
 
 #[cfg(test)]
 mod tests {
-    use super::{ignored, relevant};
-    use notify::{event::ModifyKind, Event, EventKind};
-    use std::path::Path;
+    use super::{ignored, relevant, sync_watches, Shared, RETRY_WATCH};
+    use notify::{event::ModifyKind, Event, EventKind, RecursiveMode, Watcher};
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::time::Instant;
+
+    /// Watcher de mentira: falha nas pastas de `cheias` como o inotify falha
+    /// quando o limite acaba, e anota cada chamada.
+    #[derive(Default)]
+    struct WatcherFalso {
+        cheias: Vec<PathBuf>,
+        watches: Vec<PathBuf>,
+        unwatches: Vec<PathBuf>,
+    }
+
+    impl Watcher for WatcherFalso {
+        fn new<F: notify::EventHandler>(_: F, _: notify::Config) -> notify::Result<Self> {
+            Ok(Self::default())
+        }
+        fn watch(&mut self, path: &Path, _: RecursiveMode) -> notify::Result<()> {
+            self.watches.push(path.to_path_buf());
+            if self.cheias.iter().any(|cheia| cheia == path) {
+                Err(notify::Error::new(notify::ErrorKind::MaxFilesWatch))
+            } else {
+                Ok(())
+            }
+        }
+        fn unwatch(&mut self, path: &Path) -> notify::Result<()> {
+            self.unwatches.push(path.to_path_buf());
+            Ok(())
+        }
+        fn kind() -> notify::WatcherKind {
+            notify::WatcherKind::NullWatcher
+        }
+    }
+
+    #[test]
+    fn pasta_que_estoura_o_limite_nao_e_tentada_a_cada_tique() {
+        let grande = PathBuf::from("/p/grande");
+        let pequena = PathBuf::from("/p/pequena");
+        let mut watcher = WatcherFalso {
+            cheias: vec![grande.clone()],
+            ..Default::default()
+        };
+        let shared = Shared::default();
+        let wanted: HashMap<PathBuf, String> = [
+            (grande.clone(), "g".to_string()),
+            (pequena.clone(), "p".to_string()),
+        ]
+        .into();
+
+        let falhas = sync_watches(&mut watcher, &shared, &wanted);
+        assert_eq!(falhas.len(), 1);
+        assert_eq!(falhas[0].profile_id, "g");
+        assert!(falhas[0].limite);
+        // As subpastas registradas até o erro são liberadas.
+        assert_eq!(watcher.unwatches, vec![grande.clone()]);
+        assert!(shared.watched.lock().unwrap().contains_key(&pequena));
+
+        // Os próximos tiques não percorrem a pasta grande de novo.
+        for _ in 0..5 {
+            assert!(sync_watches(&mut watcher, &shared, &wanted).is_empty());
+        }
+        assert_eq!(watcher.watches.iter().filter(|p| **p == grande).count(), 1);
+
+        // Passada a espera, tenta de novo, sem repetir o aviso.
+        let antes = Instant::now().checked_sub(RETRY_WATCH).unwrap();
+        shared.watch_failed.lock().unwrap().insert(grande.clone(), antes);
+        assert!(sync_watches(&mut watcher, &shared, &wanted).is_empty());
+        assert_eq!(watcher.watches.iter().filter(|p| **p == grande).count(), 2);
+
+        // Com o limite aumentado, a pasta passa a ser observada e sai das falhas.
+        watcher.cheias.clear();
+        shared.watch_failed.lock().unwrap().insert(grande.clone(), antes);
+        assert!(sync_watches(&mut watcher, &shared, &wanted).is_empty());
+        assert!(shared.watched.lock().unwrap().contains_key(&grande));
+        assert!(shared.watch_failed.lock().unwrap().is_empty());
+    }
+
+    /// Com o inotify de verdade: precisa de um limite baixo, por exemplo
+    /// `echo 200 | sudo tee /proc/sys/fs/inotify/max_user_watches`, e depois
+    /// `cargo test -- --ignored inotify_real`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore]
+    fn inotify_real_libera_o_limite_depois_da_falha() {
+        let raiz = std::env::temp_dir().join(format!("brisasync-inotify-{}", std::process::id()));
+        let grande = raiz.join("grande");
+        let pequena = raiz.join("pequena");
+        for i in 0..2000 {
+            std::fs::create_dir_all(grande.join(format!("d{i}"))).unwrap();
+        }
+        for i in 0..10 {
+            std::fs::create_dir_all(pequena.join(format!("d{i}"))).unwrap();
+        }
+
+        let mut watcher = notify::recommended_watcher(|_| {}).unwrap();
+        let shared = Shared::default();
+        let wanted: HashMap<PathBuf, String> = [(grande.clone(), "g".to_string())].into();
+        let falhas = sync_watches(&mut watcher, &shared, &wanted);
+        assert_eq!(falhas.len(), 1, "a pasta grande devia estourar o limite");
+        assert!(falhas[0].limite, "erro inesperado: {}", falhas[0].erro);
+
+        // Se as subpastas da grande tivessem ficado registradas, não sobraria
+        // limite para a pequena.
+        let wanted: HashMap<PathBuf, String> = [
+            (grande.clone(), "g".to_string()),
+            (pequena.clone(), "p".to_string()),
+        ]
+        .into();
+        assert!(sync_watches(&mut watcher, &shared, &wanted).is_empty());
+        assert!(shared.watched.lock().unwrap().contains_key(&pequena));
+
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    #[test]
+    fn pasta_removida_esquece_a_falha() {
+        let grande = PathBuf::from("/p/grande");
+        let mut watcher = WatcherFalso {
+            cheias: vec![grande.clone()],
+            ..Default::default()
+        };
+        let shared = Shared::default();
+        let wanted: HashMap<PathBuf, String> = [(grande.clone(), "g".to_string())].into();
+        assert_eq!(sync_watches(&mut watcher, &shared, &wanted).len(), 1);
+
+        // Sem a pasta (desativada ou removida), a falha some; se ela voltar, o
+        // aviso volta junto.
+        assert!(sync_watches(&mut watcher, &shared, &HashMap::new()).is_empty());
+        assert!(shared.watch_failed.lock().unwrap().is_empty());
+        assert_eq!(sync_watches(&mut watcher, &shared, &wanted).len(), 1);
+    }
 
     #[test]
     fn ignora_lixo_de_editor_e_de_escritorio() {
