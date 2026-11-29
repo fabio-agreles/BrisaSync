@@ -159,21 +159,3 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release upload "${{ github.ref_name }}" "BrisaSync-${{ github.ref_name }}-x86_64.flatpak" --clobber
-
-  # O tauri-action cria a release como rascunho e a publica no fim; nessa
-  # publicação o `prerelease` se perde (v1.2.0-beta.1 e beta.2 saíram como
-  # versão normal e viraram a "latest"). Como o atualizador do app lê
-  # releases/latest/download/latest.json, quem usava a versão estável recebia a
-  # beta. Depois de todos os pacotes subirem, este passo reafirma a marcação.
-  marcar-pre-release:
-    if: contains(github.ref_name, '-')
-    needs: [build, flatpak]
-    runs-on: ubuntu-22.04
-    steps:
-      - name: Marcar como pré-release (fora da "latest")
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          gh release edit "$GITHUB_REF_NAME" --prerelease --latest=false
-          gh release view "$GITHUB_REF_NAME" --json isPrerelease --jq '.isPrerelease' | grep -qx true
