@@ -39,6 +39,12 @@ pub struct Profile {
     /// em que os filtros não chegavam ao rclone, ou seja, nenhuma regra.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filters_applied: Option<String>,
+    /// O bisync parou com "too many deletes": a rodada apagaria mais da metade
+    /// dos arquivos de um lado. A pasta espera o usuário escolher entre
+    /// confirmar as exclusões (`force`) e restaurar os arquivos (`--resync`);
+    /// o agendador não a roda sozinho enquanto isso.
+    #[serde(default)]
+    pub deletes_blocked: bool,
 }
 
 impl Profile {

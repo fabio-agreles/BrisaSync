@@ -107,6 +107,7 @@ async fn bisync_real_aplica_filtros_conflitos_e_lixeira() {
             &lixeira,
             "none",
             None,
+            false,
         )
     };
 
@@ -210,6 +211,7 @@ async fn filtros_novos_nao_apagam_o_que_ja_estava_sincronizado() {
             &lixeira,
             "none",
             None,
+            false,
         )
     };
 
@@ -253,6 +255,74 @@ async fn filtros_novos_nao_apagam_o_que_ja_estava_sincronizado() {
             "o filtro novo apagou arquivos em {lado:?}"
         );
     }
+
+    rclone.stop().await;
+    for dir in [&nuvem, &local, &lixeira, &workdir] {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+/// Apagar a maior parte de uma pasta pequena aciona a trava `maxDelete`. O
+/// resync não pode ser a saída automática (ele traria os arquivos de volta);
+/// a confirmação do usuário vira uma rodada com `force`, que aplica as
+/// exclusões no outro lado.
+#[tokio::test]
+async fn exclusoes_barradas_so_passam_com_confirmacao() {
+    if !achar_rclone() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "rclone não encontrado no CI"
+        );
+        return;
+    }
+
+    let nuvem = pasta_temporaria("nuvem-del");
+    let local = pasta_temporaria("local-del");
+    let lixeira = pasta_temporaria("lixeira-del");
+    let workdir = pasta_temporaria("work-del");
+
+    for nome in ["a.txt", "b.txt", "c.txt"] {
+        escrever(&nuvem, nome, nome);
+    }
+
+    let params = |resync: bool, confirmar: bool| {
+        parametros_do_bisync(
+            &nuvem.to_string_lossy(),
+            &local.to_string_lossy(),
+            resync,
+            vec![],
+            &lixeira,
+            "none",
+            None,
+            confirmar,
+        )
+    };
+
+    let rclone = Rclone::new();
+    rclone.ensure().await.expect("daemon do rclone");
+
+    let status = rodar(&rclone, params(true, false), &workdir).await;
+    assert_eq!(status["success"], true, "resync falhou: {status}");
+
+    // O usuário apaga 2 de 3 arquivos (67% > 50%).
+    fs::remove_file(local.join("a.txt")).unwrap();
+    fs::remove_file(local.join("b.txt")).unwrap();
+
+    let status = rodar(&rclone, params(false, false), &workdir).await;
+    assert_eq!(status["error"], "too many deletes", "{status}");
+    let erro = status["error"].as_str().unwrap_or_default();
+    assert!(!crate::monitor::texto::needs_resync(erro));
+    assert!(crate::monitor::texto::barrou_exclusoes(erro));
+    // Nada foi apagado na nuvem e nada voltou para o computador.
+    assert!(nuvem.join("a.txt").is_file());
+    assert!(!local.join("a.txt").exists());
+
+    let status = rodar(&rclone, params(false, true), &workdir).await;
+    assert_eq!(status["success"], true, "rodada confirmada falhou: {status}");
+    assert!(!nuvem.join("a.txt").exists(), "a exclusão não chegou à nuvem");
+    assert!(!nuvem.join("b.txt").exists(), "a exclusão não chegou à nuvem");
+    assert!(nuvem.join("c.txt").is_file());
+    assert!(!local.join("a.txt").exists(), "o arquivo apagado voltou");
 
     rclone.stop().await;
     for dir in [&nuvem, &local, &lixeira, &workdir] {

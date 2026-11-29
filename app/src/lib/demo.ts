@@ -265,7 +265,7 @@ class DemoBackend {
     this.profiles = this.profiles.filter((item) => item.id !== id);
   }
 
-  async startSync(id: string, resync = false) {
+  async startSync(id: string, resync = false, force = false) {
     await delay(220);
     this.paused = false;
     this.running = true;
@@ -277,9 +277,18 @@ class DemoBackend {
     this.bytes = 0;
     this.totalBytes = this.transfers.reduce((sum, item) => sum + item.size, 0);
     const profile = this.profiles.find((item) => item.id === id);
+    if (resync || force) {
+      this.profiles = this.profiles.map((item) =>
+        item.id === id ? { ...item, deletesBlocked: false, lastError: null } : item,
+      );
+    }
     this.pushActivity(
-      resync ? "sync" : "sync",
-      resync ? "Ressincronização iniciada" : "Sincronização iniciada",
+      "sync",
+      resync
+        ? "Ressincronização iniciada"
+        : force
+          ? "Exclusões confirmadas"
+          : "Sincronização iniciada",
       profile ? `${profile.account}:${profile.remotePath} ↔ ${profile.localPath}` : "pasta",
       id,
     );

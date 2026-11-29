@@ -42,6 +42,7 @@ pub async fn create_profile(
         excluded_folders: input.excluded_folders,
         sync_interval_min: None,
         filters_applied: None,
+        deletes_blocked: false,
     };
 
     {
@@ -87,6 +88,7 @@ pub async fn update_profile(
         stored.excluded_folders = profile.excluded_folders;
         if paths_changed {
             stored.resync_needed = true;
+            stored.deletes_blocked = false;
             stored.last_sync = None;
             stored.last_error = None;
         }

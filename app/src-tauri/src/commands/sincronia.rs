@@ -165,18 +165,28 @@ pub(super) async fn stop_running_jobs(state: &AppState) {
 }
 
 pub async fn start_profile(state: &AppState, id: &str, force_resync: bool) -> AppResult<Snapshot> {
-    start_profile_with(state, id, force_resync, true).await
+    start_profile_with(state, id, force_resync, false, true).await
 }
 
 /// Pedido vindo do agendador: sem aviso de conclusão quando nada mudou.
 pub async fn start_profile_auto(state: &AppState, id: &str) -> AppResult<Snapshot> {
-    start_profile_with(state, id, false, false).await
+    start_profile_with(state, id, false, false, false).await
+}
+
+/// O usuário confirmou as exclusões que a trava `maxDelete` barrou: uma rodada
+/// com `force`, que aceita apagar mais da metade dos arquivos de um lado.
+pub async fn start_profile_confirmando_exclusoes(
+    state: &AppState,
+    id: &str,
+) -> AppResult<Snapshot> {
+    start_profile_with(state, id, false, true, true).await
 }
 
 pub(super) async fn start_profile_with(
     state: &AppState,
     id: &str,
     force_resync: bool,
+    confirmar_exclusoes: bool,
     manual: bool,
 ) -> AppResult<Snapshot> {
     // Um segundo pedido para a mesma pasta (bandeja + janela, dois cliques
@@ -186,7 +196,8 @@ pub(super) async fn start_profile_with(
     if !state.begin_start(id).await {
         return Ok(snapshot(state).await);
     }
-    let result = start_profile_inner(state, id, force_resync, manual).await;
+    let result =
+        start_profile_inner(state, id, force_resync, confirmar_exclusoes, manual).await;
     state.end_start(id).await;
     result
 }
@@ -195,6 +206,7 @@ pub(super) async fn start_profile_inner(
     state: &AppState,
     id: &str,
     force_resync: bool,
+    confirmar_exclusoes: bool,
     manual: bool,
 ) -> AppResult<Snapshot> {
     if state.paused.load(Ordering::SeqCst) {
@@ -379,6 +391,7 @@ pub(super) async fn start_profile_inner(
         &trash_dir,
         conflict_resolve,
         bandwidth,
+        confirmar_exclusoes && !resync,
     );
 
     let response = state
@@ -418,6 +431,8 @@ pub(super) async fn start_profile_inner(
                 "sync",
                 if resync {
                     crate::idioma::texto("Ressincronização iniciada", "Resync started")
+                } else if confirmar_exclusoes {
+                    crate::idioma::texto("Exclusões confirmadas", "Deletions confirmed")
                 } else {
                     crate::idioma::texto("Sincronização iniciada", "Sync started")
                 },
@@ -446,6 +461,8 @@ pub(crate) fn precisa_ressincronizar(
 /// Parâmetros de `sync/bisync` de uma rodada. Fica separado de
 /// `start_profile_inner` para que o teste de integração (`teste_bisync.rs`) rode
 /// o rclone de verdade com exatamente o que o app manda.
+// Um argumento por campo do pedido: um struct só repetiria os mesmos nomes.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn parametros_do_bisync(
     remote: &str,
     local: &str,
@@ -454,6 +471,7 @@ pub(crate) fn parametros_do_bisync(
     trash_dir: &Path,
     conflict_resolve: &str,
     bandwidth: Option<String>,
+    confirmar_exclusoes: bool,
 ) -> Value {
     let mut params = json!({
         "path1": remote,
@@ -483,6 +501,11 @@ pub(crate) fn parametros_do_bisync(
     if let Some(limit) = bandwidth {
         params["bwlimit"] = Value::String(limit);
     }
+    // Só quando o usuário confirmou: `force` desliga a trava do `maxDelete`
+    // nesta rodada, e só nela.
+    if confirmar_exclusoes {
+        params["force"] = Value::Bool(true);
+    }
     params
 }
 
@@ -492,10 +515,15 @@ pub async fn start_sync(
     state: State<'_, AppState>,
     id: String,
     resync: Option<bool>,
+    force: Option<bool>,
 ) -> AppResult<Snapshot> {
     // Um pedido manual recomeça a contagem de novas tentativas.
     state.reset_attempts(&id).await;
-    let result = start_profile(&state, &id, resync.unwrap_or(false)).await?;
+    let result = if force.unwrap_or(false) {
+        start_profile_confirmando_exclusoes(&state, &id).await?
+    } else {
+        start_profile(&state, &id, resync.unwrap_or(false)).await?
+    };
     let _ = app.emit("sync://changed", ());
     Ok(result)
 }
@@ -563,4 +591,30 @@ pub async fn stop_all(app: AppHandle, state: State<'_, AppState>) -> AppResult<S
 #[tauri::command]
 pub async fn sync_status(state: State<'_, AppState>) -> AppResult<Snapshot> {
     Ok(snapshot(&state).await)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parametros_do_bisync;
+    use std::path::Path;
+
+    fn params(resync: bool, confirmar: bool) -> serde_json::Value {
+        parametros_do_bisync(
+            "conta:Docs",
+            "/home/alguem/Docs",
+            resync,
+            vec![],
+            Path::new("/tmp/lixeira"),
+            "none",
+            None,
+            confirmar,
+        )
+    }
+
+    #[test]
+    fn force_so_quando_o_usuario_confirma() {
+        assert!(params(false, false).get("force").is_none());
+        assert_eq!(params(false, true)["force"], true);
+        assert_eq!(params(false, false)["maxDelete"], 50);
+    }
 }

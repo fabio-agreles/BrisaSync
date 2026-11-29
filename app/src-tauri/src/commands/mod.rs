@@ -361,6 +361,7 @@ mod tests {
             excluded_folders: Vec::new(),
             sync_interval_min: None,
             filters_applied: None,
+            deletes_blocked: false,
         };
 
         let entrada = ActivityEntry {

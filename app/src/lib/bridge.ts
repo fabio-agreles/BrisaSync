@@ -33,7 +33,8 @@ export type Backend = {
   updateProfile(profile: Profile): Promise<Profile>;
   deleteProfile(id: string): Promise<void>;
   deleteAccount(account: string): Promise<void>;
-  startSync(id: string, resync?: boolean): Promise<Snapshot>;
+  /** `force` confirma exclusões que a trava de segurança do bisync barrou. */
+  startSync(id: string, resync?: boolean, force?: boolean): Promise<Snapshot>;
   setPaused(paused: boolean, durationMin?: number): Promise<Snapshot>;
   stopAll(): Promise<Snapshot>;
   syncStatus(): Promise<Snapshot>;
@@ -94,7 +95,7 @@ const desktop: Backend = {
   updateProfile: (profile) => invoke("update_profile", { profile }),
   deleteProfile: (id) => invoke("delete_profile", { id }),
   deleteAccount: (account) => invoke("delete_account", { account }),
-  startSync: (id, resync) => invoke("start_sync", { id, resync }),
+  startSync: (id, resync, force) => invoke("start_sync", { id, resync, force }),
   setPaused: (paused, durationMin) => invoke("set_paused", { paused, durationMin }),
   stopAll: () => invoke("stop_all"),
   syncStatus: () => invoke("sync_status"),
@@ -147,7 +148,7 @@ const demo: Backend = {
   updateProfile: (profile) => demoBackend.updateProfile(profile),
   deleteProfile: (id) => demoBackend.deleteProfile(id),
   deleteAccount: (account) => demoBackend.deleteAccount(account),
-  startSync: (id, resync) => demoBackend.startSync(id, resync),
+  startSync: (id, resync, force) => demoBackend.startSync(id, resync, force),
   setPaused: (paused, durationMin) => demoBackend.setPaused(paused, durationMin),
   stopAll: () => demoBackend.stopAll(),
   syncStatus: () => demoBackend.syncStatus(),

@@ -380,6 +380,16 @@ const EN: Record<string, string> = {
   "compara os dois lados e propaga as mudanças. Ao alterar caminhos, a próxima execução faz uma ressincronização completa.":
     "mode compares both sides and propagates changes. When you change paths, the next run does a full resync.",
   "Remover pasta?": "Remove folder?",
+  "Confirmar as exclusões?": "Confirm the deletions?",
+  "Restaurar os arquivos": "Restore the files",
+  "Confirmar exclusões": "Confirm deletions",
+  "Clique para escolher: confirmar as exclusões ou restaurar os arquivos.":
+    "Click to choose: confirm the deletions or restore the files.",
+  "{erro} — Decidir sobre as exclusões em {pasta}": "{erro} — Decide about the deletions in {pasta}",
+  "A última sincronização de {pasta} apagaria mais da metade dos arquivos de um dos lados, e o BrisaSync parou por segurança.":
+    "The last sync of {pasta} would delete more than half of the files on one side, so BrisaSync stopped to be safe.",
+  "Se foi você que apagou, confirme e as exclusões serão aplicadas no outro lado. Se não foi, restaure: os arquivos que sumiram voltam a partir do lado que ainda os tem.":
+    "If you deleted them, confirm and the deletions will be applied to the other side. If you didn't, restore: the missing files come back from the side that still has them.",
   "A pasta local": "The local folder",
   "não será apagada nem enviada. Apenas o par de sincronização sai do BrisaSync.":
     "will not be deleted or uploaded. Only the sync pair is removed from BrisaSync.",

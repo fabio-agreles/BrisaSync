@@ -263,7 +263,12 @@ async fn supervise<W: Watcher + ?Sized>(
         .collect();
     let changed_accounts = remote_watcher.check_accounts(state, &active_accounts).await;
 
-    for profile in profiles.iter().filter(|profile| profile.enabled) {
+    // Pasta com exclusões barradas espera o usuário decidir (confirmar ou
+    // restaurar); rodá-la de novo só repetiria o mesmo erro.
+    for profile in profiles
+        .iter()
+        .filter(|profile| profile.enabled && !profile.deletes_blocked)
+    {
         if pending.contains(&profile.id) {
             shared.take_dirty(&profile.id);
             continue;

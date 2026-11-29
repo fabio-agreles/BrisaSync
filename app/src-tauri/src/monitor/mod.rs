@@ -11,7 +11,7 @@ use std::{
 };
 use tauri::{AppHandle, Emitter, Manager};
 
-mod texto;
+pub(crate) mod texto;
 
 use texto::*;
 
@@ -149,6 +149,7 @@ async fn tick(app: &AppHandle) {
                     profile.last_sync = Some(now_ms());
                     profile.last_error = None;
                     profile.resync_needed = false;
+                    profile.deletes_blocked = false;
                     profile.filters_applied = Some(record.filtros.clone());
                 } else {
                     profile.last_error = Some(if error.is_empty() {
@@ -156,10 +157,16 @@ async fn tick(app: &AppHandle) {
                     } else {
                         error.clone()
                     });
-                    // Além do pedido explícito do usuário, o rclone avisa quando
-                    // a lista anterior sumiu e a próxima execução precisa de um
-                    // --resync; sem isso a pasta falharia para sempre.
-                    if record.resync || needs_resync(&raw_error) {
+                    // "too many deletes" não é caso de --resync: o resync junta os
+                    // dois lados e traria de volta justamente os arquivos que o
+                    // usuário apagou. A pasta espera a escolha dele.
+                    if barrou_exclusoes(&raw_error) {
+                        profile.deletes_blocked = true;
+                    } else if record.resync || needs_resync(&raw_error) {
+                        // Além do pedido explícito do usuário, o rclone avisa
+                        // quando a lista anterior sumiu e a próxima execução
+                        // precisa de um --resync; sem isso a pasta falharia para
+                        // sempre.
                         profile.resync_needed = true;
                     }
                 }

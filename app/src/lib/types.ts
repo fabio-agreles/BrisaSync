@@ -19,6 +19,9 @@ export type Profile = {
   lastBytes: number;
   excludedFolders?: string[];
   syncIntervalMin?: number | null;
+  /** O bisync barrou uma rodada que apagaria mais da metade dos arquivos de
+   *  um lado; a pasta espera o usuário confirmar ou restaurar. */
+  deletesBlocked?: boolean;
 };
 
 export type NewProfile = {

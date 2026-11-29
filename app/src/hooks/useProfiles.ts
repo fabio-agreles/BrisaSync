@@ -16,9 +16,9 @@ export function useProfiles(
   }, []);
 
   const syncProfile = useCallback(
-    async (id: string, resync = false) => {
+    async (id: string, resync = false, force = false) => {
       try {
-        setSnapshot(await api.startSync(id, resync));
+        setSnapshot(await api.startSync(id, resync, force));
         notify(tr("Sincronização iniciada."), "ok");
       } catch (cause) {
         notify(errorMessage(cause), "error");
