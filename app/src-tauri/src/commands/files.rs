@@ -1,6 +1,6 @@
 use super::{
     completar_onedrive, list_accounts_inner, remote_fs, require_account, snapshot, split_remote,
-    start_profile,
+    start_profile_confirmando_exclusoes,
 };
 use crate::{
     error::{AppError, AppResult},
@@ -504,10 +504,14 @@ pub async fn resolve_conflict(
         )
         .await;
 
-    // Dispara a sincronização imediata da pasta para propagar a resolução para a nuvem
+    // Dispara a sincronização imediata da pasta para propagar a resolução para a
+    // nuvem. Com `force`: resolver apaga as cópias `..path1`/`..path2`, e numa
+    // pasta pequena isso passa dos 50% do `maxDelete` — a rodada pararia com
+    // "too many deletes" logo depois de o usuário escolher. Essas exclusões
+    // foram pedidas por ele; a trava de lado vazio continua valendo.
     if let Some(id) = profile_id {
         state.reset_attempts(&id).await;
-        let _ = start_profile(&state, &id, false).await;
+        let _ = start_profile_confirmando_exclusoes(&state, &id).await;
     }
     let _ = app.emit("sync://changed", ());
     let _ = app.emit("sync://snapshot", snapshot(&state).await);

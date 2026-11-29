@@ -491,3 +491,75 @@ async fn eventos_do_bisync_real_sao_reconhecidos_pelo_log() {
         let _ = fs::remove_dir_all(dir);
     }
 }
+
+/// Resolver um conflito apaga as cópias `..path1`/`..path2`. Numa pasta
+/// pequena isso passa do `maxDelete` e a rodada seguinte parava com "too many
+/// deletes"; por isso `resolve_conflict` sincroniza com `force`. O resultado
+/// na nuvem tem de ser a versão escolhida, sem as cópias.
+#[tokio::test]
+async fn resolver_conflito_em_pasta_pequena_chega_a_nuvem() {
+    if !achar_rclone() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "rclone não encontrado no CI"
+        );
+        return;
+    }
+
+    let nuvem = pasta_temporaria("nuvem-cf");
+    let local = pasta_temporaria("local-cf");
+    let lixeira = pasta_temporaria("lixeira-cf");
+    let workdir = pasta_temporaria("work-cf");
+
+    escrever(&nuvem, "nota.txt", "v1");
+    escrever(&nuvem, "outro.txt", "outro");
+
+    let params = |resync: bool, confirmar: bool| {
+        parametros_do_bisync(
+            &nuvem.to_string_lossy(),
+            &local.to_string_lossy(),
+            resync,
+            vec![],
+            &lixeira,
+            "none",
+            None,
+            confirmar,
+        )
+    };
+
+    let rclone = Rclone::new();
+    rclone.ensure().await.expect("daemon do rclone");
+    let status = rodar(&rclone, params(true, false), &workdir).await;
+    assert_eq!(status["success"], true, "resync falhou: {status}");
+
+    // Os dois lados mudam: conflito, com as duas cópias nos dois lados.
+    escrever(&nuvem, "nota.txt", "versão da nuvem");
+    escrever(&local, "nota.txt", "versão do computador");
+    let _ = rodar(&rclone, params(false, false), &workdir).await;
+    assert!(local.join("nota.txt..path2").is_file());
+    assert!(nuvem.join("nota.txt..path1").is_file());
+
+    // "Manter a minha", como `resolve_conflict` faz no disco.
+    fs::rename(local.join("nota.txt..path2"), local.join("nota.txt")).unwrap();
+    fs::remove_file(local.join("nota.txt..path1")).unwrap();
+
+    let status = rodar(&rclone, params(false, false), &workdir).await;
+    assert_eq!(
+        status["error"], "too many deletes",
+        "sem force a resolução esbarra na trava: {status}"
+    );
+    let status = rodar(&rclone, params(false, true), &workdir).await;
+    assert_eq!(status["success"], true, "rodada com force falhou: {status}");
+    assert_eq!(
+        fs::read_to_string(nuvem.join("nota.txt")).unwrap(),
+        "versão do computador"
+    );
+    assert!(!nuvem.join("nota.txt..path1").exists());
+    assert!(!nuvem.join("nota.txt..path2").exists());
+    assert!(nuvem.join("outro.txt").is_file());
+
+    rclone.stop().await;
+    for dir in [&nuvem, &local, &lixeira, &workdir] {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
