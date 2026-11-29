@@ -397,7 +397,12 @@ async fn supervise<W: Watcher + ?Sized>(
             .dirty_for(&profile.id)
             .map(|parado| parado >= QUIET && ocioso >= COOLDOWN)
             .unwrap_or(false);
-        let por_nuvem = changed_accounts.contains(&profile.account) && ocioso >= COOLDOWN;
+        // Só a pasta que contém a mudança: um arquivo novo em outro canto da
+        // conta não acorda todas as pastas dela.
+        let por_nuvem = changed_accounts
+            .get(&profile.account)
+            .is_some_and(|alcance| alcance.afeta(&profile.remote_path))
+            && ocioso >= COOLDOWN;
 
         if !por_intervalo && !por_mudanca && !por_nuvem {
             continue;

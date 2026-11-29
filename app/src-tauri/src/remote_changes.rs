@@ -1,9 +1,17 @@
 //! Detecção rápida de alterações remotas via APIs de mudanças (Google Drive
-//! Changes API e Microsoft Graph OneDrive Delta API).
+//! Changes API, Microsoft Graph OneDrive Delta API e `list_folder/continue` do
+//! Dropbox).
 //!
 //! Em vez de esperar o intervalo completo (`syncIntervalMin`) para descobrir que
 //! um arquivo mudou na nuvem, consultamos apenas o token de alterações a cada
 //! 30 segundos. Se não houver novidade, nenhuma tarefa `bisync` é disparada.
+//!
+//! Quando há novidade, o resultado diz **onde** ela caiu (`Alcance`): só as
+//! pastas sincronizadas que contêm o item mudado rodam. Uma mudança em outro
+//! canto da conta não acorda todas as pastas dela. O Dropbox já devolve o
+//! caminho; o Drive e o OneDrive devolvem IDs, e o caminho é montado subindo
+//! pelos pais (com cache das pastas). Quando não dá para saber — item apagado
+//! de vez, erro de API, Nextcloud —, vale a conta inteira, como antes.
 
 use crate::{commands::dump_da_configuracao, oauth, state::AppState};
 use reqwest::StatusCode;
@@ -14,25 +22,243 @@ use std::{
 };
 
 const REMOTE_POLL_INTERVAL: Duration = Duration::from_secs(30);
+/// Páginas de mudanças lidas por consulta. O que sobrar fica para a próxima
+/// (30 s depois): uma rajada enorme não trava o supervisor.
+const MAX_PAGINAS: usize = 10;
+/// Pastas consultadas para montar caminhos numa mesma consulta. Acima disso a
+/// conta inteira sincroniza, que é o que aconteceria sem o filtro.
+const MAX_BUSCAS_DE_PAIS: usize = 50;
+/// Teto do cache de nós por conta; passou, recomeça vazio.
+const MAX_NOS: usize = 50_000;
+
+/// Onde caíram as mudanças de uma conta desde a última consulta.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Alcance {
+    /// Não deu para saber onde: todas as pastas da conta sincronizam.
+    Conta,
+    /// Caminhos mudados, relativos à raiz da conta (`Documentos/nota.txt`).
+    Caminhos(Vec<String>),
+}
+
+impl Alcance {
+    /// A pasta sincronizada `remote_path` (relativa à raiz da conta; vazia =
+    /// a conta inteira) contém alguma das mudanças?
+    pub fn afeta(&self, remote_path: &str) -> bool {
+        let pasta = normalizar(remote_path);
+        match self {
+            Alcance::Conta => true,
+            Alcance::Caminhos(caminhos) => {
+                if pasta.is_empty() {
+                    return !caminhos.is_empty();
+                }
+                let prefixo = format!("{pasta}/");
+                caminhos.iter().map(|c| normalizar(c)).any(|caminho| {
+                    caminho == pasta || caminho.starts_with(&prefixo)
+                })
+            }
+        }
+    }
+
+    fn juntar(self, outro: Alcance) -> Alcance {
+        match (self, outro) {
+            (Alcance::Caminhos(mut a), Alcance::Caminhos(b)) => {
+                a.extend(b);
+                Alcance::Caminhos(a)
+            }
+            _ => Alcance::Conta,
+        }
+    }
+}
+
+/// Comparação sem diferenciar maiúsculas (OneDrive e Dropbox não diferenciam;
+/// no Drive, no pior caso, uma pasta a mais sincroniza) e sem `/` nas pontas.
+fn normalizar(caminho: &str) -> String {
+    caminho.trim_matches('/').to_lowercase()
+}
+
+/// Pastas e arquivos já vistos de uma conta: id → (nome, id do pai).
+#[derive(Default)]
+struct Arvore {
+    raiz: Option<String>,
+    nos: HashMap<String, (String, Option<String>)>,
+}
+
+impl Arvore {
+    fn guardar(&mut self, id: &str, nome: &str, pai: Option<&str>) {
+        if self.nos.len() >= MAX_NOS {
+            self.nos.clear();
+        }
+        self.nos
+            .insert(id.to_string(), (nome.to_string(), pai.map(ToString::to_string)));
+    }
+}
+
+/// Resultado de subir pelos pais de um item.
+#[derive(Debug, PartialEq, Eq)]
+enum Passo {
+    /// Caminho completo a partir da raiz ("" = a própria raiz).
+    Caminho(String),
+    /// Falta conhecer esta pasta para continuar subindo.
+    Falta(String),
+    /// O item não está abaixo da raiz da conta (compartilhado comigo, etc.):
+    /// nenhuma pasta sincronizada o contém.
+    Fora,
+}
+
+fn caminho_de(id: &str, nome: &str, pai: Option<&str>, arvore: &Arvore) -> Passo {
+    let Some(raiz) = arvore.raiz.as_deref() else {
+        return Passo::Fora;
+    };
+    if id == raiz {
+        return Passo::Caminho(String::new());
+    }
+    let mut partes = vec![nome.to_string()];
+    let mut atual = pai.map(ToString::to_string);
+    // Profundidade limitada: um ciclo no cache (dados estranhos da API) não
+    // pode prender o supervisor.
+    for _ in 0..128 {
+        match atual {
+            None => return Passo::Fora,
+            Some(ref p) if p == raiz => {
+                partes.reverse();
+                return Passo::Caminho(partes.join("/"));
+            }
+            Some(p) => match arvore.nos.get(&p) {
+                Some((nome_do_pai, avo)) => {
+                    partes.push(nome_do_pai.clone());
+                    atual = avo.clone();
+                }
+                None => return Passo::Falta(p),
+            },
+        }
+    }
+    Passo::Fora
+}
+
+/// Um item mudado, como as APIs do Drive e do OneDrive o descrevem.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ItemMudado {
+    id: String,
+    nome: String,
+    pai: Option<String>,
+}
+
+/// O que uma página de mudanças diz.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Pagina {
+    itens: Vec<ItemMudado>,
+    /// Houve mudança que não dá para localizar (apagada de vez, sem nome).
+    sem_local: bool,
+    /// Ainda há páginas (`nextPageToken`/`@odata.nextLink`)?
+    continua: Option<String>,
+    /// Próximo ponto de partida quando acabou (`newStartPageToken`/`@odata.deltaLink`).
+    fim: Option<String>,
+}
+
+fn pagina_do_drive(body: &Value) -> Pagina {
+    let mut pagina = Pagina {
+        continua: texto(body, "nextPageToken"),
+        fim: texto(body, "newStartPageToken"),
+        ..Pagina::default()
+    };
+    for mudanca in body.get("changes").and_then(Value::as_array).into_iter().flatten() {
+        let arquivo = mudanca.get("file");
+        let removido = mudanca.get("removed").and_then(Value::as_bool) == Some(true);
+        let id = texto(mudanca, "fileId");
+        let nome = arquivo.and_then(|f| texto(f, "name"));
+        match (removido, id, nome) {
+            (false, Some(id), Some(nome)) => pagina.itens.push(ItemMudado {
+                id,
+                nome,
+                pai: arquivo
+                    .and_then(|f| f.get("parents"))
+                    .and_then(Value::as_array)
+                    .and_then(|pais| pais.first())
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string),
+            }),
+            _ => pagina.sem_local = true,
+        }
+    }
+    pagina
+}
+
+fn pagina_do_onedrive(body: &Value) -> Pagina {
+    let mut pagina = Pagina {
+        continua: texto(body, "@odata.nextLink"),
+        fim: texto(body, "@odata.deltaLink"),
+        ..Pagina::default()
+    };
+    for item in body.get("value").and_then(Value::as_array).into_iter().flatten() {
+        let id = texto(item, "id");
+        // O delta pode trazer um item apagado só com o id: não dá para dizer
+        // em que pasta ele estava.
+        let nome = texto(item, "name");
+        let pai = item
+            .get("parentReference")
+            .and_then(|p| texto(p, "id"));
+        match (id, nome) {
+            (Some(id), Some(nome)) => pagina.itens.push(ItemMudado { id, nome, pai }),
+            (Some(id), None) if item.get("root").is_some() => {
+                pagina.itens.push(ItemMudado { id, nome: String::new(), pai: None })
+            }
+            _ => pagina.sem_local = true,
+        }
+    }
+    pagina
+}
+
+/// Caminhos (`path_lower`) das entradas de uma página do Dropbox.
+fn caminhos_do_dropbox(body: &Value) -> Vec<String> {
+    body.get("entries")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entrada| {
+            texto(entrada, "path_lower").or_else(|| texto(entrada, "path_display"))
+        })
+        .collect()
+}
+
+fn texto(valor: &Value, campo: &str) -> Option<String> {
+    valor
+        .get(campo)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
+/// Dados para falar com o provedor de uma conta.
+struct Conta<'a> {
+    client: &'a reqwest::Client,
+    nome: &'a str,
+    provider: &'a str,
+    config: &'a Value,
+    id_do_app: &'a str,
+    segredo_do_app: &'a str,
+}
 
 #[derive(Default)]
 pub struct RemoteWatcher {
-    /// Último `pageToken` (Drive) ou `@odata.deltaLink` (OneDrive) por conta.
+    /// Último `pageToken` (Drive), `@odata.deltaLink` (OneDrive), cursor
+    /// (Dropbox) ou impressão digital (Nextcloud) por conta.
     tokens: HashMap<String, String>,
     /// `access_token` renovado em memória quando o token do `rclone.conf` expira (401).
     refreshed_tokens: HashMap<String, String>,
+    /// Pastas já vistas de cada conta (Drive e OneDrive), para montar caminhos.
+    arvores: HashMap<String, Arvore>,
     last_check: Option<Instant>,
 }
 
 impl RemoteWatcher {
     /// Verifica se alguma das contas ativas teve alterações na nuvem desde a
-    /// última consulta. Retorna os nomes das contas com mudanças detectadas.
+    /// última consulta. Devolve, por conta com mudanças, onde elas caíram.
     pub async fn check_accounts(
         &mut self,
         state: &AppState,
         active_accounts: &HashSet<String>,
-    ) -> HashSet<String> {
-        let mut changed = HashSet::new();
+    ) -> HashMap<String, Alcance> {
+        let mut changed = HashMap::new();
         if active_accounts.is_empty() {
             return changed;
         }
@@ -66,50 +292,74 @@ impl RemoteWatcher {
                 .unwrap_or_default();
             if provider == "webdav" {
                 if self.check_nextcloud(state, account).await {
-                    changed.insert(account.clone());
+                    changed.insert(account.clone(), Alcance::Conta);
                 }
                 continue;
             }
             if provider != "drive" && provider != "onedrive" && provider != "dropbox" {
                 continue;
             }
-            let Some(access_token) = self
-                .refreshed_tokens
-                .get(account)
-                .cloned()
-                .or_else(|| extract_access_token(config))
-            else {
+            if self.token_atual(account, config).is_none() {
                 continue;
+            }
+            let conta = Conta {
+                client: &client,
+                nome: account,
+                provider,
+                config,
+                id_do_app: &id_do_app,
+                segredo_do_app: &segredo_do_app,
             };
 
-            let has_changes = match provider {
-                "drive" => {
-                    self.check_drive(
-                        &client,
-                        account,
-                        &access_token,
-                        config,
-                        &id_do_app,
-                        &segredo_do_app,
-                    )
-                    .await
-                }
-                "onedrive" => {
-                    self.check_onedrive(&client, account, &access_token, config)
-                        .await
-                }
-                "dropbox" => {
-                    self.check_dropbox(&client, account, &access_token, config)
-                        .await
-                }
-                _ => false,
+            let alcance = match provider {
+                "drive" => self.check_drive(&conta).await,
+                "onedrive" => self.check_onedrive(&conta).await,
+                "dropbox" => self.check_dropbox(&conta).await,
+                _ => None,
             };
-            if has_changes {
-                changed.insert(account.clone());
+            if let Some(alcance) = alcance {
+                changed.insert(account.clone(), alcance);
             }
         }
 
         changed
+    }
+
+    fn token_atual(&self, account: &str, config: &Value) -> Option<String> {
+        self.refreshed_tokens
+            .get(account)
+            .cloned()
+            .or_else(|| extract_access_token(config))
+    }
+
+    /// Um pedido à API do provedor. Com 401, renova o token uma vez e repete.
+    /// `None` para falha de rede, de autorização ou resposta que não é JSON.
+    async fn pedir(&mut self, conta: &Conta<'_>, url: &str, corpo: Option<&Value>) -> Option<Value> {
+        let montar = |token: &str| {
+            let pedido = match corpo {
+                Some(corpo) => conta.client.post(url).json(corpo),
+                None => conta.client.get(url),
+            };
+            pedido.bearer_auth(token)
+        };
+        let token = self.token_atual(conta.nome, conta.config)?;
+        let mut resp = montar(&token).send().await.ok()?;
+        if resp.status() == StatusCode::UNAUTHORIZED {
+            let novo = self
+                .refresh_for_account(
+                    conta.nome,
+                    conta.provider,
+                    conta.config,
+                    conta.id_do_app,
+                    conta.segredo_do_app,
+                )
+                .await?;
+            resp = montar(&novo).send().await.ok()?;
+        }
+        if !resp.status().is_success() {
+            return None;
+        }
+        resp.json::<Value>().await.ok()
     }
 
     async fn refresh_for_account(
@@ -152,221 +402,220 @@ impl RemoteWatcher {
         Some(novo)
     }
 
-    async fn check_drive(
-        &mut self,
-        client: &reqwest::Client,
-        account: &str,
-        access_token: &str,
-        config: &Value,
-        id_do_app: &str,
-        segredo_do_app: &str,
-    ) -> bool {
-        let Some(current_token) = self.tokens.get(account).cloned() else {
-            let url = "https://www.googleapis.com/drive/v3/changes/startPageToken";
-            let mut resp = match client.get(url).bearer_auth(access_token).send().await {
-                Ok(r) => r,
-                Err(_) => return false,
-            };
-            if resp.status() == StatusCode::UNAUTHORIZED {
-                if let Some(novo) = self
-                    .refresh_for_account(account, "drive", config, id_do_app, segredo_do_app)
-                    .await
-                {
-                    if let Ok(r) = client.get(url).bearer_auth(&novo).send().await {
-                        resp = r;
-                    }
-                }
-            }
-            if resp.status().is_success() {
-                if let Ok(body) = resp.json::<Value>().await {
-                    if let Some(token) = body.get("startPageToken").and_then(Value::as_str) {
-                        self.tokens.insert(account.to_string(), token.to_string());
-                    }
-                }
-            }
-            return false;
+    async fn check_drive(&mut self, conta: &Conta<'_>) -> Option<Alcance> {
+        let Some(mut token) = self.tokens.get(conta.nome).cloned() else {
+            let body = self
+                .pedir(conta, "https://www.googleapis.com/drive/v3/changes/startPageToken", None)
+                .await?;
+            let inicio = texto(&body, "startPageToken")?;
+            self.tokens.insert(conta.nome.to_string(), inicio);
+            return None;
         };
 
-        let url = format!(
-            "https://www.googleapis.com/drive/v3/changes?pageToken={current_token}&fields=newStartPageToken,nextPageToken,changes(fileId)&pageSize=10"
-        );
-        let mut resp = match client.get(&url).bearer_auth(access_token).send().await {
-            Ok(r) => r,
-            Err(_) => return false,
-        };
-        if resp.status() == StatusCode::UNAUTHORIZED {
-            if let Some(novo) = self
-                .refresh_for_account(account, "drive", config, id_do_app, segredo_do_app)
-                .await
-            {
-                if let Ok(r) = client.get(&url).bearer_auth(&novo).send().await {
-                    resp = r;
-                }
+        let mut paginas = Vec::new();
+        for _ in 0..MAX_PAGINAS {
+            let url = format!(
+                "https://www.googleapis.com/drive/v3/changes?pageToken={token}&pageSize=100&fields=newStartPageToken,nextPageToken,changes(fileId,removed,file(name,parents))"
+            );
+            let body = self.pedir(conta, &url, None).await?;
+            let pagina = pagina_do_drive(&body);
+            let proxima = pagina.continua.clone();
+            if let Some(proximo) = pagina.fim.clone().or_else(|| proxima.clone()) {
+                self.tokens.insert(conta.nome.to_string(), proximo);
+            }
+            paginas.push(pagina);
+            match proxima {
+                Some(p) => token = p,
+                None => break,
             }
         }
-        if !resp.status().is_success() {
-            return false;
-        }
-        let Ok(body) = resp.json::<Value>().await else {
-            return false;
-        };
 
-        let (has_changes, next_token) = parse_drive_changes(&body);
-        if let Some(token) = next_token {
-            self.tokens.insert(account.to_string(), token);
-        }
-        has_changes
+        let arquivo = |id: &str| {
+            format!("https://www.googleapis.com/drive/v3/files/{id}?fields=id,name,parents")
+        };
+        self.localizar(conta, paginas, "https://www.googleapis.com/drive/v3/files/root?fields=id", arquivo, |body| {
+            let pai = body
+                .get("parents")
+                .and_then(Value::as_array)
+                .and_then(|pais| pais.first())
+                .and_then(Value::as_str)
+                .map(ToString::to_string);
+            Some((texto(body, "name")?, pai))
+        })
+        .await
     }
 
-    async fn check_onedrive(
-        &mut self,
-        client: &reqwest::Client,
-        account: &str,
-        access_token: &str,
-        config: &Value,
-    ) -> bool {
-        let Some(delta_link) = self.tokens.get(account).cloned() else {
-            let url = "https://graph.microsoft.com/v1.0/me/drive/root/delta?token=latest";
-            let mut resp = match client.get(url).bearer_auth(access_token).send().await {
-                Ok(r) => r,
-                Err(_) => return false,
-            };
-            if resp.status() == StatusCode::UNAUTHORIZED {
-                if let Some(novo) = self
-                    .refresh_for_account(account, "onedrive", config, "", "")
-                    .await
-                {
-                    if let Ok(r) = client.get(url).bearer_auth(&novo).send().await {
-                        resp = r;
-                    }
-                }
-            }
-            if resp.status().is_success() {
-                if let Ok(body) = resp.json::<Value>().await {
-                    if let Some(link) = body.get("@odata.deltaLink").and_then(Value::as_str) {
-                        self.tokens.insert(account.to_string(), link.to_string());
-                    }
-                }
-            }
-            return false;
+    async fn check_onedrive(&mut self, conta: &Conta<'_>) -> Option<Alcance> {
+        let Some(mut link) = self.tokens.get(conta.nome).cloned() else {
+            let body = self
+                .pedir(
+                    conta,
+                    "https://graph.microsoft.com/v1.0/me/drive/root/delta?token=latest",
+                    None,
+                )
+                .await?;
+            let delta = texto(&body, "@odata.deltaLink")?;
+            self.tokens.insert(conta.nome.to_string(), delta);
+            return None;
         };
 
-        let mut resp = match client.get(&delta_link).bearer_auth(access_token).send().await {
-            Ok(r) => r,
-            Err(_) => return false,
-        };
-        if resp.status() == StatusCode::UNAUTHORIZED {
-            if let Some(novo) = self
-                .refresh_for_account(account, "onedrive", config, "", "")
-                .await
-            {
-                if let Ok(r) = client.get(&delta_link).bearer_auth(&novo).send().await {
-                    resp = r;
-                }
+        let mut paginas = Vec::new();
+        for _ in 0..MAX_PAGINAS {
+            let body = self.pedir(conta, &link, None).await?;
+            let pagina = pagina_do_onedrive(&body);
+            let proxima = pagina.continua.clone();
+            if let Some(proximo) = pagina.fim.clone().or_else(|| proxima.clone()) {
+                self.tokens.insert(conta.nome.to_string(), proximo);
+            }
+            paginas.push(pagina);
+            match proxima {
+                Some(p) => link = p,
+                None => break,
             }
         }
-        if !resp.status().is_success() {
-            return false;
-        }
-        let Ok(body) = resp.json::<Value>().await else {
-            return false;
-        };
 
-        let (has_changes, next_link) = parse_onedrive_delta(&body);
-        if let Some(link) = next_link {
-            self.tokens.insert(account.to_string(), link);
-        }
-        has_changes
+        let item = |id: &str| {
+            format!(
+                "https://graph.microsoft.com/v1.0/me/drive/items/{id}?$select=id,name,parentReference"
+            )
+        };
+        self.localizar(
+            conta,
+            paginas,
+            "https://graph.microsoft.com/v1.0/me/drive/root?$select=id",
+            item,
+            |body| {
+                let pai = body.get("parentReference").and_then(|p| texto(p, "id"));
+                Some((texto(body, "name")?, pai))
+            },
+        )
+        .await
     }
 
-    async fn check_dropbox(
+    /// Transforma páginas de itens (por ID) em caminhos, buscando as pastas
+    /// que o cache ainda não conhece. `None` = nada mudou.
+    async fn localizar(
         &mut self,
-        client: &reqwest::Client,
-        account: &str,
-        access_token: &str,
-        config: &Value,
-    ) -> bool {
-        let Some(cursor) = self.tokens.get(account).cloned() else {
-            let url = "https://api.dropboxapi.com/2/files/list_folder/get_latest_cursor";
-            let payload = serde_json::json!({ "path": "", "recursive": true });
-            let mut resp = match client
-                .post(url)
-                .bearer_auth(access_token)
-                .json(&payload)
-                .send()
-                .await
-            {
-                Ok(r) => r,
-                Err(_) => return false,
-            };
-            if resp.status() == StatusCode::UNAUTHORIZED {
-                if let Some(novo) = self
-                    .refresh_for_account(account, "dropbox", config, "", "")
-                    .await
-                {
-                    if let Ok(r) = client
-                        .post(url)
-                        .bearer_auth(&novo)
-                        .json(&payload)
-                        .send()
-                        .await
-                    {
-                        resp = r;
-                    }
-                }
-            }
-            if resp.status().is_success() {
-                if let Ok(body) = resp.json::<Value>().await {
-                    if let Some(c) = body.get("cursor").and_then(Value::as_str) {
-                        self.tokens.insert(account.to_string(), c.to_string());
-                    }
-                }
-            }
-            return false;
-        };
+        conta: &Conta<'_>,
+        paginas: Vec<Pagina>,
+        url_da_raiz: &str,
+        url_do_item: impl Fn(&str) -> String,
+        ler_item: impl Fn(&Value) -> Option<(String, Option<String>)>,
+    ) -> Option<Alcance> {
+        let sem_local = paginas.iter().any(|p| p.sem_local);
+        let itens: Vec<ItemMudado> = paginas.into_iter().flat_map(|p| p.itens).collect();
+        if itens.is_empty() {
+            return sem_local.then_some(Alcance::Conta);
+        }
+        if sem_local {
+            return Some(Alcance::Conta);
+        }
 
-        let url = "https://api.dropboxapi.com/2/files/list_folder/continue";
-        let payload = serde_json::json!({ "cursor": cursor });
-        let mut resp = match client
-            .post(url)
-            .bearer_auth(access_token)
-            .json(&payload)
-            .send()
-            .await
+        let raiz_conhecida = self
+            .arvores
+            .get(conta.nome)
+            .and_then(|a| a.raiz.clone());
+        if raiz_conhecida.is_none() {
+            let Some(raiz) = self
+                .pedir(conta, url_da_raiz, None)
+                .await
+                .and_then(|body| texto(&body, "id"))
+            else {
+                return Some(Alcance::Conta);
+            };
+            self.arvores.entry(conta.nome.to_string()).or_default().raiz = Some(raiz);
+        }
+
+        // Os próprios itens entram no cache: uma pasta renomeada aparece aqui
+        // e corrige o nome guardado.
         {
-            Ok(r) => r,
-            Err(_) => return false,
-        };
-        if resp.status() == StatusCode::UNAUTHORIZED {
-            if let Some(novo) = self
-                .refresh_for_account(account, "dropbox", config, "", "")
-                .await
-            {
-                if let Ok(r) = client
-                    .post(url)
-                    .bearer_auth(&novo)
-                    .json(&payload)
-                    .send()
-                    .await
-                {
-                    resp = r;
+            let arvore = self.arvores.entry(conta.nome.to_string()).or_default();
+            for item in &itens {
+                arvore.guardar(&item.id, &item.nome, item.pai.as_deref());
+            }
+        }
+
+        let mut caminhos = Vec::new();
+        let mut buscas = 0;
+        for item in &itens {
+            loop {
+                let passo = caminho_de(
+                    &item.id,
+                    &item.nome,
+                    item.pai.as_deref(),
+                    self.arvores.entry(conta.nome.to_string()).or_default(),
+                );
+                match passo {
+                    Passo::Caminho(caminho) => {
+                        caminhos.push(caminho);
+                        break;
+                    }
+                    Passo::Fora => break,
+                    Passo::Falta(id) => {
+                        buscas += 1;
+                        if buscas > MAX_BUSCAS_DE_PAIS {
+                            return Some(Alcance::Conta);
+                        }
+                        let Some((nome, pai)) = self
+                            .pedir(conta, &url_do_item(&id), None)
+                            .await
+                            .and_then(|body| ler_item(&body))
+                        else {
+                            return Some(Alcance::Conta);
+                        };
+                        self.arvores
+                            .entry(conta.nome.to_string())
+                            .or_default()
+                            .guardar(&id, &nome, pai.as_deref());
+                    }
                 }
             }
         }
-        if !resp.status().is_success() {
-            return false;
-        }
-        let Ok(body) = resp.json::<Value>().await else {
-            return false;
+        Some(Alcance::Caminhos(caminhos))
+    }
+
+    async fn check_dropbox(&mut self, conta: &Conta<'_>) -> Option<Alcance> {
+        let Some(mut cursor) = self.tokens.get(conta.nome).cloned() else {
+            let payload = serde_json::json!({ "path": "", "recursive": true });
+            let body = self
+                .pedir(
+                    conta,
+                    "https://api.dropboxapi.com/2/files/list_folder/get_latest_cursor",
+                    Some(&payload),
+                )
+                .await?;
+            let inicio = texto(&body, "cursor")?;
+            self.tokens.insert(conta.nome.to_string(), inicio);
+            return None;
         };
-        if let Some(next_cursor) = body.get("cursor").and_then(Value::as_str) {
-            self.tokens
-                .insert(account.to_string(), next_cursor.to_string());
+
+        let mut alcance: Option<Alcance> = None;
+        for _ in 0..MAX_PAGINAS {
+            let payload = serde_json::json!({ "cursor": cursor });
+            let body = self
+                .pedir(
+                    conta,
+                    "https://api.dropboxapi.com/2/files/list_folder/continue",
+                    Some(&payload),
+                )
+                .await?;
+            if let Some(proximo) = texto(&body, "cursor") {
+                self.tokens.insert(conta.nome.to_string(), proximo.clone());
+                cursor = proximo;
+            }
+            let caminhos = caminhos_do_dropbox(&body);
+            if !caminhos.is_empty() {
+                let novo = Alcance::Caminhos(caminhos);
+                alcance = Some(match alcance {
+                    Some(anterior) => anterior.juntar(novo),
+                    None => novo,
+                });
+            }
+            if body.get("has_more").and_then(Value::as_bool) != Some(true) {
+                break;
+            }
         }
-        body.get("entries")
-            .and_then(Value::as_array)
-            .map(|entries| !entries.is_empty())
-            .unwrap_or(false)
+        alcance
     }
 
     async fn check_nextcloud(&mut self, state: &AppState, account: &str) -> bool {
@@ -418,37 +667,9 @@ fn extract_access_token(config: &Value) -> Option<String> {
         .map(ToString::to_string)
 }
 
-pub(crate) fn parse_drive_changes(body: &Value) -> (bool, Option<String>) {
-    let has_changes = body
-        .get("changes")
-        .and_then(Value::as_array)
-        .map(|arr| !arr.is_empty())
-        .unwrap_or(false);
-    let next_token = body
-        .get("newStartPageToken")
-        .or_else(|| body.get("nextPageToken"))
-        .and_then(Value::as_str)
-        .map(ToString::to_string);
-    (has_changes, next_token)
-}
-
-pub(crate) fn parse_onedrive_delta(body: &Value) -> (bool, Option<String>) {
-    let has_changes = body
-        .get("value")
-        .and_then(Value::as_array)
-        .map(|arr| !arr.is_empty())
-        .unwrap_or(false);
-    let next_link = body
-        .get("@odata.deltaLink")
-        .or_else(|| body.get("@odata.nextLink"))
-        .and_then(Value::as_str)
-        .map(ToString::to_string);
-    (has_changes, next_link)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{extract_access_token, parse_drive_changes, parse_onedrive_delta};
+    use super::*;
     use serde_json::json;
 
     #[test]
@@ -464,47 +685,253 @@ mod tests {
     }
 
     #[test]
-    fn interpreta_resposta_de_mudancas_do_drive() {
-        let vazio = json!({
-            "newStartPageToken": "105",
-            "changes": []
-        });
-        assert_eq!(parse_drive_changes(&vazio), (false, Some("105".to_string())));
+    fn alcance_dispara_so_as_pastas_que_contem_a_mudanca() {
+        let mudou = Alcance::Caminhos(vec!["Documentos/Contratos/nota.txt".to_string()]);
+        assert!(mudou.afeta("Documentos"));
+        assert!(mudou.afeta("/Documentos/Contratos/"));
+        assert!(mudou.afeta("documentos/contratos"), "OneDrive/Dropbox não diferenciam maiúsculas");
+        assert!(mudou.afeta(""), "a pasta da conta inteira contém tudo");
+        assert!(!mudou.afeta("Fotos"));
+        assert!(!mudou.afeta("Documentos/Outra"));
+        // Prefixo de nome não é prefixo de pasta.
+        assert!(!mudou.afeta("Docs"));
+        assert!(!Alcance::Caminhos(vec!["Documentos2/x".to_string()]).afeta("Documentos"));
 
-        let com_mudanca = json!({
-            "newStartPageToken": "106",
-            "changes": [{ "fileId": "1abc" }]
-        });
-        assert_eq!(
-            parse_drive_changes(&com_mudanca),
-            (true, Some("106".to_string()))
-        );
+        // O OneDrive devolve a raiz e as pastas acima de um item mudado: elas
+        // não podem acordar as pastas vizinhas.
+        let com_pais = Alcance::Caminhos(vec![
+            String::new(),
+            "Documentos".to_string(),
+            "Documentos/Contratos/nota.txt".to_string(),
+        ]);
+        assert!(!com_pais.afeta("Documentos/Outra"));
+        assert!(com_pais.afeta("Documentos/Contratos"));
+
+        assert!(Alcance::Conta.afeta("Fotos"));
+        assert!(!Alcance::Caminhos(vec![]).afeta(""));
     }
 
     #[test]
-    fn interpreta_resposta_delta_do_onedrive() {
-        let vazio = json!({
-            "@odata.deltaLink": "https://graph.microsoft.com/v1.0/me/drive/root/delta?token=2",
-            "value": []
-        });
+    fn juntar_alcances() {
+        let a = Alcance::Caminhos(vec!["a".to_string()]);
+        let b = Alcance::Caminhos(vec!["b".to_string()]);
         assert_eq!(
-            parse_onedrive_delta(&vazio),
-            (
-                false,
-                Some("https://graph.microsoft.com/v1.0/me/drive/root/delta?token=2".to_string())
-            )
+            a.clone().juntar(b),
+            Alcance::Caminhos(vec!["a".to_string(), "b".to_string()])
         );
+        assert_eq!(a.juntar(Alcance::Conta), Alcance::Conta);
+    }
 
-        let com_mudanca = json!({
-            "@odata.deltaLink": "https://graph.microsoft.com/v1.0/me/drive/root/delta?token=3",
-            "value": [{ "id": "item1" }]
-        });
+    #[test]
+    fn caminho_sobe_pelos_pais_ate_a_raiz() {
+        let mut arvore = Arvore {
+            raiz: Some("R".to_string()),
+            ..Arvore::default()
+        };
+        arvore.guardar("D", "Documentos", Some("R"));
         assert_eq!(
-            parse_onedrive_delta(&com_mudanca),
-            (
-                true,
-                Some("https://graph.microsoft.com/v1.0/me/drive/root/delta?token=3".to_string())
-            )
+            caminho_de("C", "Contratos", Some("D"), &arvore),
+            Passo::Caminho("Documentos/Contratos".to_string())
         );
+        assert_eq!(
+            caminho_de("N", "nota.txt", Some("X"), &arvore),
+            Passo::Falta("X".to_string())
+        );
+        arvore.guardar("X", "Contratos", Some("D"));
+        assert_eq!(
+            caminho_de("N", "nota.txt", Some("X"), &arvore),
+            Passo::Caminho("Documentos/Contratos/nota.txt".to_string())
+        );
+        assert_eq!(caminho_de("R", "", None, &arvore), Passo::Caminho(String::new()));
+        // Sem pai (compartilhado comigo): fora de qualquer pasta sincronizada.
+        assert_eq!(caminho_de("S", "de outra pessoa", None, &arvore), Passo::Fora);
+        // Ciclo no cache não prende.
+        arvore.guardar("L1", "a", Some("L2"));
+        arvore.guardar("L2", "b", Some("L1"));
+        assert_eq!(caminho_de("Z", "z", Some("L1"), &arvore), Passo::Fora);
+    }
+
+    #[test]
+    fn le_pagina_do_drive() {
+        let body = json!({
+            "nextPageToken": "7",
+            "changes": [
+                { "fileId": "f1", "removed": false, "file": { "name": "nota.txt", "parents": ["D"] } },
+                { "fileId": "f2", "removed": false, "file": { "name": "solto.txt" } }
+            ]
+        });
+        let pagina = pagina_do_drive(&body);
+        assert_eq!(pagina.continua.as_deref(), Some("7"));
+        assert_eq!(pagina.fim, None);
+        assert!(!pagina.sem_local);
+        assert_eq!(pagina.itens[0].pai.as_deref(), Some("D"));
+        assert_eq!(pagina.itens[1].pai, None);
+
+        // Apagado de vez: o Drive só manda o id.
+        let removido = json!({
+            "newStartPageToken": "8",
+            "changes": [{ "fileId": "f3", "removed": true }]
+        });
+        let pagina = pagina_do_drive(&removido);
+        assert!(pagina.sem_local);
+        assert_eq!(pagina.fim.as_deref(), Some("8"));
+
+        let vazia = pagina_do_drive(&json!({ "newStartPageToken": "9", "changes": [] }));
+        assert!(vazia.itens.is_empty() && !vazia.sem_local);
+    }
+
+    #[test]
+    fn le_pagina_do_onedrive() {
+        let body = json!({
+            "@odata.deltaLink": "https://graph.microsoft.com/v1.0/me/drive/root/delta?token=3",
+            "value": [
+                { "id": "R", "root": {} },
+                { "id": "D", "name": "Documentos", "parentReference": { "id": "R" } },
+                { "id": "N", "name": "nota.txt", "parentReference": { "id": "D" } }
+            ]
+        });
+        let pagina = pagina_do_onedrive(&body);
+        assert!(pagina.fim.is_some());
+        assert!(!pagina.sem_local);
+        assert_eq!(pagina.itens.len(), 3);
+        assert_eq!(pagina.itens[0].pai, None);
+
+        let apagado = pagina_do_onedrive(&json!({
+            "@odata.nextLink": "https://graph.microsoft.com/next",
+            "value": [{ "id": "Q", "deleted": { "state": "deleted" } }]
+        }));
+        assert!(apagado.sem_local);
+        assert_eq!(apagado.continua.as_deref(), Some("https://graph.microsoft.com/next"));
+    }
+
+    /// Provedor de mentira em `127.0.0.1`: responde por caminho e conta os
+    /// pedidos, para exercitar a busca de pastas sem tocar na internet.
+    async fn provedor_de_mentira(
+        rotas: Vec<(&'static str, &'static str)>,
+    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let ouvinte = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let porta = ouvinte.local_addr().unwrap().port();
+        let pedidos = std::sync::Arc::new(AtomicUsize::new(0));
+        let contador = pedidos.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut fluxo, _)) = ouvinte.accept().await else {
+                    return;
+                };
+                contador.fetch_add(1, Ordering::SeqCst);
+                let mut pedido = Vec::new();
+                let mut pedaco = [0u8; 1024];
+                while !pedido.windows(4).any(|janela| janela == b"\r\n\r\n") {
+                    let lido = fluxo.read(&mut pedaco).await.unwrap_or(0);
+                    if lido == 0 {
+                        break;
+                    }
+                    pedido.extend_from_slice(&pedaco[..lido]);
+                }
+                let pedido = String::from_utf8_lossy(&pedido);
+                let caminho = pedido.split_whitespace().nth(1).unwrap_or("").to_string();
+                let (codigo, corpo) = rotas
+                    .iter()
+                    .find(|(rota, _)| caminho.starts_with(rota))
+                    .map(|(_, corpo)| (200, *corpo))
+                    .unwrap_or((404, "{}"));
+                let resposta = format!(
+                    "HTTP/1.1 {codigo} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{corpo}",
+                    corpo.len()
+                );
+                let _ = fluxo.write_all(resposta.as_bytes()).await;
+            }
+        });
+        (format!("http://127.0.0.1:{porta}"), pedidos)
+    }
+
+    #[tokio::test]
+    async fn localizar_busca_as_pastas_que_faltam_e_guarda_no_cache() {
+        use std::sync::atomic::Ordering;
+        let (base, pedidos) = provedor_de_mentira(vec![
+            ("/raiz", r#"{"id":"R"}"#),
+            ("/item/D", r#"{"id":"D","name":"Documentos","parents":["R"]}"#),
+            ("/item/C", r#"{"id":"C","name":"Contratos","parents":["D"]}"#),
+        ])
+        .await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let config = json!({ "type": "drive", "token": r#"{"access_token":"t"}"# });
+        let conta = Conta {
+            client: &client,
+            nome: "pessoal",
+            provider: "drive",
+            config: &config,
+            id_do_app: "",
+            segredo_do_app: "",
+        };
+        let pagina = |id: &str, nome: &str, pai: &str| Pagina {
+            itens: vec![ItemMudado {
+                id: id.to_string(),
+                nome: nome.to_string(),
+                pai: Some(pai.to_string()),
+            }],
+            ..Pagina::default()
+        };
+        let ler = |body: &Value| {
+            let pai = body["parents"][0].as_str().map(ToString::to_string);
+            Some((texto(body, "name")?, pai))
+        };
+        let url_item = |id: &str| format!("{base}/item/{id}");
+        let url_raiz = format!("{base}/raiz");
+
+        let mut watcher = RemoteWatcher::default();
+        let alcance = watcher
+            .localizar(&conta, vec![pagina("N", "nota.txt", "C")], &url_raiz, url_item, ler)
+            .await;
+        assert_eq!(
+            alcance,
+            Some(Alcance::Caminhos(vec!["Documentos/Contratos/nota.txt".to_string()]))
+        );
+        // raiz + Contratos + Documentos
+        assert_eq!(pedidos.load(Ordering::SeqCst), 3);
+        assert!(alcance.as_ref().unwrap().afeta("Documentos"));
+        assert!(!alcance.as_ref().unwrap().afeta("Fotos"));
+
+        // Segunda mudança na mesma pasta: tudo vem do cache.
+        let alcance = watcher
+            .localizar(&conta, vec![pagina("M", "outra.txt", "C")], &url_raiz, url_item, ler)
+            .await;
+        assert_eq!(
+            alcance,
+            Some(Alcance::Caminhos(vec!["Documentos/Contratos/outra.txt".to_string()]))
+        );
+        assert_eq!(pedidos.load(Ordering::SeqCst), 3);
+
+        // Pasta que o provedor não encontra: não dá para saber onde, vale a conta.
+        let alcance = watcher
+            .localizar(&conta, vec![pagina("Z", "z.txt", "SUMIU")], &url_raiz, url_item, ler)
+            .await;
+        assert_eq!(alcance, Some(Alcance::Conta));
+
+        // Nada mudou.
+        let vazio = watcher
+            .localizar(&conta, vec![Pagina::default()], &url_raiz, url_item, ler)
+            .await;
+        assert_eq!(vazio, None);
+    }
+
+    #[test]
+    fn le_caminhos_do_dropbox() {
+        let body = json!({
+            "cursor": "c2",
+            "has_more": false,
+            "entries": [
+                { ".tag": "file", "path_lower": "/documentos/nota.txt" },
+                { ".tag": "deleted", "path_lower": "/fotos/velha.jpg" }
+            ]
+        });
+        let caminhos = caminhos_do_dropbox(&body);
+        assert_eq!(caminhos, vec!["/documentos/nota.txt", "/fotos/velha.jpg"]);
+        let alcance = Alcance::Caminhos(caminhos);
+        assert!(alcance.afeta("Documentos"));
+        assert!(alcance.afeta("Fotos"));
+        assert!(!alcance.afeta("Trabalho"));
     }
 }
