@@ -9,9 +9,10 @@
 //   node scripts/checar-i18n.mjs          # lista o que falta (sai 0)
 //   node scripts/checar-i18n.mjs --falhar # sai 1 se faltar alguma tradução
 //
-// Chaves montadas em tempo de execução (t(item.label)) não aparecem aqui: elas
-// vêm de listas cujos rótulos estão no dicionário, e o fallback em português
-// garante que nada quebre.
+// Chaves montadas em tempo de execução (t(item.label)) não aparecem nas chamadas:
+// vêm de listas do próprio front ou de textos que o Rust manda para a tela
+// (títulos da atividade, por exemplo). Por isso uma tradução só conta como
+// órfã quando o texto dela não aparece em nenhum arquivo do front nem do Rust.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -69,12 +70,32 @@ const faltando = [...usadas.entries()]
   .filter(([chave]) => !traduzidas.has(chave))
   .sort(([a], [b]) => a.localeCompare(b, "pt-BR"));
 
-const sobrando = [...traduzidas]
-  .filter((chave) => !usadas.has(chave))
+/// Todo o código que pode levar um texto à tela, menos o próprio dicionário.
+function rust(dir) {
+  const saida = [];
+  for (const nome of readdirSync(dir)) {
+    const caminho = join(dir, nome);
+    if (statSync(caminho).isDirectory()) saida.push(...rust(caminho));
+    else if (nome.endsWith(".rs")) saida.push(caminho);
+  }
+  return saida;
+}
+const corpus = [...arquivos(fonte), ...rust(join(raiz, "src-tauri", "src"))]
+  .filter((caminho) => !caminho.endsWith(join("lib", "i18n.ts")))
+  .map((caminho) => readFileSync(caminho, "utf8"))
+  // O resto do i18n.ts conta: a lista de idiomas usa t(item.nome).
+  .concat(i18n.replace(blocoEn, ""))
+  .join("\n");
+
+const naoChamadas = [...traduzidas].filter((chave) => !usadas.has(chave));
+const indiretas = naoChamadas.filter((chave) => corpus.includes(chave));
+const sobrando = naoChamadas
+  .filter((chave) => !corpus.includes(chave))
   .sort((a, b) => a.localeCompare(b, "pt-BR"));
 
 console.log(`chaves usadas no código: ${usadas.size}`);
 console.log(`chaves traduzidas: ${traduzidas.size}`);
+console.log(`chaves indiretas (texto no código fora de t("…")): ${indiretas.length}`);
 
 if (faltando.length === 0) {
   console.log("\n✓ nenhum texto sem tradução");
@@ -87,7 +108,7 @@ if (faltando.length === 0) {
 }
 
 if (sobrando.length > 0) {
-  console.log(`\n${sobrando.length} tradução(ões) sem uso no código (pode ser chave indireta):\n`);
+  console.log(`\n${sobrando.length} tradução(ões) órfã(s): o texto não aparece em nenhum arquivo do front nem do Rust.\n`);
   for (const chave of sobrando) console.log(`  ${JSON.stringify(chave)}`);
 }
 

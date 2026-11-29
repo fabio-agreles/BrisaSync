@@ -95,7 +95,6 @@ const EN: Record<string, string> = {
   "Salvar credenciais": "Save credentials",
   Adicionar: "Add",
   Remover: "Remove",
-  Desconectar: "Disconnect",
   Copiar: "Copy",
   Escolher: "Choose",
   Abrir: "Open",
