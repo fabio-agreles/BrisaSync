@@ -104,6 +104,7 @@
     border: 1px solid rgba(44, 230, 193, 0.28);
     padding: 2px 9px;
     border-radius: 999px;
+    white-space: nowrap;
   }
 
   nav {
@@ -120,6 +121,50 @@
   nav a:hover {
     color: #ffffff;
     text-decoration: none;
+  }
+
+  /* Menu "Guias OAuth": um guia por provedor, sem ocupar mais espaço no topo. */
+  .nav-menu {
+    position: relative;
+  }
+  .nav-menu summary {
+    list-style: none;
+    cursor: pointer;
+    color: rgba(232, 242, 255, 0.8);
+    font-weight: 500;
+  }
+  .nav-menu summary::-webkit-details-marker {
+    display: none;
+  }
+  .nav-menu summary::after {
+    content: " ▾";
+    font-size: 0.8em;
+  }
+  .nav-menu summary:hover,
+  .nav-menu[open] summary {
+    color: #ffffff;
+  }
+  .nav-menu-list {
+    position: absolute;
+    top: calc(100% + 10px);
+    left: -12px;
+    z-index: 20;
+    min-width: 170px;
+    display: flex;
+    flex-direction: column;
+    padding: 6px;
+    background: #0b1b33;
+    border: 1px solid rgba(232, 242, 255, 0.16);
+    border-radius: 10px;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
+  }
+  .nav-menu-list a {
+    padding: 8px 10px;
+    border-radius: 6px;
+    white-space: nowrap;
+  }
+  .nav-menu-list a:hover {
+    background: rgba(232, 242, 255, 0.08);
   }
 
   .lang-switch {
@@ -648,7 +693,13 @@
         <a href="#telas" data-i18n="nav_screenshots">Screenshots</a>
         <a href="#baixar" data-i18n="nav_download">Download</a>
         <a href="#apoie" data-i18n="nav_support">Support</a>
-        <a href="guia-oauth.html" data-i18n="nav_oauth">OAuth Guide</a>
+        <details class="nav-menu">
+          <summary data-i18n="nav_guides">OAuth Guides</summary>
+          <div class="nav-menu-list">
+            <a href="guia-oauth.html">Google Drive</a>
+            <a href="guia-oauth-dropbox.html">Dropbox</a>
+          </div>
+        </details>
         <a href="privacidade.html" data-i18n="nav_privacy">Privacy</a>
         <a href="https://github.com/fabio-agreles/BrisaSync">GitHub</a>
         <div class="lang-switch" role="group" aria-label="Language">
@@ -892,7 +943,7 @@
     <div class="footer-links">
       <a href="https://github.com/fabio-agreles/BrisaSync">GitHub</a>
       <a href="https://github.com/fabio-agreles/BrisaSync/releases" data-i18n="footer_releases">Releases</a>
-      <a href="guia-oauth.html" data-i18n="nav_oauth">OAuth Guide</a>
+      <a href="guia-oauth.html" data-i18n="nav_oauth">Google Guide</a>
       <a href="guia-oauth-dropbox.html" data-i18n="footer_dropbox">Dropbox Guide</a>
       <a href="privacidade.html" data-i18n="footer_privacy">Privacy</a>
       <a href="https://github.com/fabio-agreles/BrisaSync/blob/main/SECURITY.md" data-i18n="footer_security">Security</a>
@@ -911,7 +962,8 @@
       nav_features: 'Features',
       nav_screenshots: 'Screenshots',
       nav_download: 'Download',
-      nav_oauth: 'OAuth Guide',
+      nav_oauth: 'Google Guide',
+      nav_guides: 'OAuth Guides',
       nav_support: 'Support',
       nav_privacy: 'Privacy',
       hero_title: 'Lightweight two-way sync for your cloud folders',
@@ -1004,7 +1056,8 @@
       nav_features: 'Recursos',
       nav_screenshots: 'Telas',
       nav_download: 'Baixar',
-      nav_oauth: 'Guia OAuth',
+      nav_oauth: 'Guia Google',
+      nav_guides: 'Guias OAuth',
       nav_support: 'Apoie',
       nav_privacy: 'Privacidade',
       hero_title: 'Sincronização bidirecional leve para suas pastas na nuvem',
@@ -1087,7 +1140,7 @@
       footer_copy: 'BrisaSync é software livre sob licença MIT. Google Drive, OneDrive, Dropbox e Nextcloud pertencem aos seus respectivos donos.',
       footer_releases: 'Lançamentos',
       footer_privacy: 'Privacidade',
-      footer_dropbox: 'Guia do Dropbox',
+      footer_dropbox: 'Guia Dropbox',
       footer_security: 'Segurança'
     }
   };
@@ -1174,6 +1227,18 @@
   document.getElementById('copy-pix').addEventListener('click', () => {
     const key = document.getElementById('pix-key').textContent.trim();
     copyText(key, I18N[currentLang].pix_copied_key);
+  });
+
+  // Fecha o menu "Guias OAuth" ao clicar fora dele ou apertar Esc.
+  const navMenu = document.querySelector('.nav-menu');
+  document.addEventListener('click', (event) => {
+    if (navMenu && navMenu.open && !navMenu.contains(event.target)) navMenu.open = false;
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && navMenu && navMenu.open) {
+      navMenu.open = false;
+      navMenu.querySelector('summary').focus();
+    }
   });
 
   const params = new URLSearchParams(window.location.search);
