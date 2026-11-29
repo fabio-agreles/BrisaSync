@@ -136,7 +136,7 @@ usa o backend Rust (`src-tauri/`). A UI escolhe automaticamente.
 | Pacote | Arquivo | Tamanho | rclone |
 | --- | --- | --- | --- |
 | `.deb` | Release `v1.2.0-beta.3`, `BrisaSync_1.2.0-beta.3_amd64.deb` | 34,0 MB | embutido em `/usr/lib/BrisaSync/rclone` |
-| `.rpm` | Release `v1.2.0-beta.3`, `BrisaSync-1.2.0-0.beta.3.x86_64.rpm` | 34,0 MB | embutido em `/usr/lib/BrisaSync/rclone` |
+| `.rpm` | Release `v1.2.0-beta.3`, `BrisaSync-1.2.0-0.beta.3.x86_64.rpm` | 34,1 MB | embutido em `/usr/lib/BrisaSync/rclone` |
 | AppImage | Release `v1.2.0-beta.3`, `BrisaSync_1.2.0-beta.3_amd64.AppImage` | 109,0 MB | embutido em `usr/lib/BrisaSync/rclone` |
 | Flatpak | Release `v1.2.0-beta.3`, `BrisaSync-v1.2.0-beta.3-x86_64.flatpak` (bundle) | 23,9 MB | compilado em `/app/bin/rclone` |
 | Windows (portátil) | `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/windows-portatil/BrisaSync-<versão>-windows-x64.zip` (local) | ~30 MB | `rclone.exe` ao lado do `BrisaSync.exe` |
