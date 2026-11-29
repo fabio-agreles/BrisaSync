@@ -6,7 +6,7 @@
 <link rel="icon" type="image/png" href="brisasync.png">
 <link rel="canonical" href="https://brisasync.com.br/">
 <title>BrisaSync — Two-way cloud sync for Linux and Windows</title>
-<meta name="description" content="BrisaSync 1.2.0-beta.2: open-source desktop application that keeps your folders in two-way sync with Google Drive, OneDrive, Dropbox, and Nextcloud.">
+<meta name="description" content="BrisaSync 1.2.0-beta.3: open-source desktop application that keeps your folders in two-way sync with Google Drive, OneDrive, Dropbox, and Nextcloud.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://brisasync.com.br/">
 <meta property="og:title" content="BrisaSync — Two-way cloud sync for Linux and Windows">
@@ -685,7 +685,7 @@
       <a class="brand" href="#">
         <img src="brisasync.png" alt="BrisaSync">
         <span>BrisaSync</span>
-        <span class="ver-pill">1.2.0-beta.2</span>
+        <span class="ver-pill">1.2.0-beta.3</span>
       </a>
       <nav aria-label="Main navigation">
         <a href="#novidades" data-i18n="nav_whats_new">What's new</a>
@@ -718,7 +718,7 @@
           with no intermediary server and zero telemetry.
         </p>
         <div class="actions">
-          <a class="btn btn-hero-primary" href="#baixar" data-i18n="hero_cta_dl">Download BrisaSync 1.2.0-beta.2</a>
+          <a class="btn btn-hero-primary" href="#baixar" data-i18n="hero_cta_dl">Download BrisaSync 1.2.0-beta.3</a>
           <a class="btn btn-hero-secondary" href="https://github.com/fabio-agreles/BrisaSync" data-i18n="hero_cta_gh">View source on GitHub</a>
         </div>
         <a class="beta-link" href="#beta" data-i18n="hero_beta">Beta 1.2.0 available for testing →</a>
@@ -734,7 +734,7 @@
       <div class="sync-panel" aria-label="BrisaSync interface summary">
         <div class="sync-panel-bar">
           <div class="win-dots"><span></span><span></span><span></span></div>
-          <span>BrisaSync 1.2.0-beta.2 · rclone bisync</span>
+          <span>BrisaSync 1.2.0-beta.3 · rclone bisync</span>
         </div>
         <div class="sync-panel-body">
           <div class="sync-status-card">
@@ -776,29 +776,29 @@
 <main class="wrap">
   <section id="novidades" class="split-section">
     <div>
-      <h2 data-i18n="new_title">What's new in version 1.2.0-beta.2</h2>
-      <p class="section-lead" data-i18n="new_lead">A second beta focused on never undoing what you did: deleted files stay deleted, your newest edit wins, and only the folder that changed syncs. Still built in Rust and Tauri 2, with rclone bisync bundled in every package.</p>
+      <h2 data-i18n="new_title">What's new in version 1.2.0-beta.3</h2>
+      <p class="section-lead" data-i18n="new_lead">A third beta that adds your own Dropbox app and more protection against losing files: uploads ask before replacing, folders cannot overlap, and the bandwidth limit really applies. Still built in Rust and Tauri 2, with rclone bisync bundled in every package.</p>
     </div>
     <ul class="release-items">
       <li>
-        <strong data-i18n="new_1_t">Deleted files stay deleted</strong>
-        <p data-i18n="new_1_p">When a sync would delete more than half of a folder, BrisaSync stops and asks: confirm the deletions or restore the files. Before, the deleted files could come back on their own.</p>
+        <strong data-i18n="new_1_t">Your own Dropbox app</strong>
+        <p data-i18n="new_1_p">Paste your App key and App secret in Settings → Accounts and Advanced so the Dropbox request quota is yours alone. <a href="guia-oauth-dropbox.html">See the illustrated guide</a>.</p>
       </li>
       <li>
-        <strong data-i18n="new_2_t">Your newest edit wins</strong>
-        <p data-i18n="new_2_p">When a folder needs a full re-check, each file keeps its newest version instead of always the cloud one. Resolving a conflict in a small folder now reaches the cloud too.</p>
+        <strong data-i18n="new_2_t">Uploads ask before replacing</strong>
+        <p data-i18n="new_2_p">Uploading a file that already exists in the cloud asks for confirmation, and the previous version is kept with an .anterior suffix.</p>
       </li>
       <li>
-        <strong data-i18n="new_3_t">Only the folder that changed syncs</strong>
-        <p data-i18n="new_3_p">On Google Drive, OneDrive, and Dropbox, a change in the cloud wakes only the synced folder that contains it. Edits made during a long sync go up right after it ends.</p>
+        <strong data-i18n="new_3_t">Folders that do not overlap</strong>
+        <p data-i18n="new_3_p">A folder can no longer sit inside another synced folder, locally or in the cloud. Disabling or removing a folder stops its sync right away.</p>
       </li>
       <li>
-        <strong data-i18n="new_4_t">Proxy in Settings</strong>
-        <p data-i18n="new_4_p">Set an http:// or https:// proxy in Settings → Sync → Network, or keep the system one. It applies to syncing, cloud checks, sign-in, and updates, and the diagnostics report hides its password.</p>
+        <strong data-i18n="new_4_t">Bandwidth limit and pause that hold</strong>
+        <p data-i18n="new_4_p">The upload and download limits now really apply to syncing, and a pause requested while a sync is being prepared is respected.</p>
       </li>
       <li>
-        <strong data-i18n="new_5_t">Large folders and a stricter interface</strong>
-        <p data-i18n="new_5_p">A folder with more subfolders than the system limit no longer keeps the CPU busy, and the app explains how to raise the limit. The interface security policy no longer allows inline styles.</p>
+        <strong data-i18n="new_5_t">A safer trash</strong>
+        <p data-i18n="new_5_p">Old files that were just moved to the trash are no longer purged right away: the deletion date is tracked separately. Downloaded updates on the alternative path are signature-checked.</p>
       </li>
     </ul>
   </section>
@@ -852,10 +852,10 @@
 
   <section id="baixar">
     <h2 data-i18n="dl_title">Download for Linux and Windows</h2>
-    <p class="section-lead" data-i18n="dl_lead">Pick the package for your system from release v1.2.0-beta.2. rclone is already bundled.</p>
+    <p class="section-lead" data-i18n="dl_lead">Pick the package for your system from release v1.2.0-beta.3. rclone is already bundled.</p>
     <div class="beta-note" id="beta">
-      <strong data-i18n="beta_title">Beta version 1.2.0-beta.2 available for testing</strong>
-      <p data-i18n="beta_p">Deleted files no longer come back on their own, the newest version wins when a folder is re-checked, only the folder that changed syncs, and there is a proxy field in Settings. It may still have bugs: use it if you want to help test, and <a href="https://github.com/fabio-agreles/BrisaSync/issues">report problems</a>. <a href="https://github.com/fabio-agreles/BrisaSync/releases/tag/v1.2.0-beta.2">See the beta on GitHub</a>.</p>
+      <strong data-i18n="beta_title">Beta version 1.2.0-beta.3 available for testing</strong>
+      <p data-i18n="beta_p">Your own Dropbox app in Settings, uploads that ask before replacing, folders that cannot overlap, and a bandwidth limit that really applies. It may still have bugs: use it if you want to help test, and <a href="https://github.com/fabio-agreles/BrisaSync/issues">report problems</a>. <a href="https://github.com/fabio-agreles/BrisaSync/releases/tag/v1.2.0-beta.3">See the beta on GitHub</a>.</p>
     </div>
     <div class="dl-grid">
       <div class="dl-card">
@@ -864,9 +864,9 @@
           <p data-i18n="dl_deb_p">Native <code>.deb</code> package with system tray integration.</p>
         </div>
         <div class="dl-actions">
-          <a class="btn btn-primary" href="https://github.com/fabio-agreles/BrisaSync/releases/download/v1.2.0-beta.2/BrisaSync_1.2.0-beta.2_amd64.deb" data-i18n="dl_deb_btn">Download .deb</a>
+          <a class="btn btn-primary" href="https://github.com/fabio-agreles/BrisaSync/releases/download/v1.2.0-beta.3/BrisaSync_1.2.0-beta.3_amd64.deb" data-i18n="dl_deb_btn">Download .deb</a>
         </div>
-        <code class="cmd">sudo apt install ./BrisaSync_1.2.0-beta.2_amd64.deb</code>
+        <code class="cmd">sudo apt install ./BrisaSync_1.2.0-beta.3_amd64.deb</code>
       </div>
       <div class="dl-card">
         <div>
@@ -874,9 +874,9 @@
           <p data-i18n="dl_rpm_p"><code>.rpm</code> package for Fedora, RHEL, and openSUSE.</p>
         </div>
         <div class="dl-actions">
-          <a class="btn btn-primary" href="https://github.com/fabio-agreles/BrisaSync/releases/download/v1.2.0-beta.2/BrisaSync-1.2.0-0.beta.2.x86_64.rpm" data-i18n="dl_rpm_btn">Download .rpm</a>
+          <a class="btn btn-primary" href="https://github.com/fabio-agreles/BrisaSync/releases/download/v1.2.0-beta.3/BrisaSync-1.2.0-0.beta.3.x86_64.rpm" data-i18n="dl_rpm_btn">Download .rpm</a>
         </div>
-        <code class="cmd">sudo dnf install ./BrisaSync-1.2.0-0.beta.2.x86_64.rpm</code>
+        <code class="cmd">sudo dnf install ./BrisaSync-1.2.0-0.beta.3.x86_64.rpm</code>
       </div>
       <div class="dl-card">
         <div>
@@ -884,9 +884,9 @@
           <p data-i18n="dl_app_p">Portable <code>AppImage</code>, ready to run.</p>
         </div>
         <div class="dl-actions">
-          <a class="btn btn-primary" href="https://github.com/fabio-agreles/BrisaSync/releases/download/v1.2.0-beta.2/BrisaSync_1.2.0-beta.2_amd64.AppImage" data-i18n="dl_app_btn">Download AppImage</a>
+          <a class="btn btn-primary" href="https://github.com/fabio-agreles/BrisaSync/releases/download/v1.2.0-beta.3/BrisaSync_1.2.0-beta.3_amd64.AppImage" data-i18n="dl_app_btn">Download AppImage</a>
         </div>
-        <code class="cmd">chmod +x BrisaSync_1.2.0-beta.2_amd64.AppImage &amp;&amp; ./BrisaSync_1.2.0-beta.2_amd64.AppImage</code>
+        <code class="cmd">chmod +x BrisaSync_1.2.0-beta.3_amd64.AppImage &amp;&amp; ./BrisaSync_1.2.0-beta.3_amd64.AppImage</code>
       </div>
       <div class="dl-card">
         <div>
@@ -894,9 +894,9 @@
           <p data-i18n="dl_flat_p">Sandboxed package (<code>app.brisasync.BrisaSync</code>).</p>
         </div>
         <div class="dl-actions">
-          <a class="btn btn-primary" href="https://github.com/fabio-agreles/BrisaSync/releases/download/v1.2.0-beta.2/BrisaSync-v1.2.0-beta.2-x86_64.flatpak" data-i18n="dl_flat_btn">Download .flatpak</a>
+          <a class="btn btn-primary" href="https://github.com/fabio-agreles/BrisaSync/releases/download/v1.2.0-beta.3/BrisaSync-v1.2.0-beta.3-x86_64.flatpak" data-i18n="dl_flat_btn">Download .flatpak</a>
         </div>
-        <code class="cmd">flatpak install BrisaSync-v1.2.0-beta.2-x86_64.flatpak</code>
+        <code class="cmd">flatpak install BrisaSync-v1.2.0-beta.3-x86_64.flatpak</code>
       </div>
       <div class="dl-card">
         <div>
@@ -904,9 +904,9 @@
           <p data-i18n="dl_win_p">Windows installer (<code>-setup.exe</code>) with signed auto-updater.</p>
         </div>
         <div class="dl-actions">
-          <a class="btn btn-primary" href="https://github.com/fabio-agreles/BrisaSync/releases/download/v1.2.0-beta.2/BrisaSync_1.2.0-beta.2_x64-setup.exe" data-i18n="dl_win_btn">Download installer (.exe)</a>
+          <a class="btn btn-primary" href="https://github.com/fabio-agreles/BrisaSync/releases/download/v1.2.0-beta.3/BrisaSync_1.2.0-beta.3_x64-setup.exe" data-i18n="dl_win_btn">Download installer (.exe)</a>
         </div>
-        <code class="cmd">BrisaSync_1.2.0-beta.2_x64-setup.exe</code>
+        <code class="cmd">BrisaSync_1.2.0-beta.3_x64-setup.exe</code>
       </div>
     </div>
 
@@ -968,10 +968,10 @@
       nav_privacy: 'Privacy',
       hero_title: 'Lightweight two-way sync for your cloud folders',
       hero_lead: 'BrisaSync keeps Linux and Windows directories in continuous sync with Google Drive, OneDrive, Dropbox, and Nextcloud — directly from your computer, with no intermediary server and zero telemetry.',
-      hero_cta_dl: 'Download BrisaSync 1.2.0-beta.2',
+      hero_cta_dl: 'Download BrisaSync 1.2.0-beta.3',
       hero_beta: 'Beta 1.2.0 available for testing →',
-      beta_title: 'Beta version 1.2.0-beta.2 available for testing',
-      beta_p: 'Deleted files no longer come back on their own, the newest version wins when a folder is re-checked, only the folder that changed syncs, and there is a proxy field in Settings. It may still have bugs: use it if you want to help test, and <a href="https://github.com/fabio-agreles/BrisaSync/issues">report problems</a>. <a href="https://github.com/fabio-agreles/BrisaSync/releases/tag/v1.2.0-beta.2">See the beta on GitHub</a>.',
+      beta_title: 'Beta version 1.2.0-beta.3 available for testing',
+      beta_p: "Your own Dropbox app in Settings, uploads that ask before replacing, folders that cannot overlap, and a bandwidth limit that really applies. It may still have bugs: use it if you want to help test, and <a href=\"https://github.com/fabio-agreles/BrisaSync/issues\">report problems</a>. <a href=\"https://github.com/fabio-agreles/BrisaSync/releases/tag/v1.2.0-beta.3\">See the beta on GitHub</a>.",
       hero_cta_gh: 'View source on GitHub',
       hero_providers: 'Providers:',
       panel_status_title: 'All up to date',
@@ -983,18 +983,18 @@
       panel_row3_title: 'Photos',
       panel_row3_sub: 'Nextcloud · /Camera',
       panel_synced: 'Synced',
-      new_title: 'What\'s new in version 1.2.0-beta.2',
-      new_lead: 'A second beta focused on never undoing what you did: deleted files stay deleted, your newest edit wins, and only the folder that changed syncs. Still built in Rust and Tauri 2, with rclone bisync bundled in every package.',
-      new_1_t: 'Deleted files stay deleted',
-      new_1_p: 'When a sync would delete more than half of a folder, BrisaSync stops and asks: confirm the deletions or restore the files. Before, the deleted files could come back on their own.',
-      new_2_t: 'Your newest edit wins',
-      new_2_p: 'When a folder needs a full re-check, each file keeps its newest version instead of always the cloud one. Resolving a conflict in a small folder now reaches the cloud too.',
-      new_3_t: 'Only the folder that changed syncs',
-      new_3_p: 'On Google Drive, OneDrive, and Dropbox, a change in the cloud wakes only the synced folder that contains it. Edits made during a long sync go up right after it ends.',
-      new_4_t: 'Proxy in Settings',
-      new_4_p: 'Set an http:// or https:// proxy in Settings → Sync → Network, or keep the system one. It applies to syncing, cloud checks, sign-in, and updates, and the diagnostics report hides its password.',
-      new_5_t: 'Large folders and a stricter interface',
-      new_5_p: 'A folder with more subfolders than the system limit no longer keeps the CPU busy, and the app explains how to raise the limit. The interface security policy no longer allows inline styles.',
+      new_title: 'What\'s new in version 1.2.0-beta.3',
+      new_lead: "A third beta that adds your own Dropbox app and more protection against losing files: uploads ask before replacing, folders cannot overlap, and the bandwidth limit really applies. Still built in Rust and Tauri 2, with rclone bisync bundled in every package.",
+      new_1_t: "Your own Dropbox app",
+      new_1_p: "Paste your App key and App secret in Settings → Accounts and Advanced so the Dropbox request quota is yours alone. <a href=\"guia-oauth-dropbox.html\">See the illustrated guide</a>.",
+      new_2_t: "Uploads ask before replacing",
+      new_2_p: "Uploading a file that already exists in the cloud asks for confirmation, and the previous version is kept with an .anterior suffix.",
+      new_3_t: "Folders that do not overlap",
+      new_3_p: "A folder can no longer sit inside another synced folder, locally or in the cloud. Disabling or removing a folder stops its sync right away.",
+      new_4_t: "Bandwidth limit and pause that hold",
+      new_4_p: "The upload and download limits now really apply to syncing, and a pause requested while a sync is being prepared is respected.",
+      new_5_t: "A safer trash",
+      new_5_p: "Old files that were just moved to the trash are no longer purged right away: the deletion date is tracked separately. Downloaded updates on the alternative path are signature-checked.",
       feat_title: 'Designed for daily use without surprises',
       feat_lead: 'Every detail prioritizes file integrity and low memory usage.',
       feat_1_t: 'True two-way sync',
@@ -1022,7 +1022,7 @@
       cap_settings: 'Settings, now in tabs: language, theme, notifications, startup, and tray behavior.',
       cap_dark: 'Dark theme: interface adapted for night use on Linux and Windows.',
       dl_title: 'Download for Linux and Windows',
-      dl_lead: 'Pick the package for your system from release v1.2.0-beta.2. rclone is already bundled.',
+      dl_lead: 'Pick the package for your system from release v1.2.0-beta.3. rclone is already bundled.',
       dl_rpm_p: '<code>.rpm</code> package for Fedora, RHEL, and openSUSE.',
       dl_rpm_btn: 'Download .rpm',
       dl_deb_p: 'Native <code>.deb</code> package with system tray integration.',
@@ -1062,10 +1062,10 @@
       nav_privacy: 'Privacidade',
       hero_title: 'Sincronização bidirecional leve para suas pastas na nuvem',
       hero_lead: 'O BrisaSync mantém diretórios do Linux e do Windows em sincronia contínua com Google Drive, OneDrive, Dropbox e Nextcloud — direto do seu computador, sem servidor intermediário e sem telemetria.',
-      hero_cta_dl: 'Baixar BrisaSync 1.2.0-beta.2',
+      hero_cta_dl: 'Baixar BrisaSync 1.2.0-beta.3',
       hero_beta: 'Beta 1.2.0 disponível para teste →',
-      beta_title: 'Versão beta 1.2.0-beta.2 disponível para teste',
-      beta_p: 'Arquivos apagados não voltam mais sozinhos, a versão mais nova vale quando uma pasta é conferida do zero, só a pasta que mudou sincroniza e há um campo de proxy nos Ajustes. Ainda pode ter falhas: use se quiser ajudar a testar e <a href="https://github.com/fabio-agreles/BrisaSync/issues">conte o que encontrar</a>. <a href="https://github.com/fabio-agreles/BrisaSync/releases/tag/v1.2.0-beta.2">Ver a beta no GitHub</a>.',
+      beta_title: 'Versão beta 1.2.0-beta.3 disponível para teste',
+      beta_p: "App próprio do Dropbox nos Ajustes, envio que pergunta antes de substituir, pastas que não se sobrepõem e limite de banda que vale de verdade. Ainda pode ter falhas: use se quiser ajudar a testar e <a href=\"https://github.com/fabio-agreles/BrisaSync/issues\">conte o que encontrar</a>. <a href=\"https://github.com/fabio-agreles/BrisaSync/releases/tag/v1.2.0-beta.3\">Ver a beta no GitHub</a>.",
       hero_cta_gh: 'Ver código no GitHub',
       hero_providers: 'Provedores:',
       panel_status_title: 'Tudo em dia',
@@ -1077,18 +1077,18 @@
       panel_row3_title: 'Fotos',
       panel_row3_sub: 'Nextcloud · /Camera',
       panel_synced: 'Sincronizado',
-      new_title: 'O que há de novo na versão 1.2.0-beta.2',
-      new_lead: 'Uma segunda beta focada em não desfazer o que você fez: arquivo apagado continua apagado, a sua edição mais nova vale e só a pasta que mudou sincroniza. Continua construída em Rust e Tauri 2, com o bisync do rclone embutido em todos os pacotes.',
-      new_1_t: 'Arquivo apagado continua apagado',
-      new_1_p: 'Quando uma sincronização apagaria mais da metade de uma pasta, o BrisaSync para e pergunta: confirmar as exclusões ou restaurar os arquivos. Antes, os arquivos apagados podiam voltar sozinhos.',
-      new_2_t: 'A sua edição mais nova vale',
-      new_2_p: 'Quando uma pasta precisa ser conferida do zero, cada arquivo fica com a versão mais nova, e não sempre com a da nuvem. Resolver um conflito numa pasta pequena agora também chega à nuvem.',
-      new_3_t: 'Só a pasta que mudou sincroniza',
-      new_3_p: 'No Google Drive, OneDrive e Dropbox, uma mudança na nuvem acorda só a pasta sincronizada que a contém. Edições feitas durante uma sincronização longa sobem logo que ela termina.',
-      new_4_t: 'Proxy nos Ajustes',
-      new_4_p: 'Defina um proxy http:// ou https:// em Ajustes → Sincronização → Rede, ou mantenha o do sistema. Ele vale para a sincronização, a checagem da nuvem, o login e as atualizações, e o relatório de diagnóstico esconde a senha.',
-      new_5_t: 'Pastas grandes e interface mais rígida',
-      new_5_p: 'Uma pasta com mais subpastas que o limite do sistema não deixa mais a CPU ocupada, e o app explica como aumentar o limite. A política de segurança da interface não aceita mais estilos embutidos.',
+      new_title: 'O que há de novo na versão 1.2.0-beta.3',
+      new_lead: "Uma terceira beta com app próprio do Dropbox e mais proteção contra perder arquivos: o envio pergunta antes de substituir, pastas não se sobrepõem e o limite de banda vale de verdade. Continua feito em Rust e Tauri 2, com o rclone bisync embutido em todos os pacotes.",
+      new_1_t: "App próprio do Dropbox",
+      new_1_p: "Cole o App key e o App secret em Ajustes → Contas e Avançado para a cota de requisições do Dropbox ser só sua. <a href=\"guia-oauth-dropbox.html\">Veja o guia ilustrado</a>.",
+      new_2_t: "O envio pergunta antes de substituir",
+      new_2_p: "Enviar um arquivo que já existe na nuvem pede confirmação, e a versão anterior fica guardada com o sufixo .anterior.",
+      new_3_t: "Pastas que não se sobrepõem",
+      new_3_p: "Uma pasta não pode mais ficar dentro de outra já sincronizada, no computador ou na nuvem. Desativar ou remover uma pasta para a sincronização dela na hora.",
+      new_4_t: "Limite de banda e pausa que valem",
+      new_4_p: "Os limites de envio e de download passam a valer de verdade na sincronização, e a pausa pedida durante a preparação é respeitada.",
+      new_5_t: "Lixeira mais segura",
+      new_5_p: "Arquivos antigos que acabaram de ir para a lixeira não são mais apagados na hora: a data de exclusão é registrada à parte. Atualizações baixadas pelo caminho alternativo têm a assinatura conferida.",
       feat_title: 'Projetado para uso diário sem surpresas',
       feat_lead: 'Cada detalhe prioriza a integridade dos seus arquivos e o baixo consumo de memória.',
       feat_1_t: 'Sincronização bidirecional real',
@@ -1116,7 +1116,7 @@
       cap_settings: 'Ajustes, agora em abas: idioma, tema, notificações, início com o sistema e bandeja.',
       cap_dark: 'Tema escuro: interface adaptada para uso noturno no Linux e Windows.',
       dl_title: 'Baixar para Linux e Windows',
-      dl_lead: 'Escolha o pacote adequado para o seu sistema na release v1.2.0-beta.2. O rclone já vai embutido.',
+      dl_lead: 'Escolha o pacote adequado para o seu sistema na release v1.2.0-beta.3. O rclone já vai embutido.',
       dl_rpm_p: 'Pacote <code>.rpm</code> para Fedora, RHEL e openSUSE.',
       dl_rpm_btn: 'Baixar .rpm',
       dl_deb_p: 'Pacote nativo <code>.deb</code> com integração à bandeja.',
