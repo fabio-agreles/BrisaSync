@@ -498,6 +498,16 @@ pub(crate) fn parametros_do_bisync(
         "conflictSuffix": ".path1,.path2",
         "_async": true
     });
+    if resync {
+        // Numa ressincronização, o arquivo que difere dos dois lados fica com a
+        // versão mais nova. O padrão do rclone (`path1`) faz a nuvem ganhar
+        // sempre: uma edição feita neste computador desde a última rodada seria
+        // trocada pela versão antiga da nuvem — e o resync roda sozinho quando
+        // o rclone pede ou quando as regras de ignorar mudam.
+        // Só com `resync`: no rclone, `resyncMode` implica `--resync`, e numa
+        // rodada normal as exclusões deixariam de ser aplicadas.
+        params["resyncMode"] = Value::String("newer".to_string());
+    }
     if let Some(limit) = bandwidth {
         params["bwlimit"] = Value::String(limit);
     }
@@ -609,6 +619,14 @@ mod tests {
             None,
             confirmar,
         )
+    }
+
+    #[test]
+    fn resync_mode_so_acompanha_a_ressincronizacao() {
+        // No rclone, `resyncMode` implica `--resync`: numa rodada normal ele
+        // faria toda sincronização juntar os dois lados e ignorar exclusões.
+        assert!(params(false, false).get("resyncMode").is_none());
+        assert_eq!(params(true, false)["resyncMode"], "newer");
     }
 
     #[test]

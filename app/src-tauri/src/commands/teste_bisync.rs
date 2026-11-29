@@ -329,3 +329,63 @@ async fn exclusoes_barradas_so_passam_com_confirmacao() {
         let _ = fs::remove_dir_all(dir);
     }
 }
+
+/// O resync roda sozinho (o rclone pediu, as regras de ignorar mudaram). Uma
+/// edição feita no computador desde a última rodada tem de sobreviver a ele,
+/// em vez de ser trocada pela versão antiga da nuvem.
+#[tokio::test]
+async fn ressincronizacao_mantem_a_versao_mais_nova() {
+    if !achar_rclone() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "rclone não encontrado no CI"
+        );
+        return;
+    }
+
+    let nuvem = pasta_temporaria("nuvem-new");
+    let local = pasta_temporaria("local-new");
+    let lixeira = pasta_temporaria("lixeira-new");
+    let workdir = pasta_temporaria("work-new");
+
+    escrever(&nuvem, "nota.txt", "v1");
+
+    let params = || {
+        parametros_do_bisync(
+            &nuvem.to_string_lossy(),
+            &local.to_string_lossy(),
+            true,
+            vec![],
+            &lixeira,
+            "none",
+            None,
+            false,
+        )
+    };
+
+    let rclone = Rclone::new();
+    rclone.ensure().await.expect("daemon do rclone");
+
+    let status = rodar(&rclone, params(), &workdir).await;
+    assert_eq!(status["success"], true, "resync falhou: {status}");
+
+    // Edição local mais nova que a cópia da nuvem.
+    escrever(&local, "nota.txt", "edição local");
+    let depois = std::time::SystemTime::now() + Duration::from_secs(120);
+    fs::File::options()
+        .write(true)
+        .open(local.join("nota.txt"))
+        .unwrap()
+        .set_modified(depois)
+        .unwrap();
+
+    let status = rodar(&rclone, params(), &workdir).await;
+    assert_eq!(status["success"], true, "segundo resync falhou: {status}");
+    assert_eq!(fs::read_to_string(local.join("nota.txt")).unwrap(), "edição local");
+    assert_eq!(fs::read_to_string(nuvem.join("nota.txt")).unwrap(), "edição local");
+
+    rclone.stop().await;
+    for dir in [&nuvem, &local, &lixeira, &workdir] {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
