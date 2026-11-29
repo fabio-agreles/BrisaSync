@@ -131,6 +131,8 @@ impl Rclone {
     /// Atualiza o proxy usado pelo daemon `rclone rcd`. Devolve `true` se o valor mudou.
     pub fn set_proxy(&self, proxy: &str) -> bool {
         let normalized = proxy.trim().to_string();
+        // Os pedidos HTTP do próprio app seguem o mesmo proxy (ver `rede`).
+        crate::rede::definir_proxy(&normalized);
         let mut guard = self.inner.proxy.lock().expect("proxy mutex");
         if *guard == normalized {
             return false;

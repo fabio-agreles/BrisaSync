@@ -49,7 +49,7 @@ pub async fn renovar_token(
     if !secret.is_empty() {
         form.push(("client_secret", secret));
     }
-    let resposta = reqwest::Client::new()
+    let resposta = crate::rede::cliente()
         .post(URL_TOKEN)
         .form(&form)
         .timeout(Duration::from_secs(30))
@@ -294,7 +294,7 @@ async fn trocar_codigo_em(
     client_secret: &str,
     verificador: &str,
 ) -> AppResult<Value> {
-    let resposta = reqwest::Client::new()
+    let resposta = crate::rede::cliente()
         .post(url_token)
         .form(&[
             ("code", codigo),

@@ -422,7 +422,7 @@ pub async fn account_emails(state: State<'_, AppState>) -> AppResult<HashMap<Str
 /// vir sem `mail` — por isso o `userPrincipalName` também serve.
 pub(super) async fn email_do_onedrive(token: &Value) -> Option<String> {
     let acesso = token.get("access_token").and_then(Value::as_str)?;
-    let cliente = reqwest::Client::new();
+    let cliente = crate::rede::cliente();
 
     // (endereço, campos do `$select`, o e-mail está no dono do drive?)
     let pedidos = [

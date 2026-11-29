@@ -234,7 +234,7 @@ async fn trocar_codigo_em(
     retorno: &str,
     verificador: &str,
 ) -> AppResult<Value> {
-    let resposta = reqwest::Client::new()
+    let resposta = crate::rede::cliente()
         .post(endereco)
         .form(&[
             ("code", codigo),
@@ -368,7 +368,7 @@ pub async fn email_da_conta(
 /// Busca o e-mail com um `access_token` já pronto (os testes usam um Google de
 /// mentira em `127.0.0.1`).
 async fn email_em(endereco: &str, acesso: &str) -> AppResult<Option<String>> {
-    let resposta = reqwest::Client::new()
+    let resposta = crate::rede::cliente()
         .get(endereco)
         .query(&[("fields", "user(emailAddress)")])
         .bearer_auth(acesso)
@@ -406,7 +406,7 @@ pub async fn renovar_token(
     client_secret: &str,
 ) -> Option<String> {
     let refresh = token.get("refresh_token").and_then(Value::as_str)?;
-    let resposta = reqwest::Client::new()
+    let resposta = crate::rede::cliente()
         .post(URL_TOKEN)
         .form(&[
             ("client_id", client_id),

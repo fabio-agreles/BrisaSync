@@ -47,8 +47,7 @@ impl RemoteWatcher {
             return changed;
         };
 
-        let Ok(client) = reqwest::Client::builder()
-            .no_proxy()
+        let Ok(client) = crate::rede::construtor()
             .timeout(Duration::from_secs(10))
             .build()
         else {

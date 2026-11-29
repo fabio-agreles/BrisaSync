@@ -442,8 +442,7 @@ fn sistema_legivel() -> String {
 #[tauri::command]
 pub async fn check_update() -> AppResult<Option<UpdateInfo>> {
     const URL: &str = "https://api.github.com/repos/fabio-agreles/BrisaSync/releases/latest";
-    let cliente = reqwest::Client::builder()
-        .no_proxy()
+    let cliente = crate::rede::construtor()
         .timeout(Duration::from_secs(12))
         .build()
         .map_err(|erro| AppError::new(erro.to_string()))?;
@@ -550,8 +549,7 @@ pub async fn install_update(
         }
     }
 
-    let cliente = reqwest::Client::builder()
-        .no_proxy()
+    let cliente = crate::rede::construtor()
         .timeout(Duration::from_secs(300))
         .build()
         .map_err(|erro| AppError::new(erro.to_string()))?;

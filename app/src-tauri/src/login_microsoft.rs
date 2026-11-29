@@ -44,7 +44,7 @@ const URL_AUTORIZACAO: &str = "https://login.microsoftonline.com/common/oauth2/v
 pub async fn renovar_token(token: &Value, client_id: Option<&str>) -> Option<String> {
     let refresh = token.get("refresh_token").and_then(Value::as_str)?;
     let cliente = client_id.filter(|s| !s.is_empty()).unwrap_or(CLIENTE);
-    let resposta = reqwest::Client::new()
+    let resposta = crate::rede::cliente()
         .post(URL_TOKEN)
         .form(&[
             ("client_id", cliente),
@@ -281,7 +281,7 @@ async fn trocar_codigo_por_token(codigo: &str, verificador: &str) -> AppResult<V
 /// Troca o código pelo token, com o endereço do serviço explícito (os testes
 /// usam uma Microsoft de mentira em `127.0.0.1`).
 async fn trocar_codigo_em(endereco: &str, codigo: &str, verificador: &str) -> AppResult<Value> {
-    let resposta = reqwest::Client::new()
+    let resposta = crate::rede::cliente()
         .post(endereco)
         .form(&[
             ("client_id", CLIENTE),

@@ -18,6 +18,7 @@ mod models;
 mod oauth;
 mod monitor;
 mod rclone;
+mod rede;
 mod remote_changes;
 mod retry;
 mod state;
