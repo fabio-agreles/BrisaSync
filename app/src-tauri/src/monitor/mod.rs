@@ -1,7 +1,7 @@
 use crate::{
     commands::snapshot,
     models::now_ms,
-    state::AppState,
+    state::{AppState, JobRecord},
     tray::Estado,
 };
 use serde_json::{json, Value};
@@ -27,28 +27,9 @@ pub fn spawn(app: AppHandle) {
 
 async fn tick(app: &AppHandle) {
     let state = app.state::<AppState>();
-    if state.paused.load(Ordering::SeqCst) {
-        let until = state.pause_until.load(Ordering::SeqCst);
-        if until > 0 && now_ms() >= until {
-            state.paused.store(false, Ordering::SeqCst);
-            state.pause_until.store(0, Ordering::SeqCst);
-            state
-                .push_activity(
-                    "info",
-                    crate::idioma::texto("Pausa temporizada encerrada", "Timed pause ended"),
-                    crate::idioma::texto(
-                        "A sincronização automática foi retomada.",
-                        "Automatic sync has resumed.",
-                    ),
-                    None,
-                )
-                .await;
-            let _ = app.emit("sync://snapshot", snapshot(&state).await);
-            let _ = app.emit("sync://changed", ());
-        } else {
-            set_status(app, Estado::Pausado, crate::idioma::texto("pausado", "paused"));
-            return;
-        }
+    if !retomar_pausa_vencida(app, &state).await {
+        set_status(app, Estado::Pausado, crate::idioma::texto("pausado", "paused"));
+        return;
     }
     if !state.rclone.is_running().await {
         set_status(app, Estado::Offline, crate::idioma::texto("motor parado", "engine stopped"));
@@ -58,15 +39,7 @@ async fn tick(app: &AppHandle) {
     // Nada em andamento: nenhuma chamada ao rclone, nenhum trabalho.
     let pending = state.pending_jobs().await;
     if pending.is_empty() {
-        let tem_erro = {
-            let perfis = state.profiles.lock().await;
-            perfis.iter().any(|perfil| perfil.last_error.is_some())
-        };
-        if tem_erro {
-            set_status(app, Estado::Erro, crate::idioma::texto("uma pasta falhou", "a folder failed"));
-        } else {
-            set_status(app, Estado::EmDia, crate::idioma::texto("tudo em dia", "all synced"));
-        }
+        mostrar_status_ocioso(app, &state).await;
         return;
     }
 
@@ -80,138 +53,165 @@ async fn tick(app: &AppHandle) {
     };
 
     for (job_id, record) in pending {
-        let fetched = state
-            .rclone
-            .call("job/status", json!({ "jobid": job_id }), Duration::from_secs(5))
-            .await
-            .ok();
-
-        let mut log_text = String::new();
-        let (finished, success, error, moved) = match fetched {
-            Some(status) => {
-                // O bisync devolve o log da execução em `output.output`; é por ele
-                // que sabemos se a verificação automática moveu algum arquivo.
-                let log = status
-                    .get("output")
-                    .and_then(|output| output.get("output"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                log_text = log.to_string();
-                (
-                    status
-                        .get("finished")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(true),
-                    status
-                        .get("success")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                    status
-                        .get("error")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string(),
-                    moved_anything(log),
-                )
-            }
-            None => {
-                // O rclone pode descartar tarefas antigas; depois de algumas
-                // tentativas seguidas desistimos em vez de ficar preso.
-                if state.record_job_miss(job_id).await < 5 {
-                    continue;
-                }
-                (
-                    true,
-                    false,
-                    "não foi possível consultar o estado da tarefa".to_string(),
-                    true,
-                )
-            }
+        let Some(resultado) = ler_tarefa(&state, job_id).await else {
+            continue;
         };
-
-        if !finished {
+        if !resultado.finished {
             continue;
         }
-
         state
-            .concluir_job(job_id, escritas_locais(&log_text))
+            .concluir_job(job_id, escritas_locais(&resultado.log))
             .await;
+        concluir_rodada(app, &state, &record, resultado, notify_enabled, auto_retry).await;
+    }
 
-        let raw_error = clean_error(&error);
-        let error = friendly_error(&raw_error);
+    state.prune_jobs(12).await;
+    // O snapshot move o cabeçalho; `sync://changed` é o que faz a janela reler
+    // perfis e atividade. Sem ele a lista continuava mostrando “Sincronização
+    // iniciada” e a pasta seguia marcada com o erro anterior.
+    let _ = app.emit("sync://changed", ());
+    let _ = app.emit("sync://snapshot", snapshot(&state).await);
+}
 
-        let mut caminhos = (String::new(), String::new());
-        let mut conta = String::new();
-        {
-            let mut profiles = state.profiles.lock().await;
-            if let Some(profile) = profiles.iter_mut().find(|item| item.id == record.profile_id) {
-                caminhos = (profile.remote(), profile.local_path.clone());
-                conta = profile.account.clone();
-                if success {
-                    profile.last_sync = Some(now_ms());
-                    profile.last_error = None;
-                    profile.resync_needed = false;
-                    profile.deletes_blocked = false;
-                    profile.filters_applied = Some(record.filtros.clone());
-                } else {
-                    profile.last_error = Some(if error.is_empty() {
-                        "a sincronização falhou".to_string()
-                    } else {
-                        error.clone()
-                    });
-                    // "too many deletes" não é caso de --resync: o resync junta os
-                    // dois lados e traria de volta justamente os arquivos que o
-                    // usuário apagou. A pasta espera a escolha dele.
-                    if barrou_exclusoes(&raw_error) {
-                        profile.deletes_blocked = true;
-                    } else if record.resync || needs_resync(&raw_error) {
-                        // Além do pedido explícito do usuário, o rclone avisa
-                        // quando a lista anterior sumiu e a próxima execução
-                        // precisa de um --resync; sem isso a pasta falharia para
-                        // sempre.
-                        profile.resync_needed = true;
-                    }
-                }
-            }
-            state.save_profiles(&profiles);
+/// Encerra uma pausa temporizada que venceu. Devolve `false` se o app segue
+/// pausado.
+async fn retomar_pausa_vencida(app: &AppHandle, state: &AppState) -> bool {
+    if !state.paused.load(Ordering::SeqCst) {
+        return true;
+    }
+    let until = state.pause_until.load(Ordering::SeqCst);
+    if until == 0 || now_ms() < until {
+        return false;
+    }
+    state.paused.store(false, Ordering::SeqCst);
+    state.pause_until.store(0, Ordering::SeqCst);
+    state
+        .push_activity(
+            "info",
+            crate::idioma::texto("Pausa temporizada encerrada", "Timed pause ended"),
+            crate::idioma::texto(
+                "A sincronização automática foi retomada.",
+                "Automatic sync has resumed.",
+            ),
+            None,
+        )
+        .await;
+    let _ = app.emit("sync://snapshot", snapshot(state).await);
+    let _ = app.emit("sync://changed", ());
+    true
+}
+
+/// Sem tarefa rodando: a bandeja diz se alguma pasta ficou com erro.
+async fn mostrar_status_ocioso(app: &AppHandle, state: &AppState) {
+    let tem_erro = {
+        let perfis = state.profiles.lock().await;
+        perfis.iter().any(|perfil| perfil.last_error.is_some())
+    };
+    if tem_erro {
+        set_status(app, Estado::Erro, crate::idioma::texto("uma pasta falhou", "a folder failed"));
+    } else {
+        set_status(app, Estado::EmDia, crate::idioma::texto("tudo em dia", "all synced"));
+    }
+}
+
+/// O que `job/status` disse de uma tarefa.
+struct Resultado {
+    finished: bool,
+    success: bool,
+    error: String,
+    moved: bool,
+    log: String,
+}
+
+/// Lê o estado de uma tarefa no rclone. `None` = não deu para ler agora; tenta
+/// de novo no próximo tique (até desistir, ver abaixo).
+async fn ler_tarefa(state: &AppState, job_id: u64) -> Option<Resultado> {
+    let fetched = state
+        .rclone
+        .call("job/status", json!({ "jobid": job_id }), Duration::from_secs(5))
+        .await
+        .ok();
+
+    match fetched {
+        Some(status) => {
+            // O bisync devolve o log da execução em `output.output`; é por ele
+            // que sabemos se a verificação automática moveu algum arquivo.
+            let log = status
+                .get("output")
+                .and_then(|output| output.get("output"))
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            Some(Resultado {
+                finished: status
+                    .get("finished")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true),
+                success: status
+                    .get("success")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                error: status
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                moved: moved_anything(log),
+                log: log.to_string(),
+            })
         }
-
-        // Conta OneDrive conectada sem `drive_id`: completa a configuração e deixa
-        // a próxima execução ressincronizar, em vez de falhar para sempre.
-        if !success && !conta.is_empty() && precisa_reparar_onedrive(&raw_error) {
-            match crate::commands::completar_onedrive(&state, &conta).await {
-                Ok(()) => {
-                    let mut profiles = state.profiles.lock().await;
-                    if let Some(profile) =
-                        profiles.iter_mut().find(|item| item.id == record.profile_id)
-                    {
-                        profile.resync_needed = true;
-                    }
-                    state.save_profiles(&profiles);
-                    state
-                        .push_activity(
-                            "account",
-                            crate::idioma::texto(
-                                "Conta OneDrive reconfigurada",
-                                "OneDrive account reconfigured",
-                            ),
-                            &crate::idioma::escolhe(
-                                format!(
-                                    "{conta}: o drive foi escolhido; a próxima execução ressincroniza"
-                                ),
-                                format!(
-                                    "{conta}: the drive was picked; the next run resyncs"
-                                ),
-                            ),
-                            Some(&record.profile_id),
-                        )
-                        .await;
-                    let _ = app.emit("sync://changed", ());
-                }
-                Err(error) => eprintln!("onedrive: reparo falhou: {error}"),
+        None => {
+            // O rclone pode descartar tarefas antigas; depois de algumas
+            // tentativas seguidas desistimos em vez de ficar preso.
+            if state.record_job_miss(job_id).await < 5 {
+                return None;
             }
+            Some(Resultado {
+                finished: true,
+                success: false,
+                error: "não foi possível consultar o estado da tarefa".to_string(),
+                moved: true,
+                log: String::new(),
+            })
         }
+    }
+}
 
+/// Uma tarefa terminou: atualiza a pasta, conserta o OneDrive se for o caso,
+/// registra na atividade, notifica e agenda nova tentativa se couber.
+async fn concluir_rodada(
+    app: &AppHandle,
+    state: &AppState,
+    record: &JobRecord,
+    resultado: Resultado,
+    notify_enabled: bool,
+    auto_retry: bool,
+) {
+    let Resultado {
+        success,
+        error,
+        moved,
+        log,
+        ..
+    } = resultado;
+    let raw_error = clean_error(&error);
+    let error = friendly_error(&raw_error);
+
+    let (caminhos, conta) = atualizar_perfil(state, record, success, &raw_error, &error).await;
+
+    // Conta OneDrive conectada sem `drive_id`: completa a configuração e deixa
+    // a próxima execução ressincronizar, em vez de falhar para sempre.
+    if !success && !conta.is_empty() && precisa_reparar_onedrive(&raw_error) {
+        reparar_onedrive(app, state, record, &conta).await;
+    }
+
+    let detail = detalhe_da_rodada(record, success, &error);
+
+    // Verificação automática que não moveu nada não polui a atividade nem
+    // dispara notificação — o cartão da pasta e “última verificação” já
+    // mostram que o app está acordado.
+    let silencioso = success && !record.manual && !moved;
+
+    if !silencioso {
         let (kind, title) = if success {
             (
                 "sync",
@@ -223,107 +223,192 @@ async fn tick(app: &AppHandle) {
                 crate::idioma::texto("Falha na sincronização", "Sync failed"),
             )
         };
-        let elapsed = now_ms().saturating_sub(record.started_at) / 1000;
-        let nome = &record.profile_name;
-        let detail = if success && elapsed >= 2 {
-            crate::idioma::escolhe(
-                format!("{nome} está em dia · {elapsed} s"),
-                format!("{nome} is up to date · {elapsed} s"),
-            )
-        } else if success {
-            crate::idioma::escolhe(
-                format!("{nome} está em dia"),
-                format!("{nome} is up to date"),
-            )
-        } else if error.is_empty() {
-            crate::idioma::escolhe(
-                format!("{nome} não sincronizou"),
-                format!("{nome} did not sync"),
-            )
+        // Só faz sentido listar arquivos de uma execução que terminou bem;
+        // numa falha a lista mostraria intenção, não resultado.
+        let files = if success {
+            file_changes(&log, &caminhos.0, &caminhos.1)
         } else {
-            format!("{nome}: {error}")
+            Vec::new()
         };
+        state
+            .push_activity_with_files(kind, title, &detail, Some(&record.profile_id), files)
+            .await;
+    }
 
-        // Verificação automática que não moveu nada não polui a atividade nem
-        // dispara notificação — o cartão da pasta e “última verificação” já
-        // mostram que o app está acordado.
-        let silencioso = success && !record.manual && !moved;
+    if notify_enabled && !silencioso {
+        notificar(app, success, &detail);
+    }
 
-        if !silencioso {
-            // Só faz sentido listar arquivos de uma execução que terminou bem;
-            // numa falha a lista mostraria intenção, não resultado.
-            let files = if success {
-                file_changes(&log_text, &caminhos.0, &caminhos.1)
-            } else {
-                Vec::new()
-            };
-            state
-                .push_activity_with_files(kind, title, &detail, Some(&record.profile_id), files)
-                .await;
-        }
+    agendar_repeticao(app, state, record, success, &error, auto_retry).await;
+}
 
-        if notify_enabled && !silencioso {
-            use tauri_plugin_notification::NotificationExt;
-            let heading = if success {
-                crate::idioma::texto(
-                    "BrisaSync — sincronização concluída",
-                    "BrisaSync — sync finished",
-                )
-            } else {
-                crate::idioma::texto(
-                    "BrisaSync — falha na sincronização",
-                    "BrisaSync — sync failed",
-                )
-            };
-            let _ = app
-                .notification()
-                .builder()
-                .title(heading)
-                .body(&detail)
-                .show();
-        }
-
-        let used = state.attempts_used(&record.profile_id).await;
+/// Grava o resultado na pasta e devolve os caminhos (nuvem, local) e a conta
+/// dela, para a atividade e o reparo do OneDrive.
+async fn atualizar_perfil(
+    state: &AppState,
+    record: &JobRecord,
+    success: bool,
+    raw_error: &str,
+    error: &str,
+) -> ((String, String), String) {
+    let mut caminhos = (String::new(), String::new());
+    let mut conta = String::new();
+    let mut profiles = state.profiles.lock().await;
+    if let Some(profile) = profiles.iter_mut().find(|item| item.id == record.profile_id) {
+        caminhos = (profile.remote(), profile.local_path.clone());
+        conta = profile.account.clone();
         if success {
-            state.reset_attempts(&record.profile_id).await;
-        } else if let Some((attempt, wait)) =
-            crate::retry::next_attempt(false, &error, auto_retry, used)
-        {
-            // Falha transitória: repete sozinho, com espera crescente, sem passar de
-            // MAX_ATTEMPTS para não mascarar um problema real.
-            state.bump_attempt(&record.profile_id).await;
+            profile.last_sync = Some(now_ms());
+            profile.last_error = None;
+            profile.resync_needed = false;
+            profile.deletes_blocked = false;
+            profile.filters_applied = Some(record.filtros.clone());
+        } else {
+            profile.last_error = Some(if error.is_empty() {
+                "a sincronização falhou".to_string()
+            } else {
+                error.to_string()
+            });
+            // "too many deletes" não é caso de --resync: o resync junta os
+            // dois lados e traria de volta justamente os arquivos que o
+            // usuário apagou. A pasta espera a escolha dele.
+            if barrou_exclusoes(raw_error) {
+                profile.deletes_blocked = true;
+            } else if record.resync || needs_resync(raw_error) {
+                // Além do pedido explícito do usuário, o rclone avisa
+                // quando a lista anterior sumiu e a próxima execução
+                // precisa de um --resync; sem isso a pasta falharia para
+                // sempre.
+                profile.resync_needed = true;
+            }
+        }
+    }
+    state.save_profiles(&profiles);
+    (caminhos, conta)
+}
+
+async fn reparar_onedrive(app: &AppHandle, state: &AppState, record: &JobRecord, conta: &str) {
+    match crate::commands::completar_onedrive(state, conta).await {
+        Ok(()) => {
+            {
+                let mut profiles = state.profiles.lock().await;
+                if let Some(profile) =
+                    profiles.iter_mut().find(|item| item.id == record.profile_id)
+                {
+                    profile.resync_needed = true;
+                }
+                state.save_profiles(&profiles);
+            }
             state
                 .push_activity(
-                    "sync",
-                    crate::idioma::texto("Nova tentativa agendada", "Retry scheduled"),
-                    &{
-                        let (nome, segundos, maximo) = (
-                            &record.profile_name,
-                            wait.as_secs(),
-                            crate::retry::MAX_ATTEMPTS,
-                        );
-                        crate::idioma::escolhe(
-                            format!(
-                                "{nome} tenta de novo em {segundos} s (tentativa {attempt} de {maximo})"
-                            ),
-                            format!(
-                                "{nome} retries in {segundos} s (attempt {attempt} of {maximo})"
-                            ),
-                        )
-                    },
+                    "account",
+                    crate::idioma::texto(
+                        "Conta OneDrive reconfigurada",
+                        "OneDrive account reconfigured",
+                    ),
+                    &crate::idioma::escolhe(
+                        format!(
+                            "{conta}: o drive foi escolhido; a próxima execução ressincroniza"
+                        ),
+                        format!("{conta}: the drive was picked; the next run resyncs"),
+                    ),
                     Some(&record.profile_id),
                 )
                 .await;
-            schedule_retry(app, record.profile_id.clone(), wait);
+            let _ = app.emit("sync://changed", ());
         }
+        Err(error) => eprintln!("onedrive: reparo falhou: {error}"),
     }
+}
 
-    state.prune_jobs(12).await;
-    // O snapshot move o cabeçalho; `sync://changed` é o que faz a janela reler
-    // perfis e atividade. Sem ele a lista continuava mostrando “Sincronização
-    // iniciada” e a pasta seguia marcada com o erro anterior.
-    let _ = app.emit("sync://changed", ());
-    let _ = app.emit("sync://snapshot", snapshot(&state).await);
+/// A linha da atividade e da notificação: "Documentos está em dia · 12 s".
+fn detalhe_da_rodada(record: &JobRecord, success: bool, error: &str) -> String {
+    let elapsed = now_ms().saturating_sub(record.started_at) / 1000;
+    let nome = &record.profile_name;
+    if success && elapsed >= 2 {
+        crate::idioma::escolhe(
+            format!("{nome} está em dia · {elapsed} s"),
+            format!("{nome} is up to date · {elapsed} s"),
+        )
+    } else if success {
+        crate::idioma::escolhe(
+            format!("{nome} está em dia"),
+            format!("{nome} is up to date"),
+        )
+    } else if error.is_empty() {
+        crate::idioma::escolhe(
+            format!("{nome} não sincronizou"),
+            format!("{nome} did not sync"),
+        )
+    } else {
+        format!("{nome}: {error}")
+    }
+}
+
+fn notificar(app: &AppHandle, success: bool, detail: &str) {
+    use tauri_plugin_notification::NotificationExt;
+    let heading = if success {
+        crate::idioma::texto(
+            "BrisaSync — sincronização concluída",
+            "BrisaSync — sync finished",
+        )
+    } else {
+        crate::idioma::texto(
+            "BrisaSync — falha na sincronização",
+            "BrisaSync — sync failed",
+        )
+    };
+    let _ = app
+        .notification()
+        .builder()
+        .title(heading)
+        .body(detail)
+        .show();
+}
+
+/// Zera as tentativas depois de um sucesso; depois de uma falha transitória,
+/// agenda outra com espera crescente.
+async fn agendar_repeticao(
+    app: &AppHandle,
+    state: &AppState,
+    record: &JobRecord,
+    success: bool,
+    error: &str,
+    auto_retry: bool,
+) {
+    let used = state.attempts_used(&record.profile_id).await;
+    if success {
+        state.reset_attempts(&record.profile_id).await;
+    } else if let Some((attempt, wait)) =
+        crate::retry::next_attempt(false, error, auto_retry, used)
+    {
+        // Falha transitória: repete sozinho, com espera crescente, sem passar de
+        // MAX_ATTEMPTS para não mascarar um problema real.
+        state.bump_attempt(&record.profile_id).await;
+        state
+            .push_activity(
+                "sync",
+                crate::idioma::texto("Nova tentativa agendada", "Retry scheduled"),
+                &{
+                    let (nome, segundos, maximo) = (
+                        &record.profile_name,
+                        wait.as_secs(),
+                        crate::retry::MAX_ATTEMPTS,
+                    );
+                    crate::idioma::escolhe(
+                        format!(
+                            "{nome} tenta de novo em {segundos} s (tentativa {attempt} de {maximo})"
+                        ),
+                        format!(
+                            "{nome} retries in {segundos} s (attempt {attempt} of {maximo})"
+                        ),
+                    )
+                },
+                Some(&record.profile_id),
+            )
+            .await;
+        schedule_retry(app, record.profile_id.clone(), wait);
+    }
 }
 
 /// Agenda uma nova tentativa do perfil. Revalida na hora de executar: o usuário

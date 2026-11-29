@@ -3,12 +3,6 @@
 
 use super::*;
 
-/// Remove travas (`*.lck`) que sobraram de uma execução interrompida.
-///
-/// O bisync recusa começar com "prior lock file found" quando o app foi fechado
-/// no meio de uma sincronização. Como só chamamos isto quando o app **não** tem
-/// tarefa rodando, qualquer trava encontrada é resto — e travas com menos de um
-/// minuto são respeitadas por via das dúvidas.
 /// Qual lado está vazio quando o outro não está.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LadoVazio {
@@ -108,7 +102,14 @@ pub(super) async fn contar_itens_remotos(state: &AppState, account: &str, remote
     )
 }
 
-pub(crate) async fn limpar_travas_do_bisync(state: &AppState) -> usize {    let Ok(paths) = state
+/// Remove travas (`*.lck`) que sobraram de uma execução interrompida.
+///
+/// O bisync recusa começar com "prior lock file found" quando o app foi fechado
+/// no meio de uma sincronização. Como só chamamos isto quando o app **não** tem
+/// tarefa rodando, qualquer trava encontrada é resto — e travas com menos de um
+/// minuto são respeitadas por via das dúvidas.
+pub(crate) async fn limpar_travas_do_bisync(state: &AppState) -> usize {
+    let Ok(paths) = state
         .rclone
         .call("config/paths", json!({}), Duration::from_secs(15))
         .await
@@ -209,22 +210,7 @@ pub(super) async fn start_profile_inner(
     confirmar_exclusoes: bool,
     manual: bool,
 ) -> AppResult<Snapshot> {
-    if state.paused.load(Ordering::SeqCst) {
-        return Err(AppError::new("a sincronização está pausada"));
-    }
-
-    let profile = state
-        .profiles
-        .lock()
-        .await
-        .iter()
-        .find(|profile| profile.id == id)
-        .cloned()
-        .ok_or_else(|| AppError::new("pasta não encontrada"))?;
-
-    if !profile.enabled {
-        return Err(AppError::new("esta pasta está desativada"));
-    }
+    let profile = perfil_pronto_para_rodar(state, id).await?;
 
     // O proxy mudou enquanto havia tarefa rodando: o daemon ficou com o antigo
     // (ele vai por variável de ambiente). Com tudo parado, reinicia.
@@ -233,60 +219,8 @@ pub(super) async fn start_profile_inner(
     }
     state.rclone.ensure().await?;
 
-    std::fs::create_dir_all(&profile.local_path).map_err(|error| {
-        AppError::new(format!(
-            "não foi possível preparar a pasta local {}: {error}",
-            profile.local_path
-        ))
-    })?;
-
-    let remote = if profile.remote_path.is_empty() {
-        format!("{}:", profile.account)
-    } else {
-        profile.remote()
-    };
-
-    if !profile.remote_path.is_empty() {
-        state
-            .rclone
-            .call(
-                "operations/mkdir",
-                json!({ "fs": format!("{}:", profile.account), "remote": profile.remote_path }),
-                Duration::from_secs(30),
-            )
-            .await?;
-    }
-
-    let mut filters: Vec<String> = state
-        .settings
-        .lock()
-        .await
-        .ignore_rules
-        .iter()
-        .map(|rule| format!("- {rule}"))
-        .collect();
-    for folder in &profile.excluded_folders {
-        let clean = folder.trim().trim_matches('/');
-        if !clean.is_empty() {
-            filters.push(format!("- /{clean}/**"));
-        }
-    }
-    // O "Cofre Pessoal" / "Personal Vault" do OneDrive Pessoal é bloqueado pela
-    // API do Microsoft Graph e faz o bisync abortar com `ObjectHandle is Invalid`
-    // ao sincronizar a raiz da conta.
-    if profile.remote_path.is_empty() {
-        let is_onedrive = list_accounts_inner(state)
-            .await
-            .map(|accs| accs.iter().any(|a| a.name == profile.account && a.provider == "onedrive"))
-            .unwrap_or(false);
-        if is_onedrive {
-            filters.push("- /Cofre Pessoal/**".to_string());
-            filters.push("- /Cofre Pessoal".to_string());
-            filters.push("- /Personal Vault/**".to_string());
-            filters.push("- /Personal Vault".to_string());
-        }
-    }
-
+    let remote = preparar_pastas(state, &profile).await?;
+    let filters = regras_de_filtro(state, &profile).await;
     let filtros = filters.join("\n");
     let resync = precisa_ressincronizar(
         force_resync,
@@ -295,95 +229,11 @@ pub(super) async fn start_profile_inner(
         &filtros,
     );
 
-    // Trava de segurança. Uma rodada de bisync propaga exclusões nos dois
-    // sentidos: com a pasta na nuvem vazia (foi para a lixeira do Drive, por
-    // exemplo) e a local cheia, a rodada apagaria os arquivos do computador e
-    // só depois reclamaria com um "bisync aborted" incompreensível. Melhor
-    // barrar antes de começar e dizer o que fazer.
     if !resync {
-        if let Some(remotos) =
-            contar_itens_remotos(state, &profile.account, &profile.remote_path).await
-        {
-            let locais = contar_itens_locais(Path::new(&profile.local_path));
-            if let Some(lado) = risco_de_apagar_tudo(resync, remotos == 0, locais == 0) {
-                return Err(AppError::new(lado.mensagem()));
-            }
-            if let Some(lado) = risco_parcial_de_apagar(resync, remotos, locais) {
-                let (pt, en) = match lado {
-                    LadoVazio::Nuvem => (
-                        format!(
-                            "A nuvem tem bem menos itens ({remotos}) que a pasta local ({locais}); o limite de segurança (50%) protege contra exclusões em massa."
-                        ),
-                        format!(
-                            "Cloud has far fewer items ({remotos}) than local folder ({locais}); the 50% safety limit protects against mass deletions."
-                        ),
-                    ),
-                    LadoVazio::Local => (
-                        format!(
-                            "A pasta local tem bem menos itens ({locais}) que a nuvem ({remotos}); o limite de segurança (50%) protege contra exclusões em massa."
-                        ),
-                        format!(
-                            "Local folder has far fewer items ({locais}) than cloud ({remotos}); the 50% safety limit protects against mass deletions."
-                        ),
-                    ),
-                };
-                let detalhe = if crate::idioma::texto("pt", "en") == "en" {
-                    &en
-                } else {
-                    &pt
-                };
-                state
-                    .push_activity(
-                        "info",
-                        crate::idioma::texto(
-                            "Diferença grande entre nuvem e computador",
-                            "Large difference between cloud and computer",
-                        ),
-                        detalhe,
-                        Some(&profile.id),
-                    )
-                    .await;
-            }
-        }
+        conferir_lados(state, &profile).await?;
     }
-    let (bandwidth, conflict_resolve) = {
-        let settings = state.settings.lock().await;
-        let bw = match (settings.bandwidth_up.trim(), settings.bandwidth_down.trim()) {
-            ("", "") => None,
-            ("", down) => Some(down.to_string()),
-            (up, "") => Some(up.to_string()),
-            (up, down) => Some(format!("{up}:{down}")),
-        };
-        let resolve = match settings.conflict_policy.as_str() {
-            "newer" => "newer",
-            "remote" => "path1",
-            "local" => "path2",
-            _ => "none",
-        };
-        (bw, resolve)
-    };
-
-    // Trava de execução interrompida (app fechado no meio de um bisync) faria a
-    // pasta falhar para sempre. Só limpa quando nada está rodando.
-    if state.pending_jobs().await.is_empty() {
-        let removidas = limpar_travas_do_bisync(state).await;
-        if removidas > 0 {
-            state
-                .push_activity(
-                    "info",
-                    crate::idioma::texto(
-                        "Trava antiga do bisync removida",
-                        "Old bisync lock removed",
-                    ),
-                    &crate::idioma::escolhe(
-                        format!("{removidas} arquivo(s) .lck de uma execução interrompida"),
-                        format!("{removidas} .lck file(s) from an interrupted run"),
-                    ),
-                    Some(&profile.id),
-                )
-                .await;
-        }
-    }
+    let (bandwidth, conflict_resolve) = opcoes_da_rodada(state).await;
+    limpar_travas_se_nada_roda(state, &profile.id).await;
 
     let trash_dir = state.dir.join("lixeira").join(&profile.id);
     let _ = std::fs::create_dir_all(&trash_dir);
@@ -449,6 +299,176 @@ pub(super) async fn start_profile_inner(
     }
 
     Ok(snapshot(state).await)
+}
+
+/// A pasta existe, está ativa e o app não está pausado.
+async fn perfil_pronto_para_rodar(state: &AppState, id: &str) -> AppResult<Profile> {
+    if state.paused.load(Ordering::SeqCst) {
+        return Err(AppError::new("a sincronização está pausada"));
+    }
+
+    let profile = state
+        .profiles
+        .lock()
+        .await
+        .iter()
+        .find(|profile| profile.id == id)
+        .cloned()
+        .ok_or_else(|| AppError::new("pasta não encontrada"))?;
+
+    if !profile.enabled {
+        return Err(AppError::new("esta pasta está desativada"));
+    }
+    Ok(profile)
+}
+
+/// Garante as duas pastas (local e na nuvem) e devolve o caminho do rclone
+/// para a da nuvem.
+async fn preparar_pastas(state: &AppState, profile: &Profile) -> AppResult<String> {
+    std::fs::create_dir_all(&profile.local_path).map_err(|error| {
+        AppError::new(format!(
+            "não foi possível preparar a pasta local {}: {error}",
+            profile.local_path
+        ))
+    })?;
+
+    if profile.remote_path.is_empty() {
+        return Ok(format!("{}:", profile.account));
+    }
+    state
+        .rclone
+        .call(
+            "operations/mkdir",
+            json!({ "fs": format!("{}:", profile.account), "remote": profile.remote_path }),
+            Duration::from_secs(30),
+        )
+        .await?;
+    Ok(profile.remote())
+}
+
+/// Regras de filtro da rodada: as de ignorar dos Ajustes, as subpastas
+/// excluídas da pasta e, na raiz de um OneDrive, o Cofre Pessoal.
+async fn regras_de_filtro(state: &AppState, profile: &Profile) -> Vec<String> {
+    let mut filters: Vec<String> = state
+        .settings
+        .lock()
+        .await
+        .ignore_rules
+        .iter()
+        .map(|rule| format!("- {rule}"))
+        .collect();
+    for folder in &profile.excluded_folders {
+        let clean = folder.trim().trim_matches('/');
+        if !clean.is_empty() {
+            filters.push(format!("- /{clean}/**"));
+        }
+    }
+    // O "Cofre Pessoal" / "Personal Vault" do OneDrive Pessoal é bloqueado pela
+    // API do Microsoft Graph e faz o bisync abortar com `ObjectHandle is Invalid`
+    // ao sincronizar a raiz da conta.
+    if profile.remote_path.is_empty() {
+        let is_onedrive = list_accounts_inner(state)
+            .await
+            .map(|accs| accs.iter().any(|a| a.name == profile.account && a.provider == "onedrive"))
+            .unwrap_or(false);
+        if is_onedrive {
+            filters.push("- /Cofre Pessoal/**".to_string());
+            filters.push("- /Cofre Pessoal".to_string());
+            filters.push("- /Personal Vault/**".to_string());
+            filters.push("- /Personal Vault".to_string());
+        }
+    }
+    filters
+}
+
+/// Trava de segurança. Uma rodada de bisync propaga exclusões nos dois
+/// sentidos: com a pasta na nuvem vazia (foi para a lixeira do Drive, por
+/// exemplo) e a local cheia, a rodada apagaria os arquivos do computador e só
+/// depois reclamaria com um "bisync aborted" incompreensível. Melhor barrar
+/// antes de começar e dizer o que fazer. Diferença grande, mas sem lado vazio,
+/// só vira aviso na atividade (o `maxDelete` do bisync cuida do resto).
+async fn conferir_lados(state: &AppState, profile: &Profile) -> AppResult<()> {
+    let Some(remotos) = contar_itens_remotos(state, &profile.account, &profile.remote_path).await
+    else {
+        return Ok(());
+    };
+    let locais = contar_itens_locais(Path::new(&profile.local_path));
+    if let Some(lado) = risco_de_apagar_tudo(false, remotos == 0, locais == 0) {
+        return Err(AppError::new(lado.mensagem()));
+    }
+    if let Some(lado) = risco_parcial_de_apagar(false, remotos, locais) {
+        let detalhe = match lado {
+            LadoVazio::Nuvem => crate::idioma::escolhe(
+                format!(
+                    "A nuvem tem bem menos itens ({remotos}) que a pasta local ({locais}); o limite de segurança (50%) protege contra exclusões em massa."
+                ),
+                format!(
+                    "Cloud has far fewer items ({remotos}) than local folder ({locais}); the 50% safety limit protects against mass deletions."
+                ),
+            ),
+            LadoVazio::Local => crate::idioma::escolhe(
+                format!(
+                    "A pasta local tem bem menos itens ({locais}) que a nuvem ({remotos}); o limite de segurança (50%) protege contra exclusões em massa."
+                ),
+                format!(
+                    "Local folder has far fewer items ({locais}) than cloud ({remotos}); the 50% safety limit protects against mass deletions."
+                ),
+            ),
+        };
+        state
+            .push_activity(
+                "info",
+                crate::idioma::texto(
+                    "Diferença grande entre nuvem e computador",
+                    "Large difference between cloud and computer",
+                ),
+                &detalhe,
+                Some(&profile.id),
+            )
+            .await;
+    }
+    Ok(())
+}
+
+/// Limite de banda (`subida:descida`) e política de conflito dos Ajustes, no
+/// formato do bisync.
+async fn opcoes_da_rodada(state: &AppState) -> (Option<String>, &'static str) {
+    let settings = state.settings.lock().await;
+    let bw = match (settings.bandwidth_up.trim(), settings.bandwidth_down.trim()) {
+        ("", "") => None,
+        ("", down) => Some(down.to_string()),
+        (up, "") => Some(up.to_string()),
+        (up, down) => Some(format!("{up}:{down}")),
+    };
+    let resolve = match settings.conflict_policy.as_str() {
+        "newer" => "newer",
+        "remote" => "path1",
+        "local" => "path2",
+        _ => "none",
+    };
+    (bw, resolve)
+}
+
+/// Trava de execução interrompida (app fechado no meio de um bisync) faria a
+/// pasta falhar para sempre. Só limpa quando nada está rodando.
+async fn limpar_travas_se_nada_roda(state: &AppState, profile_id: &str) {
+    if !state.pending_jobs().await.is_empty() {
+        return;
+    }
+    let removidas = limpar_travas_do_bisync(state).await;
+    if removidas > 0 {
+        state
+            .push_activity(
+                "info",
+                crate::idioma::texto("Trava antiga do bisync removida", "Old bisync lock removed"),
+                &crate::idioma::escolhe(
+                    format!("{removidas} arquivo(s) .lck de uma execução interrompida"),
+                    format!("{removidas} .lck file(s) from an interrupted run"),
+                ),
+                Some(profile_id),
+            )
+            .await;
+    }
 }
 
 /// Decide se a rodada precisa de `--resync`: pedido explícito, estado marcado
