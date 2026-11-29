@@ -5,10 +5,7 @@ use crate::{
     tray::Estado,
 };
 use serde_json::{json, Value};
-use std::{
-    sync::atomic::Ordering,
-    time::Duration,
-};
+use std::{sync::atomic::Ordering, time::Duration};
 use tauri::{AppHandle, Emitter, Manager};
 
 pub(crate) mod texto;
@@ -28,11 +25,19 @@ pub fn spawn(app: AppHandle) {
 async fn tick(app: &AppHandle) {
     let state = app.state::<AppState>();
     if !retomar_pausa_vencida(app, &state).await {
-        set_status(app, Estado::Pausado, crate::idioma::texto("pausado", "paused"));
+        set_status(
+            app,
+            Estado::Pausado,
+            crate::idioma::texto("pausado", "paused"),
+        );
         return;
     }
     if !state.rclone.is_running().await {
-        set_status(app, Estado::Offline, crate::idioma::texto("motor parado", "engine stopped"));
+        set_status(
+            app,
+            Estado::Offline,
+            crate::idioma::texto("motor parado", "engine stopped"),
+        );
         return;
     }
 
@@ -108,9 +113,17 @@ async fn mostrar_status_ocioso(app: &AppHandle, state: &AppState) {
         perfis.iter().any(|perfil| perfil.last_error.is_some())
     };
     if tem_erro {
-        set_status(app, Estado::Erro, crate::idioma::texto("uma pasta falhou", "a folder failed"));
+        set_status(
+            app,
+            Estado::Erro,
+            crate::idioma::texto("uma pasta falhou", "a folder failed"),
+        );
     } else {
-        set_status(app, Estado::EmDia, crate::idioma::texto("tudo em dia", "all synced"));
+        set_status(
+            app,
+            Estado::EmDia,
+            crate::idioma::texto("tudo em dia", "all synced"),
+        );
     }
 }
 
@@ -128,7 +141,11 @@ struct Resultado {
 async fn ler_tarefa(state: &AppState, job_id: u64) -> Option<Resultado> {
     let fetched = state
         .rclone
-        .call("job/status", json!({ "jobid": job_id }), Duration::from_secs(5))
+        .call(
+            "job/status",
+            json!({ "jobid": job_id }),
+            Duration::from_secs(5),
+        )
         .await
         .ok();
 
@@ -254,7 +271,10 @@ async fn atualizar_perfil(
     let mut caminhos = (String::new(), String::new());
     let mut conta = String::new();
     let mut profiles = state.profiles.lock().await;
-    if let Some(profile) = profiles.iter_mut().find(|item| item.id == record.profile_id) {
+    if let Some(profile) = profiles
+        .iter_mut()
+        .find(|item| item.id == record.profile_id)
+    {
         caminhos = (profile.remote(), profile.local_path.clone());
         conta = profile.account.clone();
         if success {
@@ -292,8 +312,9 @@ async fn reparar_onedrive(app: &AppHandle, state: &AppState, record: &JobRecord,
         Ok(()) => {
             {
                 let mut profiles = state.profiles.lock().await;
-                if let Some(profile) =
-                    profiles.iter_mut().find(|item| item.id == record.profile_id)
+                if let Some(profile) = profiles
+                    .iter_mut()
+                    .find(|item| item.id == record.profile_id)
                 {
                     profile.resync_needed = true;
                 }
@@ -307,9 +328,7 @@ async fn reparar_onedrive(app: &AppHandle, state: &AppState, record: &JobRecord,
                         "OneDrive account reconfigured",
                     ),
                     &crate::idioma::escolhe(
-                        format!(
-                            "{conta}: o drive foi escolhido; a próxima execução ressincroniza"
-                        ),
+                        format!("{conta}: o drive foi escolhido; a próxima execução ressincroniza"),
                         format!("{conta}: the drive was picked; the next run resyncs"),
                     ),
                     Some(&record.profile_id),
@@ -379,8 +398,7 @@ async fn agendar_repeticao(
     let used = state.attempts_used(&record.profile_id).await;
     if success {
         state.reset_attempts(&record.profile_id).await;
-    } else if let Some((attempt, wait)) =
-        crate::retry::next_attempt(false, error, auto_retry, used)
+    } else if let Some((attempt, wait)) = crate::retry::next_attempt(false, error, auto_retry, used)
     {
         // Falha transitória: repete sozinho, com espera crescente, sem passar de
         // MAX_ATTEMPTS para não mascarar um problema real.
@@ -399,9 +417,7 @@ async fn agendar_repeticao(
                         format!(
                             "{nome} tenta de novo em {segundos} s (tentativa {attempt} de {maximo})"
                         ),
-                        format!(
-                            "{nome} retries in {segundos} s (attempt {attempt} of {maximo})"
-                        ),
+                        format!("{nome} retries in {segundos} s (attempt {attempt} of {maximo})"),
                     )
                 },
                 Some(&record.profile_id),

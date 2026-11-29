@@ -86,7 +86,9 @@ async fn abrir_porta() -> AppResult<(TcpListener, u16)> {
         Err(_) => {
             let ouvinte = TcpListener::bind(("127.0.0.1", 0)).await.map_err(|erro| {
                 falha(
-                    &format!("não foi possível abrir o retorno da autorização em 127.0.0.1: {erro}"),
+                    &format!(
+                        "não foi possível abrir o retorno da autorização em 127.0.0.1: {erro}"
+                    ),
                     &format!("could not open the authorization return server on 127.0.0.1: {erro}"),
                 )
             })?;
@@ -117,7 +119,12 @@ async fn esperar_codigo(ouvinte: TcpListener, estado: &str) -> AppResult<String>
                 .map(|consulta| consulta.to_string())
             else {
                 // favicon.ico e outros pedidos do navegador não interessam.
-                responder(&mut fluxo, 404, &pagina_de_erro("Nada aqui.", "Nothing here.")).await;
+                responder(
+                    &mut fluxo,
+                    404,
+                    &pagina_de_erro("Nada aqui.", "Nothing here."),
+                )
+                .await;
                 continue;
             };
 
@@ -221,7 +228,15 @@ async fn trocar_codigo_por_token(
     retorno: &str,
     verificador: &str,
 ) -> AppResult<Value> {
-    trocar_codigo_em(URL_TOKEN, codigo, client_id, client_secret, retorno, verificador).await
+    trocar_codigo_em(
+        URL_TOKEN,
+        codigo,
+        client_id,
+        client_secret,
+        retorno,
+        verificador,
+    )
+    .await
 }
 
 /// Mesma troca, com o endereço do serviço de token explícito (os testes usam um
@@ -346,11 +361,7 @@ async fn trocar_codigo_em(
 /// `None` quando não dá para saber (conta sem `access_token`, sem rede, token
 /// recusado): a janela simplesmente não mostra o e-mail, sem virar erro na cara
 /// de quem só queria ver a cota.
-pub async fn email_da_conta(
-    token: &Value,
-    client_id: &str,
-    client_secret: &str,
-) -> Option<String> {
+pub async fn email_da_conta(token: &Value, client_id: &str, client_secret: &str) -> Option<String> {
     let acesso = token.get("access_token").and_then(Value::as_str)?;
     match email_em(URL_CONTA, acesso).await {
         Ok(Some(email)) => Some(email),
@@ -377,8 +388,14 @@ async fn email_em(endereco: &str, acesso: &str) -> AppResult<Option<String>> {
         .await
         .map_err(|erro| {
             falha(
-                &format!("não foi possível perguntar ao Google qual é a conta: {}", motivo(&erro)),
-                &format!("could not ask Google which account this is: {}", motivo(&erro)),
+                &format!(
+                    "não foi possível perguntar ao Google qual é a conta: {}",
+                    motivo(&erro)
+                ),
+                &format!(
+                    "could not ask Google which account this is: {}",
+                    motivo(&erro)
+                ),
             )
         })?;
 
@@ -400,11 +417,7 @@ async fn email_em(endereco: &str, acesso: &str) -> AppResult<Option<String>> {
 }
 
 /// Troca o `refresh_token` por um `access_token` novo.
-pub async fn renovar_token(
-    token: &Value,
-    client_id: &str,
-    client_secret: &str,
-) -> Option<String> {
+pub async fn renovar_token(token: &Value, client_id: &str, client_secret: &str) -> Option<String> {
     let refresh = token.get("refresh_token").and_then(Value::as_str)?;
     let resposta = crate::rede::cliente()
         .post(URL_TOKEN)
@@ -445,8 +458,8 @@ mod testes {
     #![allow(clippy::await_holding_lock)]
 
     use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use std::sync::Mutex;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     /// O idioma é global no processo; estes testes mexem nele.
     static TRAVA: Mutex<()> = Mutex::new(());
@@ -476,7 +489,10 @@ mod testes {
     fn consulta_do_pedido_ignora_o_resto_da_linha() {
         let pedido = "GET /?state=x&code=4/0Ab HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
         assert_eq!(consulta_do_pedido(pedido), Some("state=x&code=4/0Ab"));
-        assert_eq!(consulta_do_pedido("GET /favicon.ico HTTP/1.1\r\n\r\n"), None);
+        assert_eq!(
+            consulta_do_pedido("GET /favicon.ico HTTP/1.1\r\n\r\n"),
+            None
+        );
         assert_eq!(consulta_do_pedido("POST /?code=1 HTTP/1.1\r\n\r\n"), None);
         assert_eq!(consulta_do_pedido(""), None);
     }
@@ -721,7 +737,9 @@ mod testes {
             )
         };
 
-        let _trava = crate::idioma::TRAVA.lock().unwrap_or_else(|erro| erro.into_inner());
+        let _trava = crate::idioma::TRAVA
+            .lock()
+            .unwrap_or_else(|erro| erro.into_inner());
         crate::idioma::definir("pt");
         let portugues = falhar().await.unwrap_err().to_string();
         assert!(
@@ -766,9 +784,9 @@ mod testes {
             "http://127.0.0.1:53682/",
             "verificador-teste",
         )
-            .await
-            .unwrap_err()
-            .to_string();
+        .await
+        .unwrap_err()
+        .to_string();
         assert!(!erro.contains("error sending request"), "{erro}");
         assert!(!erro.contains("invalid_client"), "{erro}");
         assert!(erro.contains("invalid_grant"), "{erro}");
@@ -820,7 +838,9 @@ mod testes {
             // Só o e-mail: não pedimos a árvore inteira da conta.
             assert!(pedido.contains("fields=user"), "{pedido}");
             assert!(
-                pedido.to_lowercase().contains("authorization: bearer ya29.teste"),
+                pedido
+                    .to_lowercase()
+                    .contains("authorization: bearer ya29.teste"),
                 "{pedido}"
             );
             let resposta = format!(
@@ -835,11 +855,8 @@ mod testes {
 
     #[tokio::test]
     async fn email_em_pergunta_ao_drive_qual_e_a_conta() {
-        let endereco = drive_de_mentira(
-            200,
-            r#"{"user":{"emailAddress":"fabioagreles@gmail.com"}}"#,
-        )
-        .await;
+        let endereco =
+            drive_de_mentira(200, r#"{"user":{"emailAddress":"fabioagreles@gmail.com"}}"#).await;
 
         let email = email_em(&endereco, "ya29.teste").await.unwrap();
         assert_eq!(email, Some("fabioagreles@gmail.com".to_string()));

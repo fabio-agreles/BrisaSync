@@ -157,10 +157,8 @@ fn file_meta(path: &Option<String>) -> (Option<u64>, Option<u64>) {
 /// (`--conflict-loser num`), que fica para trás em pastas sincronizadas por
 /// versões anteriores do app — sem ele, esses arquivos ficariam invisíveis na
 /// aba Conflitos.
-const SUFIXOS_DE_CONFLITO: [(&str, &str); 2] = [
-    ("..path1", "..path2"),
-    (".conflict1", ".conflict2"),
-];
+const SUFIXOS_DE_CONFLITO: [(&str, &str); 2] =
+    [("..path1", "..path2"), (".conflict1", ".conflict2")];
 
 #[derive(Clone, Copy)]
 enum LadoDoConflito {
@@ -191,9 +189,10 @@ pub(super) fn collect_conflict_files(
 
         let name = entry.file_name().to_string_lossy().to_string();
         let full = path.to_string_lossy().to_string();
-        for (lado, suffix) in SUFIXOS_DE_CONFLITO.iter().flat_map(|(nuvem, local)| {
-            [("nuvem", *nuvem), ("local", *local)]
-        }) {
+        for (lado, suffix) in SUFIXOS_DE_CONFLITO
+            .iter()
+            .flat_map(|(nuvem, local)| [("nuvem", *nuvem), ("local", *local)])
+        {
             if let Some(base) = name.strip_suffix(suffix) {
                 let key = format!("{dir}\u{0}{base}");
                 let slot = found.entry(key).or_insert_with(|| ConflictSlot {
@@ -232,7 +231,10 @@ pub async fn folder_size(
     Ok(FolderSize {
         count: response.get("count").and_then(Value::as_u64).unwrap_or(0),
         bytes: response.get("bytes").and_then(Value::as_u64).unwrap_or(0),
-        sizeless: response.get("sizeless").and_then(Value::as_u64).unwrap_or(0),
+        sizeless: response
+            .get("sizeless")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
     })
 }
 
@@ -411,11 +413,14 @@ pub async fn resolve_conflict(
 
     let profile_id = {
         let profiles = state.profiles.lock().await;
-        profiles.iter().find(|profile| {
-            std::fs::canonicalize(&profile.local_path)
-                .map(|candidate| folder.starts_with(&candidate))
-                .unwrap_or(false)
-        }).map(|p| p.id.clone())
+        profiles
+            .iter()
+            .find(|profile| {
+                std::fs::canonicalize(&profile.local_path)
+                    .map(|candidate| folder.starts_with(&candidate))
+                    .unwrap_or(false)
+            })
+            .map(|p| p.id.clone())
     };
     if profile_id.is_none() {
         return Err(AppError::new(
@@ -441,7 +446,9 @@ pub async fn resolve_conflict(
         let path = std::fs::canonicalize(raw)
             .map_err(|_| AppError::new("a versão escolhida não está mais disponível"))?;
         if path.parent() != Some(folder.as_path()) {
-            return Err(AppError::new("a versão escolhida não está na pasta esperada"));
+            return Err(AppError::new(
+                "a versão escolhida não está na pasta esperada",
+            ));
         }
         let name = path
             .file_name()
@@ -472,26 +479,32 @@ pub async fn resolve_conflict(
             if let Ok(loser) = verify(&path2, LadoDoConflito::Local) {
                 move_to_backup(&loser, &backup_dir)?;
             }
-            std::fs::rename(&winner, &target)
-                .map_err(|error| AppError::new(format!("não foi possível restaurar o arquivo: {error}")))?;
+            std::fs::rename(&winner, &target).map_err(|error| {
+                AppError::new(format!("não foi possível restaurar o arquivo: {error}"))
+            })?;
         }
         "local" => {
             let winner = verify(&path2, LadoDoConflito::Local)?;
             if let Ok(loser) = verify(&path1, LadoDoConflito::Nuvem) {
                 move_to_backup(&loser, &backup_dir)?;
             }
-            std::fs::rename(&winner, &target)
-                .map_err(|error| AppError::new(format!("não foi possível restaurar o arquivo: {error}")))?;
+            std::fs::rename(&winner, &target).map_err(|error| {
+                AppError::new(format!("não foi possível restaurar o arquivo: {error}"))
+            })?;
         }
         _ => {
             let remote = verify(&path1, LadoDoConflito::Nuvem)?;
             let local = verify(&path2, LadoDoConflito::Local)?;
             let remote_target = unique_path(&folder, &variant_name(&base_name, "nuvem"));
             let local_target = unique_path(&folder, &variant_name(&base_name, "local"));
-            std::fs::rename(&remote, &remote_target)
-                .map_err(|error| AppError::new(format!("não foi possível renomear a versão da nuvem: {error}")))?;
-            std::fs::rename(&local, &local_target)
-                .map_err(|error| AppError::new(format!("não foi possível renomear a versão local: {error}")))?;
+            std::fs::rename(&remote, &remote_target).map_err(|error| {
+                AppError::new(format!(
+                    "não foi possível renomear a versão da nuvem: {error}"
+                ))
+            })?;
+            std::fs::rename(&local, &local_target).map_err(|error| {
+                AppError::new(format!("não foi possível renomear a versão local: {error}"))
+            })?;
         }
     }
 
@@ -521,10 +534,7 @@ pub async fn resolve_conflict(
 
 fn action_label(action: &str) -> &'static str {
     match action {
-        "remote" => crate::idioma::texto(
-            "mantida a versão da nuvem",
-            "kept the cloud version",
-        ),
+        "remote" => crate::idioma::texto("mantida a versão da nuvem", "kept the cloud version"),
         "local" => crate::idioma::texto("mantida a versão local", "kept the local version"),
         _ => crate::idioma::texto("mantidas as duas versões", "kept both versions"),
     }
@@ -582,12 +592,7 @@ fn unique_path(folder: &Path, name: &str) -> PathBuf {
 
 const TRASH_TTL_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
-fn collect_trash_items(
-    root: &Path,
-    dir: &Path,
-    cutoff_ms: u64,
-    items: &mut Vec<TrashItem>,
-) {
+fn collect_trash_items(root: &Path, dir: &Path, cutoff_ms: u64, items: &mut Vec<TrashItem>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -697,4 +702,3 @@ pub async fn empty_trash(state: State<'_, AppState>) -> AppResult<()> {
     }
     Ok(())
 }
-

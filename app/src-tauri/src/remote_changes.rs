@@ -52,9 +52,10 @@ impl Alcance {
                     return !caminhos.is_empty();
                 }
                 let prefixo = format!("{pasta}/");
-                caminhos.iter().map(|c| normalizar(c)).any(|caminho| {
-                    caminho == pasta || caminho.starts_with(&prefixo)
-                })
+                caminhos
+                    .iter()
+                    .map(|c| normalizar(c))
+                    .any(|caminho| caminho == pasta || caminho.starts_with(&prefixo))
             }
         }
     }
@@ -88,8 +89,10 @@ impl Arvore {
         if self.nos.len() >= MAX_NOS {
             self.nos.clear();
         }
-        self.nos
-            .insert(id.to_string(), (nome.to_string(), pai.map(ToString::to_string)));
+        self.nos.insert(
+            id.to_string(),
+            (nome.to_string(), pai.map(ToString::to_string)),
+        );
     }
 }
 
@@ -161,7 +164,12 @@ fn pagina_do_drive(body: &Value) -> Pagina {
         fim: texto(body, "newStartPageToken"),
         ..Pagina::default()
     };
-    for mudanca in body.get("changes").and_then(Value::as_array).into_iter().flatten() {
+    for mudanca in body
+        .get("changes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         let arquivo = mudanca.get("file");
         let removido = mudanca.get("removed").and_then(Value::as_bool) == Some(true);
         let id = texto(mudanca, "fileId");
@@ -189,19 +197,24 @@ fn pagina_do_onedrive(body: &Value) -> Pagina {
         fim: texto(body, "@odata.deltaLink"),
         ..Pagina::default()
     };
-    for item in body.get("value").and_then(Value::as_array).into_iter().flatten() {
+    for item in body
+        .get("value")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         let id = texto(item, "id");
         // O delta pode trazer um item apagado só com o id: não dá para dizer
         // em que pasta ele estava.
         let nome = texto(item, "name");
-        let pai = item
-            .get("parentReference")
-            .and_then(|p| texto(p, "id"));
+        let pai = item.get("parentReference").and_then(|p| texto(p, "id"));
         match (id, nome) {
             (Some(id), Some(nome)) => pagina.itens.push(ItemMudado { id, nome, pai }),
-            (Some(id), None) if item.get("root").is_some() => {
-                pagina.itens.push(ItemMudado { id, nome: String::new(), pai: None })
-            }
+            (Some(id), None) if item.get("root").is_some() => pagina.itens.push(ItemMudado {
+                id,
+                nome: String::new(),
+                pai: None,
+            }),
             _ => pagina.sem_local = true,
         }
     }
@@ -334,7 +347,12 @@ impl RemoteWatcher {
 
     /// Um pedido à API do provedor. Com 401, renova o token uma vez e repete.
     /// `None` para falha de rede, de autorização ou resposta que não é JSON.
-    async fn pedir(&mut self, conta: &Conta<'_>, url: &str, corpo: Option<&Value>) -> Option<Value> {
+    async fn pedir(
+        &mut self,
+        conta: &Conta<'_>,
+        url: &str,
+        corpo: Option<&Value>,
+    ) -> Option<Value> {
         let montar = |token: &str| {
             let pedido = match corpo {
                 Some(corpo) => conta.client.post(url).json(corpo),
@@ -405,7 +423,11 @@ impl RemoteWatcher {
     async fn check_drive(&mut self, conta: &Conta<'_>) -> Option<Alcance> {
         let Some(mut token) = self.tokens.get(conta.nome).cloned() else {
             let body = self
-                .pedir(conta, "https://www.googleapis.com/drive/v3/changes/startPageToken", None)
+                .pedir(
+                    conta,
+                    "https://www.googleapis.com/drive/v3/changes/startPageToken",
+                    None,
+                )
                 .await?;
             let inicio = texto(&body, "startPageToken")?;
             self.tokens.insert(conta.nome.to_string(), inicio);
@@ -433,15 +455,21 @@ impl RemoteWatcher {
         let arquivo = |id: &str| {
             format!("https://www.googleapis.com/drive/v3/files/{id}?fields=id,name,parents")
         };
-        self.localizar(conta, paginas, "https://www.googleapis.com/drive/v3/files/root?fields=id", arquivo, |body| {
-            let pai = body
-                .get("parents")
-                .and_then(Value::as_array)
-                .and_then(|pais| pais.first())
-                .and_then(Value::as_str)
-                .map(ToString::to_string);
-            Some((texto(body, "name")?, pai))
-        })
+        self.localizar(
+            conta,
+            paginas,
+            "https://www.googleapis.com/drive/v3/files/root?fields=id",
+            arquivo,
+            |body| {
+                let pai = body
+                    .get("parents")
+                    .and_then(Value::as_array)
+                    .and_then(|pais| pais.first())
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string);
+                Some((texto(body, "name")?, pai))
+            },
+        )
         .await
     }
 
@@ -511,10 +539,7 @@ impl RemoteWatcher {
             return Some(Alcance::Conta);
         }
 
-        let raiz_conhecida = self
-            .arvores
-            .get(conta.nome)
-            .and_then(|a| a.raiz.clone());
+        let raiz_conhecida = self.arvores.get(conta.nome).and_then(|a| a.raiz.clone());
         if raiz_conhecida.is_none() {
             let Some(raiz) = self
                 .pedir(conta, url_da_raiz, None)
@@ -689,7 +714,10 @@ mod tests {
         let mudou = Alcance::Caminhos(vec!["Documentos/Contratos/nota.txt".to_string()]);
         assert!(mudou.afeta("Documentos"));
         assert!(mudou.afeta("/Documentos/Contratos/"));
-        assert!(mudou.afeta("documentos/contratos"), "OneDrive/Dropbox não diferenciam maiúsculas");
+        assert!(
+            mudou.afeta("documentos/contratos"),
+            "OneDrive/Dropbox não diferenciam maiúsculas"
+        );
         assert!(mudou.afeta(""), "a pasta da conta inteira contém tudo");
         assert!(!mudou.afeta("Fotos"));
         assert!(!mudou.afeta("Documentos/Outra"));
@@ -742,9 +770,15 @@ mod tests {
             caminho_de("N", "nota.txt", Some("X"), &arvore),
             Passo::Caminho("Documentos/Contratos/nota.txt".to_string())
         );
-        assert_eq!(caminho_de("R", "", None, &arvore), Passo::Caminho(String::new()));
+        assert_eq!(
+            caminho_de("R", "", None, &arvore),
+            Passo::Caminho(String::new())
+        );
         // Sem pai (compartilhado comigo): fora de qualquer pasta sincronizada.
-        assert_eq!(caminho_de("S", "de outra pessoa", None, &arvore), Passo::Fora);
+        assert_eq!(
+            caminho_de("S", "de outra pessoa", None, &arvore),
+            Passo::Fora
+        );
         // Ciclo no cache não prende.
         arvore.guardar("L1", "a", Some("L2"));
         arvore.guardar("L2", "b", Some("L1"));
@@ -801,7 +835,10 @@ mod tests {
             "value": [{ "id": "Q", "deleted": { "state": "deleted" } }]
         }));
         assert!(apagado.sem_local);
-        assert_eq!(apagado.continua.as_deref(), Some("https://graph.microsoft.com/next"));
+        assert_eq!(
+            apagado.continua.as_deref(),
+            Some("https://graph.microsoft.com/next")
+        );
     }
 
     /// Provedor de mentira em `127.0.0.1`: responde por caminho e conta os
@@ -811,7 +848,9 @@ mod tests {
     ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let ouvinte = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let ouvinte = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let porta = ouvinte.local_addr().unwrap().port();
         let pedidos = std::sync::Arc::new(AtomicUsize::new(0));
         let contador = pedidos.clone();
@@ -852,8 +891,14 @@ mod tests {
         use std::sync::atomic::Ordering;
         let (base, pedidos) = provedor_de_mentira(vec![
             ("/raiz", r#"{"id":"R"}"#),
-            ("/item/D", r#"{"id":"D","name":"Documentos","parents":["R"]}"#),
-            ("/item/C", r#"{"id":"C","name":"Contratos","parents":["D"]}"#),
+            (
+                "/item/D",
+                r#"{"id":"D","name":"Documentos","parents":["R"]}"#,
+            ),
+            (
+                "/item/C",
+                r#"{"id":"C","name":"Contratos","parents":["D"]}"#,
+            ),
         ])
         .await;
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
@@ -883,11 +928,19 @@ mod tests {
 
         let mut watcher = RemoteWatcher::default();
         let alcance = watcher
-            .localizar(&conta, vec![pagina("N", "nota.txt", "C")], &url_raiz, url_item, ler)
+            .localizar(
+                &conta,
+                vec![pagina("N", "nota.txt", "C")],
+                &url_raiz,
+                url_item,
+                ler,
+            )
             .await;
         assert_eq!(
             alcance,
-            Some(Alcance::Caminhos(vec!["Documentos/Contratos/nota.txt".to_string()]))
+            Some(Alcance::Caminhos(vec![
+                "Documentos/Contratos/nota.txt".to_string()
+            ]))
         );
         // raiz + Contratos + Documentos
         assert_eq!(pedidos.load(Ordering::SeqCst), 3);
@@ -896,17 +949,31 @@ mod tests {
 
         // Segunda mudança na mesma pasta: tudo vem do cache.
         let alcance = watcher
-            .localizar(&conta, vec![pagina("M", "outra.txt", "C")], &url_raiz, url_item, ler)
+            .localizar(
+                &conta,
+                vec![pagina("M", "outra.txt", "C")],
+                &url_raiz,
+                url_item,
+                ler,
+            )
             .await;
         assert_eq!(
             alcance,
-            Some(Alcance::Caminhos(vec!["Documentos/Contratos/outra.txt".to_string()]))
+            Some(Alcance::Caminhos(vec![
+                "Documentos/Contratos/outra.txt".to_string()
+            ]))
         );
         assert_eq!(pedidos.load(Ordering::SeqCst), 3);
 
         // Pasta que o provedor não encontra: não dá para saber onde, vale a conta.
         let alcance = watcher
-            .localizar(&conta, vec![pagina("Z", "z.txt", "SUMIU")], &url_raiz, url_item, ler)
+            .localizar(
+                &conta,
+                vec![pagina("Z", "z.txt", "SUMIU")],
+                &url_raiz,
+                url_item,
+                ler,
+            )
             .await;
         assert_eq!(alcance, Some(Alcance::Conta));
 

@@ -15,9 +15,8 @@ use tokio::net::TcpListener;
 use crate::login_comum::PRAZO_DO_NAVEGADOR;
 use crate::login_comum::{
     agora_em_segundos, campo, campos_da_consulta, cancelada, codificar, consulta_do_pedido,
-    desafio_pkce, falha,
-    ler_pedido, limpar_cancelamento, motivo, pagina_de_erro, pagina_de_sucesso, responder, rfc3339,
-    sorteio,
+    desafio_pkce, falha, ler_pedido, limpar_cancelamento, motivo, pagina_de_erro,
+    pagina_de_sucesso, responder, rfc3339, sorteio,
 };
 
 const PORTA: u16 = 53682;
@@ -249,7 +248,9 @@ async fn esperar_codigo(ouvintes: Vec<TcpListener>, estado: &str) -> AppResult<S
     }
 }
 
-async fn receber(ouvintes: &[TcpListener]) -> AppResult<(tokio::net::TcpStream, std::net::SocketAddr)> {
+async fn receber(
+    ouvintes: &[TcpListener],
+) -> AppResult<(tokio::net::TcpStream, std::net::SocketAddr)> {
     match ouvintes.len() {
         0 => Err(falha(
             "não há porta aberta para receber a autorização.",
@@ -427,7 +428,10 @@ mod tests {
                 pedido.contains("redirect_uri=http%3A%2F%2Flocalhost%3A53682%2F"),
                 "{pedido}"
             );
-            assert!(pedido.contains("code_verifier=verificador_teste"), "{pedido}");
+            assert!(
+                pedido.contains("code_verifier=verificador_teste"),
+                "{pedido}"
+            );
             let resposta = format!(
                 "HTTP/1.1 {codigo_http} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{corpo}",
                 corpo.len()
@@ -461,7 +465,10 @@ mod tests {
         assert!(endereco.contains("response_type=code"), "{endereco}");
         assert!(endereco.contains("token_access_type=offline"), "{endereco}");
         assert!(endereco.contains("state=estado123"), "{endereco}");
-        assert!(endereco.contains("code_challenge_method=S256"), "{endereco}");
+        assert!(
+            endereco.contains("code_challenge_method=S256"),
+            "{endereco}"
+        );
         assert!(
             endereco.contains(&format!("code_challenge={}", codificar(&desafio))),
             "{endereco}"

@@ -19,10 +19,7 @@ use notify::{Event, EventKind, RecursiveMode, Watcher};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::{
-        atomic::Ordering,
-        Arc, Mutex,
-    },
+    sync::{atomic::Ordering, Arc, Mutex},
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, Manager};
@@ -326,13 +323,11 @@ pub fn spawn(app: AppHandle) {
         let shared = Arc::new(Shared::default());
         let callback_shared = shared.clone();
 
-        let mut watcher = match notify::recommended_watcher(
-            move |result: notify::Result<Event>| {
-                if let Ok(event) = result {
-                    handle_event(&callback_shared, event);
-                }
-            },
-        ) {
+        let mut watcher = match notify::recommended_watcher(move |result: notify::Result<Event>| {
+            if let Ok(event) = result {
+                handle_event(&callback_shared, event);
+            }
+        }) {
             Ok(watcher) => watcher,
             Err(error) => {
                 // Sem observador o app continua funcionando: o intervalo ainda
@@ -593,13 +588,21 @@ mod tests {
 
         // Passada a espera, tenta de novo, sem repetir o aviso.
         let antes = Instant::now().checked_sub(RETRY_WATCH).unwrap();
-        shared.watch_failed.lock().unwrap().insert(grande.clone(), antes);
+        shared
+            .watch_failed
+            .lock()
+            .unwrap()
+            .insert(grande.clone(), antes);
         assert!(sync_watches(&mut watcher, &shared, &wanted).is_empty());
         assert_eq!(watcher.watches.iter().filter(|p| **p == grande).count(), 2);
 
         // Com o limite aumentado, a pasta passa a ser observada e sai das falhas.
         watcher.cheias.clear();
-        shared.watch_failed.lock().unwrap().insert(grande.clone(), antes);
+        shared
+            .watch_failed
+            .lock()
+            .unwrap()
+            .insert(grande.clone(), antes);
         assert!(sync_watches(&mut watcher, &shared, &wanted).is_empty());
         assert!(shared.watched.lock().unwrap().contains_key(&grande));
         assert!(shared.watch_failed.lock().unwrap().is_empty());
@@ -670,12 +673,21 @@ mod tests {
     #[test]
     fn edicao_do_usuario_no_meio_da_rodada_pede_outra() {
         let escritas = vec!["/home/ana/Brisa/sub/novo.txt".to_string()];
-        let misturado = durante(&["/home/ana/Brisa/sub/novo.txt", "/home/ana/Brisa/relatorio.docx"]);
+        let misturado = durante(&[
+            "/home/ana/Brisa/sub/novo.txt",
+            "/home/ana/Brisa/relatorio.docx",
+        ]);
         assert!(sobrou_mudanca(&misturado, Some(&escritas)));
         // Sem o log do rclone não dá para provar que foi ele.
-        assert!(sobrou_mudanca(&durante(&["/home/ana/Brisa/sub/novo.txt"]), None));
+        assert!(sobrou_mudanca(
+            &durante(&["/home/ana/Brisa/sub/novo.txt"]),
+            None
+        ));
         // Rodada que não escreveu nada: qualquer evento é do usuário.
-        assert!(sobrou_mudanca(&durante(&["/home/ana/Brisa/a.txt"]), Some(&[])));
+        assert!(sobrou_mudanca(
+            &durante(&["/home/ana/Brisa/a.txt"]),
+            Some(&[])
+        ));
         let cheio = Durante {
             caminhos: vec![],
             transbordou: true,
@@ -698,7 +710,10 @@ mod tests {
         shared.mark_dirty("p", Path::new("/home/ana/Brisa/relatorio.docx"));
         shared.syncing.lock().unwrap().clear();
         shared.terminou("p", Some(&["/home/ana/Brisa/sub/novo.txt".to_string()]));
-        assert!(shared.dirty_for("p").is_some(), "a edição do usuário ficou para trás");
+        assert!(
+            shared.dirty_for("p").is_some(),
+            "a edição do usuário ficou para trás"
+        );
         assert!(shared.durante.lock().unwrap().is_empty());
     }
 

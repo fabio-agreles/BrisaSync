@@ -61,8 +61,14 @@ pub fn validar_proxy(proxy: &str) -> Result<(), String> {
     })?;
     if !matches!(url.scheme(), "http" | "https") {
         return Err(crate::idioma::escolhe(
-            format!("proxy {}:// não é suportado; use http:// ou https://", url.scheme()),
-            format!("{}:// proxies are not supported; use http:// or https://", url.scheme()),
+            format!(
+                "proxy {}:// não é suportado; use http:// ou https://",
+                url.scheme()
+            ),
+            format!(
+                "{}:// proxies are not supported; use http:// or https://",
+                url.scheme()
+            ),
         ));
     }
     if url.host_str().unwrap_or_default().is_empty() {

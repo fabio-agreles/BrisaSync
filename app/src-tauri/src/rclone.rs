@@ -213,7 +213,12 @@ impl Rclone {
             if let Some(local) = std::env::var_os("LOCALAPPDATA") {
                 for produto in ["BrisaSync"] {
                     candidates.push(PathBuf::from(&local).join(produto).join(RCLONE));
-                    candidates.push(PathBuf::from(&local).join("Programs").join(produto).join(RCLONE));
+                    candidates.push(
+                        PathBuf::from(&local)
+                            .join("Programs")
+                            .join(produto)
+                            .join(RCLONE),
+                    );
                 }
             }
         }
@@ -238,8 +243,10 @@ impl Rclone {
         command.arg("version").sem_console();
         let output = command.output().await.ok()?;
         let text = String::from_utf8_lossy(&output.stdout);
-        text.lines()
-            .find_map(|line| line.strip_prefix("rclone v").map(|rest| format!("v{}", rest.trim())))
+        text.lines().find_map(|line| {
+            line.strip_prefix("rclone v")
+                .map(|rest| format!("v{}", rest.trim()))
+        })
     }
 
     pub async fn is_running(&self) -> bool {
@@ -267,8 +274,11 @@ impl Rclone {
         }
 
         let binary = self.binary().await?;
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0))
-            .map_err(|error| AppError::new(format!("não foi possível reservar uma porta local: {error}")))?;
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(|error| {
+            AppError::new(format!(
+                "não foi possível reservar uma porta local: {error}"
+            ))
+        })?;
         let port = listener
             .local_addr()
             .map_err(|error| AppError::new(format!("porta local inválida: {error}")))?
@@ -335,14 +345,21 @@ impl Rclone {
         }
         // Sem console piscando no Windows (o rclone roda escondido a vida toda).
         command.sem_console();
-        let mut child = command
-            .spawn()
-            .map_err(|error| AppError::new(format!("não foi possível iniciar o rclone: {error}")))?;
+        let mut child = command.spawn().map_err(|error| {
+            AppError::new(format!("não foi possível iniciar o rclone: {error}"))
+        })?;
 
         let mut ready = false;
         for _ in 0..40 {
             if self
-                .call_at(port, &usuario, &senha, "core/version", json!({}), Duration::from_secs(2))
+                .call_at(
+                    port,
+                    &usuario,
+                    &senha,
+                    "core/version",
+                    json!({}),
+                    Duration::from_secs(2),
+                )
                 .await
                 .is_ok()
             {
@@ -377,7 +394,9 @@ impl Rclone {
     pub async fn call(&self, method: &str, params: Value, timeout: Duration) -> AppResult<Value> {
         let atual = {
             let guard = self.inner.daemon.lock().await;
-            guard.as_ref().map(|daemon| (daemon.port, daemon.credenciais()))
+            guard
+                .as_ref()
+                .map(|daemon| (daemon.port, daemon.credenciais()))
         };
         let (port, (usuario, senha)) =
             atual.ok_or_else(|| AppError::new("motor de sincronização não está em execução"))?;
@@ -485,7 +504,14 @@ mod tests {
 
         let rclone = Rclone::new();
         let _ = rclone
-            .call_at(port, "brisasync", "segredo", "core/version", json!({}), Duration::from_secs(5))
+            .call_at(
+                port,
+                "brisasync",
+                "segredo",
+                "core/version",
+                json!({}),
+                Duration::from_secs(5),
+            )
             .await;
         let requisicao = servidor.await.expect("servidor");
 
@@ -520,7 +546,10 @@ mod tests {
             .call("core/version", json!({}), Duration::from_secs(10))
             .await
             .expect("daemon respondeu com autenticação");
-        assert!(versao.get("version").is_some(), "resposta inesperada: {versao}");
+        assert!(
+            versao.get("version").is_some(),
+            "resposta inesperada: {versao}"
+        );
 
         let sem_auth = reqwest::Client::new()
             .post(format!("http://127.0.0.1:{porta}/core/version"))

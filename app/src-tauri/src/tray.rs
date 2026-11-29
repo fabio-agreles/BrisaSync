@@ -1,6 +1,6 @@
 use std::{
     path::PathBuf,
-    sync::atomic::{AtomicBool, AtomicU8, AtomicU16, Ordering},
+    sync::atomic::{AtomicBool, AtomicU16, AtomicU8, Ordering},
 };
 use tauri::{
     image::Image,
@@ -129,7 +129,11 @@ fn aplicar(app: &AppHandle, escuro: bool, estado: Estado) {
 /// branco no escuro).
 pub fn apply_theme(app: &AppHandle, escuro: bool) {
     ESCURO.store(escuro, Ordering::Relaxed);
-    aplicar(app, escuro, Estado::de_u8(ESTADO_U8.load(Ordering::Relaxed)));
+    aplicar(
+        app,
+        escuro,
+        Estado::de_u8(ESTADO_U8.load(Ordering::Relaxed)),
+    );
 }
 
 /// Troca o ícone conforme o estado da sincronização, mantendo o tema.

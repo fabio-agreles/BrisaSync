@@ -233,7 +233,13 @@ pub async fn connect_account(
             .await
             .ok()
             .and_then(|dump| dump.get(&account_name).cloned())
-            .map(|config| !config.get("drive_id").and_then(Value::as_str).unwrap_or_default().is_empty())
+            .map(|config| {
+                !config
+                    .get("drive_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .is_empty()
+            })
             .unwrap_or(false);
         if !pronto {
             return Err(AppError::new(
@@ -294,7 +300,11 @@ pub async fn delete_account(
     state.rclone.ensure().await?;
     state
         .rclone
-        .call("config/delete", json!({ "name": account }), Duration::from_secs(20))
+        .call(
+            "config/delete",
+            json!({ "name": account }),
+            Duration::from_secs(20),
+        )
         .await?;
 
     limpar_cache_da_conta(&state, &account).await;
@@ -426,7 +436,11 @@ pub(super) async fn email_do_onedrive(token: &Value) -> Option<String> {
 
     // (endereço, campos do `$select`, o e-mail está no dono do drive?)
     let pedidos = [
-        ("https://graph.microsoft.com/v1.0/me", "mail,userPrincipalName", false),
+        (
+            "https://graph.microsoft.com/v1.0/me",
+            "mail,userPrincipalName",
+            false,
+        ),
         ("https://graph.microsoft.com/v1.0/me/drive", "owner", true),
     ];
 
@@ -460,17 +474,22 @@ pub(super) async fn email_do_onedrive(token: &Value) -> Option<String> {
 /// `{"mail":"ana@outlook.com"}` (conta pessoal) ou
 /// `{"userPrincipalName":"ana@contoso.com"}` (conta de empresa).
 pub(super) fn email_do_usuario(corpo: &Value) -> Option<String> {
-    ["mail", "userPrincipalName"]
-        .iter()
-        .find_map(|chave| corpo.get(*chave).and_then(Value::as_str).and_then(email_valido))
+    ["mail", "userPrincipalName"].iter().find_map(|chave| {
+        corpo
+            .get(*chave)
+            .and_then(Value::as_str)
+            .and_then(email_valido)
+    })
 }
 
 /// `{"owner":{"user":{"email":"ana@outlook.com"}}}` → `Some("ana@outlook.com")`.
 pub(super) fn email_do_dono(corpo: &Value) -> Option<String> {
     let dono = corpo.get("owner")?.get("user")?;
-    ["email", "userPrincipalName"]
-        .iter()
-        .find_map(|chave| dono.get(*chave).and_then(Value::as_str).and_then(email_valido))
+    ["email", "userPrincipalName"].iter().find_map(|chave| {
+        dono.get(*chave)
+            .and_then(Value::as_str)
+            .and_then(email_valido)
+    })
 }
 
 /// Sem `@` não é e-mail: melhor nada do que lixo no cartão.
@@ -564,7 +583,11 @@ pub(super) async fn ler_cota(
     for tentativa in 0..2 {
         match state
             .rclone
-            .call("operations/about", parametros.clone(), Duration::from_secs(25))
+            .call(
+                "operations/about",
+                parametros.clone(),
+                Duration::from_secs(25),
+            )
             .await
         {
             Ok(value) => {
@@ -645,7 +668,10 @@ pub(crate) async fn completar_onedrive(state: &AppState, name: &str) -> AppResul
 
 /// Que resposta dar a cada pergunta da configuração do OneDrive.
 pub(super) fn resposta_para(opcao: &Value) -> Option<String> {
-    let nome = opcao.get("Name").and_then(Value::as_str).unwrap_or_default();
+    let nome = opcao
+        .get("Name")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     let exemplos: Vec<&Value> = opcao
         .get("Examples")
         .and_then(Value::as_array)

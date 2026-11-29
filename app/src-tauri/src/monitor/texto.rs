@@ -270,11 +270,11 @@ pub(crate) fn formatar_status_sincronizando(snap: &Snapshot) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        barrou_exclusoes, clean_error, escritas_locais, file_changes, formatar_status_sincronizando, formatar_velocidade,
-        friendly_error, moved_anything, needs_resync, precisa_reparar_onedrive, relativo,
+        barrou_exclusoes, clean_error, escritas_locais, file_changes,
+        formatar_status_sincronizando, formatar_velocidade, friendly_error, moved_anything,
+        needs_resync, precisa_reparar_onedrive, relativo,
     };
     use crate::models::{FileChange, Snapshot, Transfer};
-
 
     fn mudanca(nome: &str, action: &str) -> FileChange {
         FileChange {
@@ -315,8 +315,14 @@ mod tests {
 
     #[test]
     fn caminho_fica_relativo_a_pasta() {
-        assert_eq!(relativo("/home/ana/Brisa/sub/a.txt", "/home/ana/Brisa/"), "sub/a.txt");
-        assert_eq!(relativo("gdrive:Documentos/a.txt", "gdrive:Documentos"), "a.txt");
+        assert_eq!(
+            relativo("/home/ana/Brisa/sub/a.txt", "/home/ana/Brisa/"),
+            "sub/a.txt"
+        );
+        assert_eq!(
+            relativo("gdrive:Documentos/a.txt", "gdrive:Documentos"),
+            "a.txt"
+        );
         // Base sem o nome do remote: recorta pelo caminho do perfil.
         assert_eq!(relativo("gdrive:Documentos/a.txt", "Documentos"), "a.txt");
         // Fora da base (não deveria acontecer) mantém o caminho como veio.
@@ -402,7 +408,9 @@ mod tests {
 
     #[test]
     fn formatacao_de_velocidade_cobre_escalas_e_idioma() {
-        let _trava = crate::idioma::TRAVA.lock().unwrap_or_else(|e| e.into_inner());
+        let _trava = crate::idioma::TRAVA
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         crate::idioma::definir("pt");
         assert_eq!(formatar_velocidade(0.0), None);
         assert_eq!(formatar_velocidade(-10.0), None);
@@ -426,7 +434,9 @@ mod tests {
 
     #[test]
     fn formatacao_de_status_sincronizando() {
-        let _trava = crate::idioma::TRAVA.lock().unwrap_or_else(|e| e.into_inner());
+        let _trava = crate::idioma::TRAVA
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         crate::idioma::definir("pt");
 
         // Sem dados de velocidade ou progresso

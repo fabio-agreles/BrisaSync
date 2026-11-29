@@ -193,7 +193,11 @@ pub(crate) fn pagina(titulo: &str, texto: &str, cor: &str) -> String {
 </body>
 </html>
 "#,
-        idioma = if crate::idioma::ingles() { "en" } else { "pt-BR" },
+        idioma = if crate::idioma::ingles() {
+            "en"
+        } else {
+            "pt-BR"
+        },
         titulo = escapar(titulo),
         marca = escapar(marca),
         texto = escapar(texto),
@@ -326,8 +330,7 @@ pub(crate) fn desafio_pkce(verificador: &str) -> String {
 }
 
 fn base64url_sem_padding(bytes: &[u8]) -> String {
-    const ALFABETO: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    const ALFABETO: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut saida = String::with_capacity((bytes.len() * 4).div_ceil(3));
     for bloco in bytes.chunks(3) {
         let b0 = bloco[0] as u32;

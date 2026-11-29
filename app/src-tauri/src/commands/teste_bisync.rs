@@ -318,9 +318,18 @@ async fn exclusoes_barradas_so_passam_com_confirmacao() {
     assert!(!local.join("a.txt").exists());
 
     let status = rodar(&rclone, params(false, true), &workdir).await;
-    assert_eq!(status["success"], true, "rodada confirmada falhou: {status}");
-    assert!(!nuvem.join("a.txt").exists(), "a exclusão não chegou à nuvem");
-    assert!(!nuvem.join("b.txt").exists(), "a exclusão não chegou à nuvem");
+    assert_eq!(
+        status["success"], true,
+        "rodada confirmada falhou: {status}"
+    );
+    assert!(
+        !nuvem.join("a.txt").exists(),
+        "a exclusão não chegou à nuvem"
+    );
+    assert!(
+        !nuvem.join("b.txt").exists(),
+        "a exclusão não chegou à nuvem"
+    );
     assert!(nuvem.join("c.txt").is_file());
     assert!(!local.join("a.txt").exists(), "o arquivo apagado voltou");
 
@@ -381,8 +390,14 @@ async fn ressincronizacao_mantem_a_versao_mais_nova() {
 
     let status = rodar(&rclone, params(), &workdir).await;
     assert_eq!(status["success"], true, "segundo resync falhou: {status}");
-    assert_eq!(fs::read_to_string(local.join("nota.txt")).unwrap(), "edição local");
-    assert_eq!(fs::read_to_string(nuvem.join("nota.txt")).unwrap(), "edição local");
+    assert_eq!(
+        fs::read_to_string(local.join("nota.txt")).unwrap(),
+        "edição local"
+    );
+    assert_eq!(
+        fs::read_to_string(nuvem.join("nota.txt")).unwrap(),
+        "edição local"
+    );
 
     rclone.stop().await;
     for dir in [&nuvem, &local, &lixeira, &workdir] {
@@ -439,19 +454,24 @@ async fn eventos_do_bisync_real_sao_reconhecidos_pelo_log() {
 
     // Mudanças só na nuvem: a próxima rodada escreve na pasta local.
     for i in 0..20 {
-        escrever(&nuvem, &format!("Nova/sub/arquivo{i}.txt"), &"conteúdo ".repeat(2000));
+        escrever(
+            &nuvem,
+            &format!("Nova/sub/arquivo{i}.txt"),
+            &"conteúdo ".repeat(2000),
+        );
     }
     escrever(&nuvem, "fica.txt", "mudou na nuvem, ficou maior");
     fs::remove_file(nuvem.join("vai-sumir.txt")).unwrap();
 
     let eventos: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
     let coletor = eventos.clone();
-    let mut watcher = notify::recommended_watcher(move |resultado: notify::Result<notify::Event>| {
-        if let Ok(evento) = resultado {
-            coletor.lock().unwrap().extend(evento.paths);
-        }
-    })
-    .unwrap();
+    let mut watcher =
+        notify::recommended_watcher(move |resultado: notify::Result<notify::Event>| {
+            if let Ok(evento) = resultado {
+                coletor.lock().unwrap().extend(evento.paths);
+            }
+        })
+        .unwrap();
     watcher.watch(&local, RecursiveMode::Recursive).unwrap();
 
     let status = rodar(&rclone, params(false), &workdir).await;

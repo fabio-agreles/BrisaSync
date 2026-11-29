@@ -106,7 +106,9 @@ pub(crate) fn abrir_no_sistema<P: AsRef<std::path::Path>>(path: P) -> std::io::R
     let program = "xdg-open";
     let mut command = std::process::Command::new(program);
     #[cfg(target_os = "linux")]
-    command.env_remove("LD_LIBRARY_PATH").env_remove("LD_PRELOAD");
+    command
+        .env_remove("LD_LIBRARY_PATH")
+        .env_remove("LD_PRELOAD");
     command.arg(path.as_ref()).sem_console();
     command.spawn().map(|_| ())
 }
@@ -295,11 +297,19 @@ pub(super) fn montar_relatorio(ctx: &ContextoRelatorio<'_>) -> String {
     }
     texto.push_str(&format!("\nContas ({})\n", contas.len()));
     for conta in contas {
-        texto.push_str(&format!("- {} ({})\n", conta.name, provider_label(&conta.provider)));
+        texto.push_str(&format!(
+            "- {} ({})\n",
+            conta.name,
+            provider_label(&conta.provider)
+        ));
     }
     texto.push_str(&format!("\nPastas ({})\n", profiles.len()));
     for perfil in profiles {
-        let estado = if perfil.enabled { "ligada" } else { "desligada" };
+        let estado = if perfil.enabled {
+            "ligada"
+        } else {
+            "desligada"
+        };
         texto.push_str(&format!(
             "- {}:{} -> {} [{estado}]\n",
             perfil.account, perfil.remote_path, perfil.local_path
@@ -321,7 +331,11 @@ pub(super) fn montar_relatorio(ctx: &ContextoRelatorio<'_>) -> String {
     ));
     texto.push_str(&format!(
         "- notificações: {}\n",
-        if settings.notifications { "sim" } else { "não" }
+        if settings.notifications {
+            "sim"
+        } else {
+            "não"
+        }
     ));
     texto.push_str(&format!(
         "- banda: subir '{}', descer '{}'\n",
@@ -341,10 +355,17 @@ pub(super) fn montar_relatorio(ctx: &ContextoRelatorio<'_>) -> String {
             "continua na bandeja"
         }
     ));
-    texto.push_str(&format!("- regras de ignorar: {}\n", settings.ignore_rules.len()));
+    texto.push_str(&format!(
+        "- regras de ignorar: {}\n",
+        settings.ignore_rules.len()
+    ));
     texto.push_str(&format!(
         "- conversão de docs Google: {}, symlinks: {}\n",
-        if settings.docs_conversion { "sim" } else { "não" },
+        if settings.docs_conversion {
+            "sim"
+        } else {
+            "não"
+        },
         if settings.symlinks { "sim" } else { "não" }
     ));
     let credenciais = oauth::efetivas((&settings.drive_client_id, &settings.drive_client_secret));
@@ -459,11 +480,16 @@ pub async fn check_update() -> AppResult<Option<UpdateInfo>> {
     let resposta = cliente
         .get(URL)
         // A API do GitHub recusa requisição sem User-Agent.
-        .header("User-Agent", format!("BrisaSync/{}", env!("CARGO_PKG_VERSION")))
+        .header(
+            "User-Agent",
+            format!("BrisaSync/{}", env!("CARGO_PKG_VERSION")),
+        )
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
-        .map_err(|erro| AppError::new(format!("não foi possível consultar a atualização: {erro}")))?;
+        .map_err(|erro| {
+            AppError::new(format!("não foi possível consultar a atualização: {erro}"))
+        })?;
 
     if !resposta.status().is_success() {
         return Ok(None);
@@ -515,7 +541,10 @@ fn escolher_asset_da_release(assets: &[Value]) -> Option<(String, String)> {
 
 fn escolher_asset_por_sufixo(assets: &[Value], sufixo: &str) -> Option<(String, String)> {
     for asset in assets {
-        let name = asset.get("name").and_then(Value::as_str).unwrap_or_default();
+        let name = asset
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         let url = asset
             .get("browser_download_url")
             .and_then(Value::as_str)
@@ -534,11 +563,7 @@ fn url_de_atualizacao_valida(url: &str) -> bool {
 
 /// Baixa o pacote da nova versão e inicia a instalação (ou abre o instalador).
 #[tauri::command]
-pub async fn install_update(
-    app: AppHandle,
-    url: String,
-    file_name: String,
-) -> AppResult<String> {
+pub async fn install_update(app: AppHandle, url: String, file_name: String) -> AppResult<String> {
     if !url_de_atualizacao_valida(&url) {
         return Err(AppError::new("endereço de atualização não permitido"));
     }
@@ -553,7 +578,9 @@ pub async fn install_update(
                 update
                     .download_and_install(|_, _| {}, || {})
                     .await
-                    .map_err(|erro| AppError::new(format!("falha ao instalar atualização: {erro}")))?;
+                    .map_err(|erro| {
+                        AppError::new(format!("falha ao instalar atualização: {erro}"))
+                    })?;
                 app.restart();
             }
         }
@@ -566,7 +593,10 @@ pub async fn install_update(
 
     let resposta = cliente
         .get(&url)
-        .header("User-Agent", format!("BrisaSync/{}", env!("CARGO_PKG_VERSION")))
+        .header(
+            "User-Agent",
+            format!("BrisaSync/{}", env!("CARGO_PKG_VERSION")),
+        )
         .send()
         .await
         .map_err(|erro| AppError::new(format!("não foi possível baixar a atualização: {erro}")))?;
@@ -597,9 +627,9 @@ pub async fn install_update(
 
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new(&dest)
-            .spawn()
-            .map_err(|erro| AppError::new(format!("não foi possível abrir o instalador: {erro}")))?;
+        std::process::Command::new(&dest).spawn().map_err(|erro| {
+            AppError::new(format!("não foi possível abrir o instalador: {erro}"))
+        })?;
         app.exit(0);
     }
 

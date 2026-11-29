@@ -124,10 +124,7 @@ impl AppState {
     /// Reserva a pasta para um novo pedido. `false` significa que já existe um
     /// pedido em preparação para ela.
     pub async fn begin_start(&self, profile_id: &str) -> bool {
-        self.starting
-            .lock()
-            .await
-            .insert(profile_id.to_string())
+        self.starting.lock().await.insert(profile_id.to_string())
     }
 
     pub async fn end_start(&self, profile_id: &str) {
@@ -247,7 +244,13 @@ impl AppState {
         let _ = std::fs::write(self.arquivo_do_aviso(), b"1");
     }
 
-    pub async fn push_activity(&self, kind: &str, title: &str, detail: &str, profile: Option<&str>) {
+    pub async fn push_activity(
+        &self,
+        kind: &str,
+        title: &str,
+        detail: &str,
+        profile: Option<&str>,
+    ) {
         self.push_activity_with_files(kind, title, detail, profile, Vec::new())
             .await;
     }
@@ -256,7 +259,10 @@ impl AppState {
     /// sobreviva ao fechamento do app.
     pub async fn clear_activity(&self) {
         self.activity.lock().await.clear();
-        write_json(&self.dir.join("activity.json"), &Vec::<ActivityEntry>::new());
+        write_json(
+            &self.dir.join("activity.json"),
+            &Vec::<ActivityEntry>::new(),
+        );
     }
 
     /// Mesma atividade de `push_activity`, com a lista de arquivos que mudaram.
@@ -523,11 +529,9 @@ mod tests {
         let path = dir.join("settings.json");
 
         let bom = Settings {
-
             sync_interval_min: 15,
 
             ..Settings::default()
-
         };
         write_json(&path, &bom);
         // Segunda gravação: a versão anterior passa a existir como `.bak`.
@@ -627,9 +631,16 @@ mod tests {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         write_json(&path, &Settings::default());
 
-        let modo = |p: &std::path::Path| std::fs::metadata(p).expect("arquivo").permissions().mode() & 0o777;
+        let modo = |p: &std::path::Path| {
+            std::fs::metadata(p).expect("arquivo").permissions().mode() & 0o777
+        };
         assert_eq!(modo(&path), 0o600, "modo {:o}", modo(&path));
-        assert_eq!(modo(&super::backup_de(&path)), 0o600, "bak {:o}", modo(&super::backup_de(&path)));
+        assert_eq!(
+            modo(&super::backup_de(&path)),
+            0o600,
+            "bak {:o}",
+            modo(&super::backup_de(&path))
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

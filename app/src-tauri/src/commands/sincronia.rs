@@ -83,7 +83,11 @@ pub(super) fn contar_itens_locais(dir: &Path) -> usize {
 
 /// Conta quantos itens existem no topo da pasta remota. `None` quando não deu
 /// para saber (sem rede, por exemplo) — nesse caso a trava não opina.
-pub(super) async fn contar_itens_remotos(state: &AppState, account: &str, remote: &str) -> Option<usize> {
+pub(super) async fn contar_itens_remotos(
+    state: &AppState,
+    account: &str,
+    remote: &str,
+) -> Option<usize> {
     let resposta = state
         .rclone
         .call(
@@ -197,8 +201,7 @@ pub(super) async fn start_profile_with(
     if !state.begin_start(id).await {
         return Ok(snapshot(state).await);
     }
-    let result =
-        start_profile_inner(state, id, force_resync, confirmar_exclusoes, manual).await;
+    let result = start_profile_inner(state, id, force_resync, confirmar_exclusoes, manual).await;
     state.end_start(id).await;
     result
 }
@@ -369,7 +372,10 @@ async fn regras_de_filtro(state: &AppState, profile: &Profile) -> Vec<String> {
     if profile.remote_path.is_empty() {
         let is_onedrive = list_accounts_inner(state)
             .await
-            .map(|accs| accs.iter().any(|a| a.name == profile.account && a.provider == "onedrive"))
+            .map(|accs| {
+                accs.iter()
+                    .any(|a| a.name == profile.account && a.provider == "onedrive")
+            })
             .unwrap_or(false);
         if is_onedrive {
             filters.push("- /Cofre Pessoal/**".to_string());
@@ -588,10 +594,7 @@ pub async fn set_paused(
             .push_activity(
                 "info",
                 crate::idioma::texto("Sincronização pausada", "Sync paused"),
-                crate::idioma::texto(
-                    "Todas as tarefas foram paradas.",
-                    "All jobs were stopped.",
-                ),
+                crate::idioma::texto("Todas as tarefas foram paradas.", "All jobs were stopped."),
                 None,
             )
             .await;

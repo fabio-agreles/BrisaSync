@@ -72,7 +72,10 @@ fn pedir_ao_portal(enable: bool) -> AppResult<()> {
         .map(|path| path.to_string_lossy().into_owned())
         .unwrap_or_else(|_| APP_ID.to_owned());
     if enable {
-        options.insert("commandline", Value::from(vec![exe.as_str(), "--minimized"]));
+        options.insert(
+            "commandline",
+            Value::from(vec![exe.as_str(), "--minimized"]),
+        );
     }
 
     let handle: OwnedObjectPath = connection

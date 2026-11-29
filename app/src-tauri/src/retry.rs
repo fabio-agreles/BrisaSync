@@ -95,7 +95,9 @@ mod tests {
             "couldn't list directory: Get \"https://www.googleapis.com/drive/v3/files\": dial tcp: lookup www.googleapis.com: no such host"
         ));
         assert!(is_transient("connection reset by peer"));
-        assert!(is_transient("Post \"http://127.0.0.1:34567/sync/bisync\": EOF"));
+        assert!(is_transient(
+            "Post \"http://127.0.0.1:34567/sync/bisync\": EOF"
+        ));
         assert!(is_transient("context deadline exceeded"));
     }
 

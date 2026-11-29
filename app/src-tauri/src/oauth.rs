@@ -217,7 +217,10 @@ mod testes {
         let do_usuario = (BOM.to_string(), "GOCSPX-do-usuario".to_string());
         let credenciais = efetivas((&do_usuario.0, &do_usuario.1));
         assert_eq!(credenciais.fonte, Fonte::Usuario);
-        assert_eq!(credenciais.como_json()["client_secret"], "GOCSPX-do-usuario");
+        assert_eq!(
+            credenciais.como_json()["client_secret"],
+            "GOCSPX-do-usuario"
+        );
     }
 
     #[test]
