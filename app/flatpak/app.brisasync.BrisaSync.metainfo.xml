@@ -68,6 +68,18 @@
   </screenshots>
 
   <releases>
+    <release version="1.2.0-beta.2" date="2026-11-29" type="development">
+      <description>
+        <p>Segunda versão de teste (beta), focada em não desfazer o que o usuário fez.</p>
+        <ul>
+          <li>Arquivos apagados não voltam sozinhos: quando a sincronização apagaria mais da metade de uma pasta, o app pergunta se confirma as exclusões ou restaura os arquivos.</li>
+          <li>Na ressincronização fica a versão mais nova de cada arquivo, e resolver um conflito numa pasta pequena chega à nuvem.</li>
+          <li>Mudança na nuvem só sincroniza a pasta que a contém, e uma edição feita durante uma sincronização longa sobe logo em seguida.</li>
+          <li>Campo de proxy em Ajustes, valendo também para a checagem da nuvem, o login e as atualizações.</li>
+          <li>Pasta grande demais para o limite do sistema não consome mais CPU sem parar, e o app explica como aumentar o limite.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.2.0-beta.1" date="2026-11-28" type="development">
       <description>
         <p>Versão de teste (beta) com correções de sincronização e segurança.</p>
