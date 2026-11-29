@@ -18,6 +18,8 @@ const AJUSTES: SettingsModel = {
   syncIntervalMin: 5,
   driveClientId: "",
   driveClientSecret: "",
+  dropboxClientId: "",
+  dropboxClientSecret: "",
   language: "pt",
   closeQuits: false,
   conflictPolicy: "ask",
@@ -87,5 +89,49 @@ describe("Ajustes em abas", () => {
   it("lista as regras de ignorar na aba Sincronização", () => {
     renderizar({ tab: "sync", nonce: 1 });
     expect(screen.getByText("*.tmp")).toBeInTheDocument();
+  });
+
+  it("salva o app próprio do Dropbox só com o par inteiro e sem espaços", () => {
+    const onUpdate = vi.fn();
+    const notify = vi.fn();
+    render(
+      <Settings
+        settings={AJUSTES}
+        theme="system"
+        engine={null}
+        accounts={[]}
+        autostart={false}
+        autostartBusy={false}
+        requestedTab={{ tab: "contas", nonce: 1 }}
+        onUpdate={onUpdate}
+        onTheme={vi.fn()}
+        onAutostart={vi.fn()}
+        onAddAccount={vi.fn()}
+        notify={notify}
+      />,
+    );
+    expect(screen.getByRole("heading", { name: "Avançado · Dropbox" })).toBeInTheDocument();
+    const salvar = screen.getByRole("button", { name: "Salvar app do Dropbox" });
+
+    // Só a app key: recusa, nada é salvo.
+    fireEvent.change(screen.getByLabelText("App key"), { target: { value: "minha_chave" } });
+    fireEvent.click(salvar);
+    expect(onUpdate).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenLastCalledWith(expect.stringContaining("juntos"), "error");
+
+    // Rótulo colado junto do valor: recusa.
+    fireEvent.change(screen.getByLabelText("App secret"), {
+      target: { value: "App secret meu_segredo" },
+    });
+    fireEvent.click(salvar);
+    expect(onUpdate).not.toHaveBeenCalled();
+
+    // Par certo (com espaço só nas pontas): salva aparado.
+    fireEvent.change(screen.getByLabelText("App secret"), { target: { value: " meu_segredo " } });
+    fireEvent.click(salvar);
+    expect(onUpdate).toHaveBeenCalledWith({
+      dropboxClientId: "minha_chave",
+      dropboxClientSecret: "meu_segredo",
+    });
   });
 });

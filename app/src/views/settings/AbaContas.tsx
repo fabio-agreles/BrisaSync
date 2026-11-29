@@ -3,8 +3,9 @@ import { Icon } from "../../components/Icons";
 import { api, errorMessage, isDesktop } from "../../lib/bridge";
 import { useT } from "../../lib/i18n";
 import type { Account, EngineStatus, OAuthInfo, Settings as SettingsModel } from "../../lib/types";
+import { AvancadoDropbox } from "./AvancadoDropbox";
 
-/** Aba de Ajustes: Contas conectadas, motor de sincronização e credenciais OAuth do Google Drive. */
+/** Aba de Ajustes: Contas conectadas, motor de sincronização e credenciais OAuth (Google Drive e Dropbox). */
 export function AbaContas({
   settings,
   engine,
@@ -47,7 +48,12 @@ export function AbaContas({
     return () => {
       vivo = false;
     };
-  }, [settings.driveClientId, settings.driveClientSecret]);
+  }, [
+    settings.driveClientId,
+    settings.driveClientSecret,
+    settings.dropboxClientId,
+    settings.dropboxClientSecret,
+  ]);
 
   const fonteOauth: "usuario" | "brisasync" | "rclone" =
     oauth?.fonte ?? (credenciaisProprias ? "usuario" : "rclone");
@@ -138,6 +144,10 @@ export function AbaContas({
                         {t("projeto antigo · reconectar")}
                       </span>
                     )
+                  ) : account.provider === "dropbox" && account.clientOrigem === "usuario" ? (
+                    <span className="badge ok" title={t("Autorizada com o seu app do Dropbox")}>
+                      {t("app próprio")}
+                    </span>
                   ) : (
                     <span className="badge ok">{t("conectada")}</span>
                   )}
@@ -329,6 +339,14 @@ export function AbaContas({
           </div>
         </div>
       </section>
+
+      <AvancadoDropbox
+        settings={settings}
+        accounts={accounts}
+        oauth={oauth}
+        onUpdate={onUpdate}
+        notify={notify}
+      />
     </>
   );
 }

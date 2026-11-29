@@ -37,6 +37,8 @@ const DEFAULT_SETTINGS: Settings = {
   syncIntervalMin: 5,
   driveClientId: "",
   driveClientSecret: "",
+  dropboxClientId: "",
+  dropboxClientSecret: "",
   language: "pt",
   closeQuits: false,
   conflictPolicy: "ask",

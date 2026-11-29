@@ -19,6 +19,8 @@ const AJUSTES: SettingsModel = {
   syncIntervalMin: 5,
   driveClientId: "",
   driveClientSecret: "",
+  dropboxClientId: "",
+  dropboxClientSecret: "",
   language: "pt",
   closeQuits: false,
   conflictPolicy: "ask",

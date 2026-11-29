@@ -377,6 +377,18 @@ pub(super) fn montar_relatorio(ctx: &ContextoRelatorio<'_>) -> String {
         // Público por natureza (vai na URL de autorização); ajuda no suporte.
         texto.push_str(&format!("- client_id: {id}\n"));
     }
+    let dropbox = crate::login_dropbox::efetivas((
+        &settings.dropbox_client_id,
+        &settings.dropbox_client_secret,
+    ));
+    texto.push_str(&format!(
+        "- app do Dropbox: {}\n",
+        dropbox.fonte.descricao()
+    ));
+    if let Some(id) = &dropbox.client_id {
+        // A app key é pública (vai na URL de autorização); o secret, nunca.
+        texto.push_str(&format!("- app key do Dropbox: {id}\n"));
+    }
 
     if !recuperacao.is_empty() {
         texto.push_str("\nRecuperação na inicialização\n");

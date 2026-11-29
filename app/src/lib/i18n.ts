@@ -600,6 +600,38 @@ const EN: Record<string, string> = {
   "Avançado · Google Drive": "Advanced · Google Drive",
   "seu projeto": "your project",
   "projeto do BrisaSync": "BrisaSync project",
+  "Avançado · Dropbox": "Advanced · Dropbox",
+  "seu app": "your app",
+  "app do BrisaSync": "BrisaSync app",
+  "app do rclone": "rclone app",
+  "app próprio": "own app",
+  "Autorizada com o seu app do Dropbox": "Authorized with your Dropbox app",
+  "App em uso": "App in use",
+  "sem app key (app do rclone)": "no app key (rclone app)",
+  "O Dropbox aplica o limite de requisições por app. Com um app seu no Dropbox App Console, a cota é só sua — e dá para restringir o acesso a uma única pasta (App folder).":
+    "Dropbox applies its request limit per app. With your own app in the Dropbox App Console, the quota is yours alone — and you can restrict access to a single folder (App folder).",
+  "Este build já usa o app do próprio BrisaSync no Dropbox. Preencha os campos abaixo só se quiser usar um app seu.":
+    "This build already uses BrisaSync's own Dropbox app. Fill in the fields below only if you want to use an app of your own.",
+  "Novas contas do Dropbox neste computador usam o app que você colou abaixo.":
+    "New Dropbox accounts on this computer use the app you pasted below.",
+  "Sem app próprio, o login do Dropbox usa o app do rclone. Crie o seu para a cota ser só sua.":
+    "Without your own app, Dropbox sign-in uses rclone's app. Create yours so the quota is yours alone.",
+  "1. Em dropbox.com/developers/apps, crie um app com Scoped access. 2. Em Permissions, marque account_info.read, files.metadata.read e .write, files.content.read e .write. 3. Em Redirect URIs, adicione http://localhost:53682/. 4. Cole aqui o App key e o App secret.":
+    "1. At dropbox.com/developers/apps, create an app with Scoped access. 2. Under Permissions, check account_info.read, files.metadata.read and .write, files.content.read and .write. 3. Under Redirect URIs, add http://localhost:53682/. 4. Paste the App key and App secret here.",
+  "Contas do Dropbox já conectadas continuam no app com que foram autorizadas: remova as pastas que usam a conta, remova a conta e conecte de novo para usar o app novo.":
+    "Dropbox accounts already connected stay on the app they were authorized with: remove the folders that use the account, remove the account and connect it again to use the new app.",
+  ", neste computador. O app secret de um app instalado não é um cofre: o retorno do login é protegido por PKCE.":
+    ", on this computer. The app secret of an installed app is not a vault: the sign-in callback is protected by PKCE.",
+  "Preencha o app key e o app secret juntos — ou deixe os dois em branco.":
+    "Fill in the app key and app secret together — or leave both blank.",
+  "O app key e o app secret não têm espaços — confira se colou só os valores.":
+    "The app key and app secret have no spaces — check that you pasted only the values.",
+  "App do Dropbox salvo. Contas do Dropbox já conectadas precisam ser conectadas de novo.":
+    "Dropbox app saved. Dropbox accounts already connected need to be connected again.",
+  "App do Dropbox apagado. Novas contas voltam a usar o app padrão.":
+    "Dropbox app cleared. New accounts go back to the default app.",
+  "Salvar app do Dropbox": "Save Dropbox app",
+  "Precisa de ajuda para criar o app?": "Need help creating the app?",
   "projeto do rclone": "rclone project",
   "O Google cobra a cota de requisições por minuto no projeto OAuth usado na autorização. O projeto compartilhado do rclone é usado por todos os usuários dele e vive estourado — daí a sincronização arrastar mesmo com banda sobrando.":
     "Google charges the requests-per-minute quota to the OAuth project used for authorization. rclone's shared project is used by all of its users and is always maxed out — which is why sync crawls even with bandwidth to spare.",

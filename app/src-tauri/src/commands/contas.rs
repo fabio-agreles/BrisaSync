@@ -17,6 +17,9 @@ pub async fn list_accounts(state: State<'_, AppState>) -> AppResult<Vec<Account>
 /// Precedência: credenciais do usuário (Ajustes → Avançado) > projeto do BrisaSync
 /// embutido no build > projeto compartilhado do rclone.
 pub(super) async fn parametros_do_provedor(state: &AppState, provider: &str) -> AppResult<Value> {
+    if provider == "dropbox" {
+        return parametros_do_dropbox(state).await;
+    }
     if provider != "drive" {
         return Ok(json!({}));
     }
@@ -47,6 +50,32 @@ pub(super) async fn parametros_do_provedor(state: &AppState, provider: &str) -> 
     }
 }
 
+/// App do Dropbox usado para conectar uma conta nova, com a mesma precedência do
+/// Google: app do usuário (Ajustes → Avançado) > app do BrisaSync embutido no
+/// build > app do rclone (objeto vazio: o rclone faz o login sozinho).
+async fn parametros_do_dropbox(state: &AppState) -> AppResult<Value> {
+    let (id, secret) = {
+        let settings = state.settings.lock().await;
+        (
+            settings.dropbox_client_id.trim().to_string(),
+            settings.dropbox_client_secret.trim().to_string(),
+        )
+    };
+
+    match (id.is_empty(), secret.is_empty()) {
+        (true, true) => Ok(crate::login_dropbox::efetivas(("", "")).como_json()),
+        (false, false) => match crate::login_dropbox::par_valido(&id, &secret) {
+            Some((id, secret)) => Ok(json!({ "client_id": id, "client_secret": secret })),
+            None => Err(AppError::new(
+                "o app key e o app secret do Dropbox não podem ter espaços — confira se colou só os valores.",
+            )),
+        },
+        _ => Err(AppError::new(
+            "preencha o app key e o app secret do Dropbox — ou deixe os dois em branco para usar o app do BrisaSync.",
+        )),
+    }
+}
+
 /// Diz qual projeto OAuth está em vigor, para a interface e para o suporte.
 ///
 /// Nunca devolve o `client_secret`: só a origem e o `client_id` (público).
@@ -60,9 +89,18 @@ pub async fn oauth_info(state: State<'_, AppState>) -> AppResult<OAuthInfo> {
         )
     };
     let credenciais = oauth::efetivas((&id, &secret));
+    let dropbox = {
+        let settings = state.settings.lock().await;
+        crate::login_dropbox::efetivas((
+            &settings.dropbox_client_id,
+            &settings.dropbox_client_secret,
+        ))
+    };
     Ok(OAuthInfo {
         fonte: credenciais.fonte.id().to_string(),
         client_id: credenciais.client_id,
+        dropbox_fonte: dropbox.fonte.id().to_string(),
+        dropbox_client_id: dropbox.client_id,
     })
 }
 
@@ -170,7 +208,17 @@ pub async fn connect_account(
     }
 
     if provider == "dropbox" {
-        if let Some((client_id, client_secret)) = crate::login_dropbox::credenciais_do_build() {
+        let par = (
+            parametros
+                .get("client_id")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            parametros
+                .get("client_secret")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        );
+        if let (Some(client_id), Some(client_secret)) = par {
             let token = crate::login_dropbox::autorizar(&client_id, &client_secret).await?;
             parametros["client_id"] = Value::String(client_id);
             parametros["client_secret"] = Value::String(client_secret);
@@ -196,6 +244,9 @@ pub async fn connect_account(
             "url": endpoint,
             "vendor": "nextcloud",
             "user": nc_user,
+    // Dropbox: com um app em mãos (o do usuário ou o do BrisaSync, já escolhido
+    // em `parametros_do_provedor`), quem autoriza é o app; sem nenhum, segue o
+    // fluxo interativo do rclone com o app dele.
             "pass": nc_pass
         });
         opcoes = json!({ "nonInteractive": true, "obscure": true });

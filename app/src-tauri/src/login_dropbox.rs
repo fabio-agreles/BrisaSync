@@ -62,6 +62,49 @@ pub async fn renovar_token(
         .map(str::to_string)
 }
 
+/// Aceita o par do Dropbox só inteiro e sem espaços no meio (colagem com quebra
+/// de linha ou com o rótulo junto) — par pela metade daria erro confuso no navegador.
+pub fn par_valido(id: &str, secret: &str) -> Option<(String, String)> {
+    let id = id.trim();
+    let secret = secret.trim();
+    let sem_espaco = |valor: &str| !valor.is_empty() && !valor.chars().any(char::is_whitespace);
+    if sem_espaco(id) && sem_espaco(secret) {
+        Some((id.to_string(), secret.to_string()))
+    } else {
+        None
+    }
+}
+
+/// App do Dropbox que vale agora: o do usuário (Ajustes → Avançado) ganha do
+/// embutido no build; sem nenhum dos dois, o rclone faz o login com o app dele.
+pub fn efetivas(do_usuario: (&str, &str)) -> crate::oauth::Credenciais {
+    resolver(do_usuario, credenciais_do_build())
+}
+
+/// Mesma regra, com o par do build já resolvido (testável).
+fn resolver(
+    do_usuario: (&str, &str),
+    do_build: Option<(String, String)>,
+) -> crate::oauth::Credenciais {
+    use crate::oauth::{Credenciais, Fonte};
+    let (par, fonte) = match par_valido(do_usuario.0, do_usuario.1) {
+        Some(par) => (Some(par), Fonte::Usuario),
+        None => match do_build {
+            Some(par) => (Some(par), Fonte::BrisaSync),
+            None => (None, Fonte::Rclone),
+        },
+    };
+    let (client_id, client_secret) = match par {
+        Some((id, secret)) => (Some(id), Some(secret)),
+        None => (None, None),
+    };
+    Credenciais {
+        client_id,
+        client_secret,
+        fonte,
+    }
+}
+
 /// Credenciais do app Dropbox embutidas no build ou definidas no ambiente.
 pub fn credenciais_do_build() -> Option<(String, String)> {
     let env_id = std::env::var("BRISASYNC_DROPBOX_CLIENT_ID").unwrap_or_default();
@@ -381,6 +424,34 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::Mutex;
+
+    #[test]
+    fn app_do_usuario_ganha_do_embutido_no_build() {
+        let build = Some(("chave_build".to_string(), "segredo_build".to_string()));
+        let usuario = super::resolver(("minha_chave", "meu_segredo"), build.clone());
+        assert_eq!(usuario.client_id.as_deref(), Some("minha_chave"));
+        assert_eq!(usuario.client_secret.as_deref(), Some("meu_segredo"));
+        assert_eq!(usuario.fonte, crate::oauth::Fonte::Usuario);
+
+        let vazio = super::resolver(("", ""), build);
+        assert_eq!(vazio.client_id.as_deref(), Some("chave_build"));
+        assert_eq!(vazio.fonte, crate::oauth::Fonte::BrisaSync);
+
+        let nada = super::resolver(("", ""), None);
+        assert_eq!(nada.client_id, None);
+        assert_eq!(nada.fonte, crate::oauth::Fonte::Rclone);
+    }
+
+    #[test]
+    fn par_do_dropbox_pela_metade_ou_com_espaco_nao_vale() {
+        assert!(super::par_valido("chave", "").is_none());
+        assert!(super::par_valido("", "segredo").is_none());
+        assert!(super::par_valido("cha ve", "segredo").is_none());
+        assert_eq!(
+            super::par_valido("  chave \n", " segredo "),
+            Some(("chave".to_string(), "segredo".to_string()))
+        );
+    }
 
     static TRAVA: Mutex<()> = Mutex::const_new(());
 

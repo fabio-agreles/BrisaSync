@@ -92,6 +92,9 @@ export type Settings = {
   /** Credenciais OAuth próprias do Google Drive; vazias = projeto do rclone. */
   driveClientId: string;
   driveClientSecret: string;
+  /** App próprio do Dropbox (App Console). Vazios = app do BrisaSync ou do rclone. */
+  dropboxClientId: string;
+  dropboxClientSecret: string;
   /** Idioma da interface: "pt" (padrão) ou "en". */
   language: string;
   /** Fechar a janela encerra o app (padrão: vai para a bandeja). */
@@ -174,4 +177,8 @@ export type OAuthInfo = {
   fonte: "usuario" | "brisasync" | "rclone";
   /** client_id em vigor — público, vai na URL de autorização. */
   clientId: string | null;
+  /** Mesma origem, para o app do Dropbox. */
+  dropboxFonte: "usuario" | "brisasync" | "rclone";
+  /** app key do Dropbox em vigor — pública. */
+  dropboxClientId: string | null;
 };

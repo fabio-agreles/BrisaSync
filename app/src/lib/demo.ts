@@ -169,6 +169,8 @@ class DemoBackend {
     syncIntervalMin: 5,
     driveClientId: "",
     driveClientSecret: "",
+    dropboxClientId: "",
+    dropboxClientSecret: "",
     language: "pt",
     closeQuits: false,
     conflictPolicy: "ask",
@@ -217,7 +219,8 @@ class DemoBackend {
       provider,
       label,
       clientOrigem:
-        provider === "drive" && Boolean(this.settings.driveClientId.trim())
+        (provider === "drive" && Boolean(this.settings.driveClientId.trim())) ||
+        (provider === "dropbox" && Boolean(this.settings.dropboxClientId.trim()))
           ? "usuario"
           : "rclone",
     };
@@ -514,7 +517,12 @@ class DemoBackend {
 
   async oauthInfo() {
     await delay(30);
-    return { fonte: "rclone" as const, clientId: null };
+    return {
+      fonte: "rclone" as const,
+      clientId: null,
+      dropboxFonte: this.settings.dropboxClientId.trim() ? ("usuario" as const) : ("rclone" as const),
+      dropboxClientId: this.settings.dropboxClientId.trim() || null,
+    };
   }
 
   async quitApp() {

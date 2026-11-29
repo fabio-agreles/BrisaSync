@@ -127,6 +127,12 @@ pub async fn list_accounts_inner(state: &AppState) -> AppResult<Vec<Account>> {
             // Quem autorizou a conta: sem `client_id` é o projeto compartilhado
             // do rclone; igual ao do build é o projeto do BrisaSync; qualquer outro
             // é o par que a pessoa colou em Ajustes → Avançado.
+            // O Dropbox compara com o app dele embutido no build, não com o do Google.
+            let do_build = if provider == "dropbox" {
+                crate::login_dropbox::credenciais_do_build()
+            } else {
+                oauth::do_build()
+            };
             let client_origem = oauth::fonte_da_conta(
                 config.get("client_id").and_then(Value::as_str),
                 oauth::do_build().as_ref().map(|par| par.0.as_str()),
@@ -293,6 +299,8 @@ mod tests {
         let settings = Settings {
             drive_client_id: "1234-abc.apps.googleusercontent.com".to_string(),
             drive_client_secret: "GOCSPX-nao-pode-vazar".to_string(),
+            dropbox_client_id: "chave_dropbox_publica".to_string(),
+            dropbox_client_secret: "dropbox-secret-nao-pode-vazar".to_string(),
             ..Settings::default()
         };
 
@@ -326,6 +334,14 @@ mod tests {
         assert!(
             texto.contains("client_id: 1234-abc.apps.googleusercontent.com"),
             "client_id (público) deveria aparecer para o suporte"
+        );
+        assert!(
+            !texto.contains("dropbox-secret-nao-pode-vazar"),
+            "secret do Dropbox no relatório"
+        );
+        assert!(
+            texto.contains("app key do Dropbox: chave_dropbox_publica"),
+            "app key (pública) do Dropbox deveria aparecer para o suporte"
         );
         assert!(texto.contains("BrisaSync 1.0.0"));
         assert!(texto.contains("pessoal (Google Drive)"));
@@ -684,6 +700,64 @@ mod tests {
             .as_object()
             .map(|mapa| mapa.is_empty())
             .unwrap_or(false));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn app_proprio_do_dropbox_vai_para_o_config_create() {
+        let dir =
+            std::env::temp_dir().join(format!("brisasync-dropbox-app-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("pasta temporária");
+        let state = crate::state::AppState::load(dir.clone());
+
+        // Só a app key, sem o secret: erro (começou a preencher e parou no meio).
+        {
+            let mut settings = state.settings.lock().await;
+            settings.dropbox_client_id = "minha_chave".to_string();
+        }
+        assert!(super::parametros_do_provedor(&state, "dropbox")
+            .await
+            .is_err());
+
+        // Espaço no meio (colou o rótulo junto): erro.
+        {
+            let mut settings = state.settings.lock().await;
+            settings.dropbox_client_secret = "App secret meu_segredo".to_string();
+        }
+        assert!(super::parametros_do_provedor(&state, "dropbox")
+            .await
+            .is_err());
+
+        // Par completo: vira o app usado na autorização.
+        {
+            let mut settings = state.settings.lock().await;
+            settings.dropbox_client_secret = " meu_segredo ".to_string();
+        }
+        let parametros = super::parametros_do_provedor(&state, "dropbox")
+            .await
+            .expect("par completo");
+        assert_eq!(
+            parametros
+                .get("client_id")
+                .and_then(serde_json::Value::as_str),
+            Some("minha_chave")
+        );
+        assert_eq!(
+            parametros
+                .get("client_secret")
+                .and_then(serde_json::Value::as_str),
+            Some("meu_segredo")
+        );
+
+        // O par do Dropbox não vaza para o Google Drive.
+        let drive = super::parametros_do_provedor(&state, "drive")
+            .await
+            .expect("drive");
+        assert_ne!(
+            drive.get("client_id").and_then(serde_json::Value::as_str),
+            Some("minha_chave")
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
