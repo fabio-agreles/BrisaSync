@@ -133,7 +133,9 @@ async fn tick(app: &AppHandle) {
             continue;
         }
 
-        state.mark_job_done(job_id).await;
+        state
+            .concluir_job(job_id, escritas_locais(&log_text))
+            .await;
 
         let raw_error = clean_error(&error);
         let error = friendly_error(&raw_error);

@@ -25,6 +25,9 @@ pub struct JobRecord {
     /// Regras de filtro usadas nesta rodada; vão para `Profile::filters_applied`
     /// se ela terminar bem.
     pub filtros: String,
+    /// Caminhos da pasta local que o próprio rclone escreveu ou apagou nesta
+    /// rodada (lidos do log ao terminar). `None` = não deu para saber.
+    pub escritas_locais: Option<Vec<String>>,
 }
 
 pub struct AppState {
@@ -160,9 +163,25 @@ impl AppState {
     }
 
     pub async fn mark_job_done(&self, job_id: u64) {
+        self.concluir_job(job_id, None).await;
+    }
+
+    /// Marca a tarefa como concluída junto com o que ela escreveu na pasta
+    /// local, de uma vez: quem vê `done` já encontra as escritas.
+    pub async fn concluir_job(&self, job_id: u64, escritas_locais: Option<Vec<String>>) {
         if let Some(record) = self.jobs.lock().await.get_mut(&job_id) {
             record.done = true;
+            record.escritas_locais = escritas_locais;
         }
+    }
+
+    /// O que a rodada concluída mais recente da pasta escreveu localmente.
+    pub async fn escritas_da_ultima_rodada(&self, profile_id: &str) -> Option<Vec<String>> {
+        let jobs = self.jobs.lock().await;
+        jobs.iter()
+            .filter(|(_, record)| record.done && record.profile_id == profile_id)
+            .max_by_key(|(id, _)| **id)
+            .and_then(|(_, record)| record.escritas_locais.clone())
     }
 
     /// Conta mais uma leitura falha de `job/status` e devolve o total.

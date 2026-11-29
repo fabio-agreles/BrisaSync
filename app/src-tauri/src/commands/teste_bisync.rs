@@ -389,3 +389,105 @@ async fn ressincronizacao_mantem_a_versao_mais_nova() {
         let _ = fs::remove_dir_all(dir);
     }
 }
+
+/// Os eventos de inotify que o próprio bisync gera na pasta local (download,
+/// exclusão, pasta nova) são todos reconhecidos pelo log da tarefa: sem isso,
+/// toda rodada que baixa algo pediria outra em seguida.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn eventos_do_bisync_real_sao_reconhecidos_pelo_log() {
+    use notify::{RecursiveMode, Watcher};
+    use std::sync::{Arc, Mutex};
+
+    if !achar_rclone() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "rclone não encontrado no CI"
+        );
+        return;
+    }
+
+    let nuvem = pasta_temporaria("nuvem-ev");
+    let local = pasta_temporaria("local-ev");
+    let lixeira = pasta_temporaria("lixeira-ev");
+    let workdir = pasta_temporaria("work-ev");
+
+    escrever(&nuvem, "vai-sumir.txt", "x");
+    escrever(&nuvem, "fica.txt", "fica");
+    // Arquivos que não mudam: sem eles o bisync barra com "all files were changed".
+    for i in 0..4 {
+        escrever(&nuvem, &format!("parado{i}.txt"), "parado");
+    }
+
+    let params = |resync: bool| {
+        parametros_do_bisync(
+            &nuvem.to_string_lossy(),
+            &local.to_string_lossy(),
+            resync,
+            vec![],
+            &lixeira,
+            "none",
+            None,
+            false,
+        )
+    };
+
+    let rclone = Rclone::new();
+    rclone.ensure().await.expect("daemon do rclone");
+    let status = rodar(&rclone, params(true), &workdir).await;
+    assert_eq!(status["success"], true, "resync falhou: {status}");
+
+    // Mudanças só na nuvem: a próxima rodada escreve na pasta local.
+    for i in 0..20 {
+        escrever(&nuvem, &format!("Nova/sub/arquivo{i}.txt"), &"conteúdo ".repeat(2000));
+    }
+    escrever(&nuvem, "fica.txt", "mudou na nuvem, ficou maior");
+    fs::remove_file(nuvem.join("vai-sumir.txt")).unwrap();
+
+    let eventos: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+    let coletor = eventos.clone();
+    let mut watcher = notify::recommended_watcher(move |resultado: notify::Result<notify::Event>| {
+        if let Ok(evento) = resultado {
+            coletor.lock().unwrap().extend(evento.paths);
+        }
+    })
+    .unwrap();
+    watcher.watch(&local, RecursiveMode::Recursive).unwrap();
+
+    let status = rodar(&rclone, params(false), &workdir).await;
+    assert_eq!(status["success"], true, "bisync falhou: {status}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    drop(watcher);
+
+    let log = status["output"]["output"].as_str().unwrap_or_default();
+    let escritas = crate::monitor::texto::escritas_locais(log).expect("log do bisync");
+    assert!(escritas.len() >= 22, "escritas lidas: {escritas:?}");
+    let caminhos = eventos.lock().unwrap().clone();
+    assert!(!caminhos.is_empty(), "o observador não viu nada");
+    let registro = crate::autosync::Durante {
+        caminhos: caminhos.clone(),
+        transbordou: false,
+    };
+    assert!(
+        !crate::autosync::sobrou_mudanca(&registro, Some(&escritas)),
+        "eventos sem explicação: {:?}",
+        caminhos
+            .iter()
+            .filter(|c| !escritas.iter().any(|e| Path::new(e).starts_with(c)))
+            .collect::<Vec<_>>()
+    );
+
+    // E uma edição do usuário no meio é percebida.
+    let mut com_usuario = caminhos;
+    com_usuario.push(local.join("relatorio.docx"));
+    let registro = crate::autosync::Durante {
+        caminhos: com_usuario,
+        transbordou: false,
+    };
+    assert!(crate::autosync::sobrou_mudanca(&registro, Some(&escritas)));
+
+    rclone.stop().await;
+    for dir in [&nuvem, &local, &lixeira, &workdir] {
+        let _ = fs::remove_dir_all(dir);
+    }
+}

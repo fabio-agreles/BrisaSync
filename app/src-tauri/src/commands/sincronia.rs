@@ -419,6 +419,7 @@ pub(super) async fn start_profile_inner(
             misses: 0,
             manual,
             filtros,
+            escritas_locais: None,
         },
     );
 

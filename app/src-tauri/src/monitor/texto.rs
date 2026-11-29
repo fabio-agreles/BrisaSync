@@ -80,6 +80,37 @@ pub(super) fn file_changes(log: &str, remote: &str, local: &str) -> Vec<FileChan
     changes
 }
 
+/// Caminhos da pasta local que o próprio rclone escreveu ou apagou na rodada.
+/// As linhas de fila trazem o destino: no lado local (`Path2`), o caminho
+/// absoluto. O observador de arquivos usa isso para separar os eventos do
+/// rclone dos do usuário. `None` sem log (não deu para ler a tarefa) ou com
+/// lista grande demais para comparar.
+pub(crate) fn escritas_locais(log: &str) -> Option<Vec<String>> {
+    const LIMITE: usize = 20_000;
+    if log.trim().is_empty() {
+        return None;
+    }
+    let mut caminhos = Vec::new();
+    for raw in log.lines() {
+        let line = clean_error(raw);
+        let Some((_, resto)) = line.split_once(" - ") else {
+            continue;
+        };
+        let Some((descricao, caminho)) = resto.rsplit_once(" - ") else {
+            continue;
+        };
+        let local = descricao.contains("Queue copy to Path2")
+            || (descricao.trim_start().starts_with("Path2") && descricao.contains("Queue delete"));
+        if local {
+            caminhos.push(caminho.trim().to_string());
+            if caminhos.len() > LIMITE {
+                return None;
+            }
+        }
+    }
+    Some(caminhos)
+}
+
 /// `/home/ana/Brisa/sub/tres.txt` + `/home/ana/Brisa` → `sub/tres.txt`
 pub(super) fn relativo(caminho: &str, base: &str) -> String {
     let caminho = caminho.trim();
@@ -239,7 +270,7 @@ pub(crate) fn formatar_status_sincronizando(snap: &Snapshot) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        barrou_exclusoes, clean_error, file_changes, formatar_status_sincronizando, formatar_velocidade,
+        barrou_exclusoes, clean_error, escritas_locais, file_changes, formatar_status_sincronizando, formatar_velocidade,
         friendly_error, moved_anything, needs_resync, precisa_reparar_onedrive, relativo,
     };
     use crate::models::{FileChange, Snapshot, Transfer};
@@ -309,6 +340,24 @@ mod tests {
     #[test]
     fn texto_sem_ansi_fica_igual() {
         assert_eq!(clean_error(" too many deletes "), "too many deletes");
+    }
+
+    #[test]
+    fn escritas_locais_saem_das_linhas_de_fila_do_path2() {
+        // Linhas como o bisync do rclone 1.75 escreve (com as cores).
+        let log = "2026/11/29 13:07:04 INFO  : - \u{1b}[36mPath1\u{1b}[0m    \u{1b}[35m\u{1b}[32mQueue copy to\u{1b}[0m Path2\u{1b}[0m       - \u{1b}[36m/home/ana/Brisa/sub/novo.txt\u{1b}[0m
+2026/11/29 13:07:04 INFO  : - \u{1b}[34mPath2\u{1b}[0m    \u{1b}[35m\u{1b}[31mQueue delete\u{1b}[0m\u{1b}[0m              - \u{1b}[36m/home/ana/Brisa/x.txt\u{1b}[0m
+2026/11/29 13:07:04 INFO  : - \u{1b}[34mPath2\u{1b}[0m    \u{1b}[35m\u{1b}[32mQueue copy to\u{1b}[0m Path1\u{1b}[0m       - \u{1b}[36mgdrive:Docs/meu.txt\u{1b}[0m
+2026/11/29 13:07:04 INFO  : - \u{1b}[34mPath2\u{1b}[0m    \u{1b}[35mDo queued copies to\u{1b}[0m                - \u{1b}[36mPath1\u{1b}[0m";
+        assert_eq!(
+            escritas_locais(log),
+            Some(vec![
+                "/home/ana/Brisa/sub/novo.txt".to_string(),
+                "/home/ana/Brisa/x.txt".to_string(),
+            ])
+        );
+        assert_eq!(escritas_locais(""), None);
+        assert_eq!(escritas_locais("INFO : No changes found"), Some(vec![]));
     }
 
     #[test]

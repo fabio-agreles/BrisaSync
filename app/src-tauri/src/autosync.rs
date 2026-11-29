@@ -8,9 +8,11 @@
 //! * o sistema de arquivos — `inotify` na pasta local, com silêncio mínimo para não
 //!   disparar no meio de uma gravação grande.
 //!
-//! As próprias escritas do rclone aparecem como eventos, então tudo que chega
-//! enquanto uma tarefa daquela pasta está rodando é descartado, e ainda há uma
-//! carência depois da conclusão.
+//! As próprias escritas do rclone aparecem como eventos. O que chega enquanto
+//! uma tarefa daquela pasta roda fica guardado à parte: ao terminar, os
+//! caminhos que o próprio rclone escreveu (do log da tarefa) são descontados,
+//! e só o que sobrar — uma edição do usuário no meio de uma sincronização
+//! longa — pede outra rodada. Ainda há uma carência depois da conclusão.
 
 use crate::{commands::start_profile_auto, models::now_ms, state::AppState};
 use notify::{Event, EventKind, RecursiveMode, Watcher};
@@ -36,6 +38,16 @@ const COOLDOWN: Duration = Duration::from_secs(12);
 /// o limite de inotify do sistema). Cada tentativa percorre a árvore inteira:
 /// repetir a cada tique deixaria o app consumindo CPU sem parar.
 const RETRY_WATCH: Duration = Duration::from_secs(10 * 60);
+/// Eventos guardados por pasta durante uma rodada. Passou disso, a rodada
+/// seguinte acontece de qualquer jeito (não dá para provar que foi só o rclone).
+const MAX_EVENTOS_DURANTE: usize = 2_000;
+
+/// Eventos que chegaram enquanto a pasta sincronizava.
+#[derive(Default)]
+pub(crate) struct Durante {
+    pub(crate) caminhos: Vec<PathBuf>,
+    pub(crate) transbordou: bool,
+}
 
 #[derive(Default)]
 struct Shared {
@@ -49,6 +61,8 @@ struct Shared {
     watched: Mutex<HashMap<PathBuf, String>>,
     /// Pastas que não deu para observar → momento da última tentativa.
     watch_failed: Mutex<HashMap<PathBuf, Instant>>,
+    /// Eventos recebidos durante a rodada de cada perfil.
+    durante: Mutex<HashMap<String, Durante>>,
 }
 
 /// Uma pasta que passou a não poder ser observada em tempo real.
@@ -61,13 +75,23 @@ struct WatchFalhou {
 }
 
 impl Shared {
-    fn mark_dirty(&self, profile_id: &str) {
+    fn mark_dirty(&self, profile_id: &str, path: &Path) {
         let ocupado = self
             .syncing
             .lock()
             .map(|syncing| syncing.contains(profile_id))
             .unwrap_or(false);
         if ocupado {
+            // Pode ser o rclone escrevendo, pode ser o usuário: decide-se ao
+            // fim da rodada (`terminou`).
+            if let Ok(mut durante) = self.durante.lock() {
+                let registro = durante.entry(profile_id.to_string()).or_default();
+                if registro.caminhos.len() < MAX_EVENTOS_DURANTE {
+                    registro.caminhos.push(path.to_path_buf());
+                } else {
+                    registro.transbordou = true;
+                }
+            }
             return;
         }
         if let Ok(mut dirty) = self.dirty.lock() {
@@ -93,6 +117,27 @@ impl Shared {
         if let Ok(mut dirty) = self.dirty.lock() {
             dirty.clear();
         }
+        if let Ok(mut durante) = self.durante.lock() {
+            durante.clear();
+        }
+    }
+
+    /// A rodada do perfil acabou: se sobrou evento que não foi do rclone, a
+    /// pasta fica marcada e roda de novo depois do silêncio e da carência.
+    fn terminou(&self, profile_id: &str, escritas: Option<&[String]>) {
+        let Some(registro) = self
+            .durante
+            .lock()
+            .ok()
+            .and_then(|mut durante| durante.remove(profile_id))
+        else {
+            return;
+        };
+        if sobrou_mudanca(&registro, escritas) {
+            if let Ok(mut dirty) = self.dirty.lock() {
+                dirty.insert(profile_id.to_string(), Instant::now());
+            }
+        }
     }
 
     fn idle_since_attempt(&self, profile_id: &str) -> Option<Duration> {
@@ -107,6 +152,42 @@ impl Shared {
             attempted.insert(profile_id.to_string(), Instant::now());
         }
     }
+}
+
+/// Algum evento da rodada não é explicado pelo que o próprio rclone escreveu?
+///
+/// São do rclone: o arquivo que ele copiou para cá ou apagou daqui, as pastas
+/// acima deles (criação, data alterada), os temporários `.partial` e as cópias
+/// de conflito (`..path1`/`..path2`). Sem a lista do rclone, vale a dúvida.
+pub(crate) fn sobrou_mudanca(registro: &Durante, escritas: Option<&[String]>) -> bool {
+    if registro.caminhos.is_empty() && !registro.transbordou {
+        return false;
+    }
+    let Some(escritas) = escritas else {
+        return true;
+    };
+    if registro.transbordou {
+        return true;
+    }
+    let mut do_rclone: HashSet<&Path> = HashSet::new();
+    for escrita in escritas {
+        let mut atual = Some(Path::new(escrita.as_str()));
+        while let Some(caminho) = atual {
+            if !do_rclone.insert(caminho) {
+                break;
+            }
+            atual = caminho.parent();
+        }
+    }
+    registro.caminhos.iter().any(|caminho| {
+        let nome = caminho
+            .file_name()
+            .and_then(|nome| nome.to_str())
+            .unwrap_or_default();
+        let temporario =
+            nome.ends_with(".partial") || nome.contains("..path1") || nome.contains("..path2");
+        !temporario && !do_rclone.contains(caminho.as_path())
+    })
 }
 
 /// Eventos que interessam (criação, alteração, remoção, renomeação).
@@ -152,7 +233,7 @@ fn handle_event(shared: &Shared, event: Event) {
             .max_by_key(|(root, _)| root.as_os_str().len())
             .map(|(_, profile_id)| profile_id.clone());
         if let Some(profile_id) = owner {
-            shared.mark_dirty(&profile_id);
+            shared.mark_dirty(&profile_id, path);
         }
     }
 }
@@ -337,8 +418,14 @@ async fn supervise<W: Watcher + ?Sized>(
         .map(|(_, record)| record.profile_id)
         .collect();
 
-    if let Ok(mut syncing) = shared.syncing.lock() {
-        *syncing = pending.clone();
+    let anteriores = shared
+        .syncing
+        .lock()
+        .map(|mut syncing| std::mem::replace(&mut *syncing, pending.clone()))
+        .unwrap_or_default();
+    for profile_id in anteriores.difference(&pending) {
+        let escritas = state.escritas_da_ultima_rodada(profile_id).await;
+        shared.terminou(profile_id, escritas.as_deref());
     }
 
     let wanted: HashMap<PathBuf, String> = profiles
@@ -436,7 +523,10 @@ async fn supervise<W: Watcher + ?Sized>(
 
 #[cfg(test)]
 mod tests {
-    use super::{ignored, relevant, sync_watches, Shared, RETRY_WATCH};
+    use super::{
+        ignored, relevant, sobrou_mudanca, sync_watches, Durante, Shared, MAX_EVENTOS_DURANTE,
+        RETRY_WATCH,
+    };
     use notify::{event::ModifyKind, Event, EventKind, RecursiveMode, Watcher};
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
@@ -550,6 +640,78 @@ mod tests {
         assert!(shared.watched.lock().unwrap().contains_key(&pequena));
 
         let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    fn durante(caminhos: &[&str]) -> Durante {
+        Durante {
+            caminhos: caminhos.iter().map(PathBuf::from).collect(),
+            transbordou: false,
+        }
+    }
+
+    #[test]
+    fn eventos_do_proprio_rclone_nao_pedem_outra_rodada() {
+        let escritas = vec![
+            "/home/ana/Brisa/sub/novo.txt".to_string(),
+            "/home/ana/Brisa/velho.txt".to_string(),
+        ];
+        let do_rclone = durante(&[
+            "/home/ana/Brisa/sub/novo.txt",
+            "/home/ana/Brisa/sub/novo.txt.abc123.partial",
+            "/home/ana/Brisa/sub",
+            "/home/ana/Brisa",
+            "/home/ana/Brisa/velho.txt",
+            "/home/ana/Brisa/nota.txt..path1",
+        ]);
+        assert!(!sobrou_mudanca(&do_rclone, Some(&escritas)));
+        assert!(!sobrou_mudanca(&Durante::default(), None));
+    }
+
+    #[test]
+    fn edicao_do_usuario_no_meio_da_rodada_pede_outra() {
+        let escritas = vec!["/home/ana/Brisa/sub/novo.txt".to_string()];
+        let misturado = durante(&["/home/ana/Brisa/sub/novo.txt", "/home/ana/Brisa/relatorio.docx"]);
+        assert!(sobrou_mudanca(&misturado, Some(&escritas)));
+        // Sem o log do rclone não dá para provar que foi ele.
+        assert!(sobrou_mudanca(&durante(&["/home/ana/Brisa/sub/novo.txt"]), None));
+        // Rodada que não escreveu nada: qualquer evento é do usuário.
+        assert!(sobrou_mudanca(&durante(&["/home/ana/Brisa/a.txt"]), Some(&[])));
+        let cheio = Durante {
+            caminhos: vec![],
+            transbordou: true,
+        };
+        assert!(sobrou_mudanca(&cheio, Some(&escritas)));
+    }
+
+    #[test]
+    fn fim_da_rodada_marca_a_pasta_so_quando_sobra_evento() {
+        let shared = Shared::default();
+        shared.syncing.lock().unwrap().insert("p".to_string());
+        shared.mark_dirty("p", Path::new("/home/ana/Brisa/sub/novo.txt"));
+        // Durante a rodada, nada fica marcado para já.
+        assert!(shared.dirty_for("p").is_none());
+        shared.syncing.lock().unwrap().clear();
+        shared.terminou("p", Some(&["/home/ana/Brisa/sub/novo.txt".to_string()]));
+        assert!(shared.dirty_for("p").is_none(), "o evento era do rclone");
+
+        shared.syncing.lock().unwrap().insert("p".to_string());
+        shared.mark_dirty("p", Path::new("/home/ana/Brisa/relatorio.docx"));
+        shared.syncing.lock().unwrap().clear();
+        shared.terminou("p", Some(&["/home/ana/Brisa/sub/novo.txt".to_string()]));
+        assert!(shared.dirty_for("p").is_some(), "a edição do usuário ficou para trás");
+        assert!(shared.durante.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn eventos_demais_durante_a_rodada_transbordam() {
+        let shared = Shared::default();
+        shared.syncing.lock().unwrap().insert("p".to_string());
+        for i in 0..=MAX_EVENTOS_DURANTE {
+            shared.mark_dirty("p", Path::new(&format!("/b/{i}")));
+        }
+        let durante = shared.durante.lock().unwrap();
+        assert!(durante["p"].transbordou);
+        assert_eq!(durante["p"].caminhos.len(), MAX_EVENTOS_DURANTE);
     }
 
     #[test]
