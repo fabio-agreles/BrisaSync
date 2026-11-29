@@ -34,7 +34,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
-          components: clippy
+          components: clippy, rustfmt
+      # Antes das dependências do sistema: falha rápido e barato.
+      - run: cargo fmt --check
       - name: Install Tauri system dependencies
         run: |
           sudo apt-get update
