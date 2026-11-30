@@ -763,3 +763,76 @@ async fn resolver_conflito_em_pasta_minima_para_na_trava_ja_resolvido() {
         let _ = fs::remove_dir_all(dir);
     }
 }
+
+/// O `movefile` do rclone sobrescreve o destino. Se a nuvem já tem um arquivo
+/// com o nome de destino (criado depois do conflito, ainda não baixado), o
+/// espelho tem de recusar e não tocar em nada na nuvem.
+#[tokio::test]
+async fn espelho_nao_sobrescreve_arquivo_da_nuvem() {
+    if !achar_rclone() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "rclone não encontrado no CI"
+        );
+        return;
+    }
+
+    let nuvem = pasta_temporaria("nuvem-ow");
+    let local = pasta_temporaria("local-ow");
+    let lixeira = pasta_temporaria("lixeira-ow");
+    let workdir = pasta_temporaria("work-ow");
+    let estado_dir = pasta_temporaria("estado-ow");
+    let state = crate::state::AppState::load(estado_dir.clone());
+    state.rclone.ensure().await.expect("daemon do rclone");
+
+    escrever(&nuvem, "nota.txt", "v1");
+    escrever(&nuvem, "outro.txt", "outro");
+    conflito_em_nota(&state.rclone, &nuvem, &local, &lixeira, &workdir).await;
+
+    // Alguém cria `nota.txt` na nuvem depois da rodada do conflito.
+    escrever(&nuvem, "nota.txt", "novo na nuvem");
+
+    let passos = plano_de_resolucao(
+        "local",
+        "nota.txt",
+        "nota.txt..path1",
+        "nota.txt..path2",
+        ("nota (nuvem).txt", "nota (local).txt"),
+    )
+    .unwrap();
+    let resultado = espelhar_na_nuvem(&state, &nuvem.to_string_lossy(), "", &passos).await;
+    assert!(
+        resultado.is_err(),
+        "o espelho devia recusar o destino ocupado"
+    );
+    assert_eq!(
+        fs::read_to_string(nuvem.join("nota.txt")).unwrap(),
+        "novo na nuvem"
+    );
+    // Parou antes de descartar: as duas cópias continuam na nuvem.
+    assert!(nuvem.join("nota.txt..path1").is_file());
+    assert!(nuvem.join("nota.txt..path2").is_file());
+
+    // O mesmo vale para as variantes de "manter as duas".
+    escrever(&nuvem, "nota (nuvem).txt", "variante antiga");
+    let passos = plano_de_resolucao(
+        "both",
+        "nota.txt",
+        "nota.txt..path1",
+        "nota.txt..path2",
+        ("nota (nuvem).txt", "nota (local).txt"),
+    )
+    .unwrap();
+    let resultado = espelhar_na_nuvem(&state, &nuvem.to_string_lossy(), "", &passos).await;
+    assert!(resultado.is_err());
+    assert_eq!(
+        fs::read_to_string(nuvem.join("nota (nuvem).txt")).unwrap(),
+        "variante antiga"
+    );
+    assert!(nuvem.join("nota.txt..path1").is_file());
+
+    state.rclone.stop().await;
+    for dir in [&nuvem, &local, &lixeira, &workdir, &estado_dir] {
+        let _ = fs::remove_dir_all(dir);
+    }
+}

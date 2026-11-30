@@ -749,6 +749,24 @@ pub(crate) async fn espelhar_na_nuvem(
     for passo in passos {
         match passo {
             Passo::Renomear { de, para } => {
+                // `movefile` sobrescreve o destino sem avisar. Um arquivo com
+                // esse nome na nuvem (criado depois do conflito e ainda não
+                // baixado, ou uma variante antiga) seria perdido; o disco local
+                // não sabe dele. Destino ocupado, ou consulta que falhou, para o
+                // espelho: a rodada normal trata a colisão como conflito.
+                let destino = state
+                    .rclone
+                    .call(
+                        "operations/stat",
+                        json!({ "fs": fs, "remote": caminho(para) }),
+                        Duration::from_secs(60),
+                    )
+                    .await?;
+                if !destino["item"].is_null() {
+                    return Err(AppError::new(format!(
+                        "já existe \"{para}\" na nuvem; a resolução não foi repetida lá"
+                    )));
+                }
                 state
                     .rclone
                     .call(
