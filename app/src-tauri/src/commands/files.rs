@@ -15,19 +15,36 @@ use std::{
 };
 use tauri::{AppHandle, Emitter, State};
 
+/// Tira o Cofre Pessoal da listagem da raiz de uma conta OneDrive, como os
+/// filtros da sincronização já fazem: a API bloqueia a pasta e ela só confundiria.
+pub(crate) fn ocultar_cofre(
+    entradas: Vec<RemoteEntry>,
+    provider: &str,
+    caminho: &str,
+) -> Vec<RemoteEntry> {
+    if provider != "onedrive" || !caminho.trim_matches('/').is_empty() {
+        return entradas;
+    }
+    entradas
+        .into_iter()
+        .filter(|entrada| !matches!(entrada.name.as_str(), "Cofre Pessoal" | "Personal Vault"))
+        .collect()
+}
+
 #[tauri::command]
 pub async fn list_remote(
     state: State<'_, AppState>,
     account: String,
     path: String,
 ) -> AppResult<Vec<RemoteEntry>> {
-    if !list_accounts_inner(&state)
+    let provider = match list_accounts_inner(&state)
         .await?
-        .iter()
-        .any(|item| item.name == account)
+        .into_iter()
+        .find(|item| item.name == account)
     {
-        return Err(AppError::new("conta não encontrada"));
-    }
+        Some(conta) => conta.provider,
+        None => return Err(AppError::new("conta não encontrada")),
+    };
     state.rclone.ensure().await?;
 
     let params = json!({
@@ -49,7 +66,11 @@ pub async fn list_remote(
                 .call("operations/list", params, Duration::from_secs(45))
                 .await?
         }
-        Err(error) => return Err(error),
+        Err(error) => {
+            return Err(AppError::new(crate::monitor::texto::friendly_error(
+                &error.to_string(),
+            )))
+        }
     };
 
     let mut entries: Vec<RemoteEntry> = response
@@ -86,7 +107,7 @@ pub async fn list_remote(
             .cmp(&left.is_dir)
             .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
     });
-    Ok(entries)
+    Ok(ocultar_cofre(entries, &provider, &path))
 }
 
 /// Detecta os arquivos de conflito gerados pelo bisync (`..path1` / `..path2`).
@@ -791,6 +812,31 @@ pub async fn empty_trash(state: State<'_, AppState>) -> AppResult<()> {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    fn entrada(nome: &str) -> RemoteEntry {
+        RemoteEntry {
+            name: nome.to_string(),
+            path: nome.to_string(),
+            size: 0,
+            is_dir: true,
+            modified: None,
+        }
+    }
+
+    #[test]
+    fn ocultar_cofre_so_na_raiz_do_onedrive() {
+        let lista = || {
+            vec![
+                entrada("Cofre Pessoal"),
+                entrada("Personal Vault"),
+                entrada("Docs"),
+            ]
+        };
+        let nomes = |v: Vec<RemoteEntry>| v.into_iter().map(|e| e.name).collect::<Vec<_>>();
+        assert_eq!(nomes(ocultar_cofre(lista(), "onedrive", "")), vec!["Docs"]);
+        assert_eq!(ocultar_cofre(lista(), "onedrive", "Docs").len(), 3);
+        assert_eq!(ocultar_cofre(lista(), "drive", "").len(), 3);
+    }
 
     fn pasta_temporaria(nome: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("brisasync-lixeira-{nome}-{}", now_ms()));

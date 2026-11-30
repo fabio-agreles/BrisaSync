@@ -163,6 +163,7 @@ const EN: Record<string, string> = {
     "Simulated data, no rclone and no real accounts.",
   "sincronização simples": "simple syncing",
   "Tudo em dia": "All up to date",
+  "Uma pasta com erro": "A folder has an error",
   Pausado: "Paused",
   "Sincronizando 1 tarefa": "Syncing 1 job",
   "Sincronizando {n} tarefas": "Syncing {n} jobs",

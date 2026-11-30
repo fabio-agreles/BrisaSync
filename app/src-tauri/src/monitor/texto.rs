@@ -155,8 +155,17 @@ pub(super) fn moved_anything(log: &str) -> bool {
 }
 
 /// Erros que o usuário consegue resolver sozinho, explicados sem jargão.
-pub(super) fn friendly_error(error: &str) -> String {
+pub(crate) fn friendly_error(error: &str) -> String {
     let lower = error.to_lowercase();
+    if lower.contains("couldn't fetch token") || lower.contains("invalid_grant") {
+        // O texto bruto manda rodar `rclone config reconnect`, comando que o
+        // usuário do app não tem como executar: o caminho dele é Ajustes → Contas.
+        return crate::idioma::texto(
+            "a autorização da conta expirou ou foi recusada. Em Ajustes → Contas, remova a conta e conecte de novo.",
+            "the account authorization expired or was refused. In Settings → Accounts, remove the account and connect it again.",
+        )
+        .to_string();
+    }
     if lower.contains("objecthandle is invalid") || lower.contains("invalidresourceid") {
         return "o OneDrive bloqueou o acesso a uma pasta protegida (como o Cofre Pessoal / Personal Vault). Exclua essa pasta na sincronização seletiva ou sincronize uma subpasta específica.".to_string();
     }
@@ -191,6 +200,11 @@ pub(crate) fn barrou_exclusoes(error: &str) -> bool {
 
 pub(crate) fn needs_resync(error: &str) -> bool {
     let lower = error.to_lowercase();
+    // Falha de autorização não se resolve ressincronizando; regra explícita e
+    // separada da lista abaixo, que pode mudar de agulhas.
+    if lower.contains("couldn't fetch token") {
+        return false;
+    }
     [
         "resync",
         "prior listing",
@@ -275,6 +289,22 @@ mod tests {
         needs_resync, precisa_reparar_onedrive, relativo,
     };
     use crate::models::{FileChange, Snapshot, Transfer};
+
+    #[test]
+    fn friendly_error_explica_autorizacao_expirada_sem_mandar_rodar_rclone() {
+        let bruto = "bisync aborted: operations/list: couldn't fetch token: invalid_grant: maybe token expired? - try refreshing with \"rclone config reconnect OneDrive 1:\"";
+        let msg = friendly_error(bruto);
+        assert!(!msg.contains("rclone config"), "{msg}");
+        assert!(msg.contains("Contas"), "{msg}");
+        assert!(friendly_error("oauth2: invalid_grant").contains("Contas"));
+    }
+
+    #[test]
+    fn falha_de_autorizacao_nao_pede_resync() {
+        let erro = "bisync aborted: couldn't fetch token: invalid_grant --resync";
+        assert!(!needs_resync(erro));
+        assert!(needs_resync("Must run --resync to recover"));
+    }
 
     fn mudanca(nome: &str, action: &str) -> FileChange {
         FileChange {

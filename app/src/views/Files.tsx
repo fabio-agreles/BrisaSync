@@ -460,7 +460,7 @@ export function Files({
             <h3>{t("Lendo a nuvem…")}</h3>
             <p>{t("Listando {conta}:{caminho}", { conta: account, caminho: path || "/" })}</p>
           </div>
-        ) : filtered.length === 0 ? (
+        ) : filtered.length === 0 && error ? null : filtered.length === 0 ? (
           <div className="empty">
             <div className="empty-art">
               <Icon name={query ? "search" : "folder-open"} size={26} />

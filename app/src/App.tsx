@@ -479,6 +479,7 @@ export default function App() {
           title={tr(meta.title)}
           subtitle={tr(meta.subtitle)}
           snapshot={snapshot}
+          profiles={profiles}
           theme={resolvedTheme}
           onToggleTheme={() => changeTheme(resolvedTheme === "light" ? "dark" : "light")}
           onOpenPalette={() => setPaletteOpen(true)}
