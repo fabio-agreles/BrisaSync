@@ -1,937 +1,577 @@
-<!doctype html>
-<html lang="en">
+<!DOCTYPE html>
+<html lang="pt-BR">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="icon" type="image/png" href="brisasync.png">
+<title>BrisaSync — Suas pastas no computador e na nuvem, sempre iguais</title>
+<meta name="description" content="BrisaSync 1.2.0-beta.3: app livre e gratuito que sincroniza pastas do Linux e do Windows com Google Drive, OneDrive, Dropbox e Nextcloud nos dois sentidos, sem servidor no meio e sem telemetria.">
 <link rel="canonical" href="https://brisasync.com.br/">
-<title>BrisaSync — Two-way cloud sync for Linux and Windows</title>
-<meta name="description" content="BrisaSync 1.2.0-beta.3: open-source desktop application that keeps your folders in two-way sync with Google Drive, OneDrive, Dropbox, and Nextcloud.">
-<meta property="og:type" content="website">
+<link rel="icon" type="image/png" href="brisasync.png">
+<meta property="og:title" content="BrisaSync — sincronização de pastas com a nuvem para Linux e Windows">
+<meta property="og:description" content="Google Drive, OneDrive, Dropbox e Nextcloud nos dois sentidos. Livre, gratuito, sem servidor no meio e sem telemetria.">
+<meta property="og:image" content="https://brisasync.com.br/assets/images/visao-geral.png">
 <meta property="og:url" content="https://brisasync.com.br/">
-<meta property="og:title" content="BrisaSync — Two-way cloud sync for Linux and Windows">
-<meta property="og:description" content="Sync Google Drive, OneDrive, Dropbox, and Nextcloud on Linux and Windows with open-source code, zero telemetry, and direct connection.">
-<meta property="og:image" content="https://brisasync.com.br/brisasync.png">
+<meta name="theme-color" content="#f4f5f9" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0b0e14" media="(prefers-color-scheme: dark)">
+<link rel="preload" href="assets/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="site.css">
 <style>
-  :root {
-    --abyss: #04152f;
-    --abyss-elevated: #0a2247;
-    --abyss-line: rgba(148, 197, 255, 0.16);
-    --paper: #f6f9fc;
-    --surface: #ffffff;
-    --surface-soft: #edf3fa;
-    --line: #d6e2ef;
-    --ink: #0b1b33;
-    --muted: #4b627d;
-    --breeze: #0077cc;
-    --breeze-bright: #00a8e8;
-    --mint: #2ce6c1;
-    --mint-ink: #055e4e;
-    --warn-bg: #fff9ec;
-    --warn-line: #ebd094;
-  }
-
-  * { box-sizing: border-box; }
-  html { scroll-behavior: smooth; }
-  body {
-    margin: 0;
-    background: var(--paper);
-    color: var(--ink);
-    font: 16px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Cantarell, "Helvetica Neue", sans-serif;
-    -webkit-font-smoothing: antialiased;
-  }
-
-  a { color: var(--breeze); text-decoration: none; }
-  a:hover { text-decoration: underline; }
-  a:focus-visible, button:focus-visible {
-    outline: 2px solid var(--breeze-bright);
-    outline-offset: 3px;
-  }
-
-  .wrap {
-    max-width: 1120px;
-    margin: 0 auto;
-    padding: 0 24px;
-  }
-
-  /* Opening band */
-  .hero-band {
-    position: relative;
-    overflow: hidden;
-    background: radial-gradient(1100px 540px at 84% 16%, #0b3168 0%, var(--abyss) 68%);
-    color: #f0f6ff;
-    padding-bottom: 76px;
-  }
-
-  .breeze-bg {
-    position: absolute;
-    inset: 0;
-    pointer-events: none;
-    opacity: 0.34;
-  }
-
-  header {
-    position: relative;
-    /* Acima da .hero (z-index 2), para o menu "Guias OAuth" abrir por cima dela. */
-    z-index: 3;
-    display: flex;
+  /* ---------- Topo ---------- */
+  .hero {
+    display: grid;
+    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+    gap: 56px;
     align-items: center;
-    justify-content: space-between;
-    gap: 20px;
-    padding: 22px 0;
-    border-bottom: 1px solid var(--abyss-line);
+    padding-block: 72px 40px;
   }
-
-  .brand {
-    display: inline-flex;
-    align-items: center;
-    gap: 12px;
-    color: #ffffff;
+  .hero h1 {
+    font-size: clamp(36px, 5vw, 56px);
     font-weight: 700;
-    font-size: 1.12rem;
-    letter-spacing: -0.01em;
+    line-height: 1.06;
+    letter-spacing: -0.035em;
+    max-width: 14ch;
   }
-  .brand:hover { text-decoration: none; }
-  .brand img {
-    width: 36px;
-    height: 36px;
-    border-radius: 9px;
+  .hero-lead {
+    margin: 22px 0 0;
+    max-width: 46ch;
+    color: var(--text-soft);
+    font-size: 18px;
+    line-height: 1.6;
   }
-  .ver-pill {
-    font-size: 0.78rem;
-    font-weight: 600;
-    color: var(--mint);
-    background: rgba(44, 230, 193, 0.12);
-    border: 1px solid rgba(44, 230, 193, 0.28);
-    padding: 2px 9px;
-    border-radius: 999px;
-    white-space: nowrap;
-  }
-
-  nav {
+  .hero-actions {
     display: flex;
-    align-items: center;
     flex-wrap: wrap;
-    gap: 20px;
-    font-size: 0.94rem;
+    gap: 12px;
+    margin-top: 32px;
   }
-  nav a {
-    color: rgba(232, 242, 255, 0.8);
-    font-weight: 500;
+  .hero-meta {
+    margin: 16px 0 0;
+    color: var(--muted);
+    font-size: 14px;
   }
-  nav a:hover {
-    color: #ffffff;
-    text-decoration: none;
-  }
-
-  /* Menu "Guias OAuth": um guia por provedor, sem ocupar mais espaço no topo. */
-  .nav-menu {
-    position: relative;
-  }
-  .nav-menu summary {
-    list-style: none;
-    cursor: pointer;
-    color: rgba(232, 242, 255, 0.8);
-    font-weight: 500;
-  }
-  .nav-menu summary::-webkit-details-marker {
-    display: none;
-  }
-  .nav-menu summary::after {
-    content: " ▾";
-    font-size: 0.8em;
-  }
-  .nav-menu summary:hover,
-  .nav-menu[open] summary {
-    color: #ffffff;
-  }
-  .nav-menu-list {
-    position: absolute;
-    top: calc(100% + 6px);
-    left: -12px;
-    z-index: 20;
-    min-width: 170px;
+  .providers {
     display: flex;
-    flex-direction: column;
-    padding: 6px;
-    background: #0b1b33;
-    border: 1px solid rgba(232, 242, 255, 0.16);
-    border-radius: 10px;
-    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
-  }
-  .nav-menu-list a {
-    display: block;
-    padding: 10px 12px;
-    border-radius: 6px;
-    white-space: nowrap;
-  }
-  .nav-menu-list a:hover {
-    background: rgba(232, 242, 255, 0.08);
-  }
-
-  .lang-switch {
-    display: inline-flex;
+    flex-wrap: wrap;
     align-items: center;
-    background: rgba(255, 255, 255, 0.08);
-    border: 1px solid rgba(255, 255, 255, 0.18);
-    border-radius: 999px;
-    padding: 2px;
-    gap: 2px;
+    gap: 8px;
+    margin-top: 28px;
+    color: var(--muted);
+    font-size: 14px;
   }
-  .lang-btn {
-    border: 0;
-    background: transparent;
-    color: rgba(232, 242, 255, 0.78);
-    font: inherit;
-    font-size: 0.78rem;
-    font-weight: 600;
+  .providers span.pill {
     padding: 4px 10px;
     border-radius: 999px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text-soft);
+    font-weight: 550;
+    font-size: 13px;
+  }
+  .shot {
+    margin: 0;
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border);
+    background: var(--surface);
+    box-shadow: var(--shadow-lg);
+    overflow: hidden;
+    aspect-ratio: 2480 / 1800;
+  }
+  .shot img { width: 100%; height: 100%; object-fit: cover; }
+
+  /* ---------- Seções ---------- */
+  .section { padding-top: 88px; }
+  .section-head { max-width: 640px; margin-bottom: 36px; }
+  .section-head h2 {
+    font-size: clamp(28px, 3.4vw, 38px);
+    font-weight: 700;
+    line-height: 1.15;
+    letter-spacing: -0.03em;
+  }
+  .section-head p {
+    margin: 12px 0 0;
+    color: var(--text-soft);
+    font-size: 18px;
+  }
+
+  /* Proteções: o coração do produto, em destaque. */
+  .protect {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0;
+    padding: 8px;
+  }
+  .protect-item {
+    display: grid;
+    grid-template-columns: 22px 1fr;
+    gap: 6px 12px;
+    align-content: start;
+    padding: 26px 24px 28px;
+  }
+  .protect-item > svg { margin-top: 2px; color: var(--ok-ink); }
+  .protect-item p { grid-column: 2; }
+  .protect-item + .protect-item { border-left: 1px solid var(--border); }
+  .protect-item h3, .more-item h3 {
+    font-size: 17px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+    line-height: 1.35;
+  }
+  .protect-item p, .more-item p {
+    margin: 8px 0 0;
+    color: var(--text-soft);
+    font-size: 15px;
+    line-height: 1.6;
+  }
+  .more {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 32px;
+    margin-top: 40px;
+    padding: 0 8px;
+  }
+  .more-item { display: grid; grid-template-columns: 24px 1fr; gap: 14px; }
+  .more-item > svg { margin-top: 2px; color: var(--accent-ink); }
+
+  /* Capturas */
+  .tabs {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 4px;
+    margin-bottom: 20px;
+    background: var(--surface-3);
+    border-radius: 14px;
+  }
+  .tab {
+    min-height: 40px;
+    padding: 0 16px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-soft);
+    font: inherit;
+    font-size: 15px;
+    font-weight: 550;
     cursor: pointer;
     transition: background 0.15s ease, color 0.15s ease;
   }
-  .lang-btn:hover { color: #ffffff; }
-  .lang-btn.active {
-    background: var(--mint);
-    color: #03221d;
-  }
-
-  .hero {
-    position: relative;
-    z-index: 2;
-    display: grid;
-    grid-template-columns: 1.08fr 0.92fr;
-    gap: 48px;
-    align-items: center;
-    padding-top: 56px;
-  }
-
-  .hero h1 {
-    font-size: clamp(2.15rem, 4.2vw, 3.15rem);
-    line-height: 1.08;
-    letter-spacing: -0.03em;
-    margin: 0 0 20px;
-    color: #ffffff;
-  }
-
-  .hero-lead {
-    color: rgba(224, 237, 255, 0.84);
-    font-size: 1.06rem;
-    max-width: 52ch;
-    margin: 0 0 30px;
-  }
-
-  .actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 12px;
-    margin-bottom: 28px;
-  }
-
-  .btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    padding: 12px 22px;
-    border-radius: 10px;
-    font-weight: 600;
-    font-size: 0.95rem;
-    border: 1px solid transparent;
-    cursor: pointer;
-    transition: background 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
-  }
-  .btn:hover { text-decoration: none; transform: translateY(-1px); }
-
-  .btn-hero-primary {
-    background: var(--mint);
-    color: #03221d;
-  }
-  .btn-hero-primary:hover { background: #52f0d1; }
-
-  .btn-hero-secondary {
-    background: rgba(255, 255, 255, 0.07);
-    color: #ffffff;
-    border-color: rgba(255, 255, 255, 0.22);
-  }
-  .btn-hero-secondary:hover { background: rgba(255, 255, 255, 0.14); }
-
-  .btn-primary {
-    background: var(--breeze);
-    color: #ffffff;
-  }
-  .btn-primary:hover { background: #0062aa; }
-
-  .btn-secondary {
+  .tab:hover { color: var(--text); }
+  .tab[aria-selected="true"] {
     background: var(--surface);
-    color: var(--ink);
-    border-color: var(--line);
+    color: var(--text);
+    box-shadow: var(--shadow-sm);
   }
-  .btn-secondary:hover { background: var(--surface-soft); }
-
-  .provider-strip {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    align-items: center;
-    font-size: 0.86rem;
-    color: rgba(224, 237, 255, 0.72);
-  }
-  .provider-chip {
-    padding: 4px 11px;
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.07);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    color: #e8f2ff;
-    font-weight: 500;
-  }
-
-  /* Hero sync panel */
-  .sync-panel {
-    background: rgba(10, 34, 71, 0.86);
-    border: 1px solid rgba(148, 197, 255, 0.22);
-    border-radius: 16px;
-    overflow: hidden;
-    box-shadow: 0 24px 60px rgba(2, 10, 24, 0.45);
-    backdrop-filter: blur(10px);
-  }
-  .sync-panel-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 12px 16px;
-    border-bottom: 1px solid var(--abyss-line);
-    font-size: 0.82rem;
-    color: rgba(224, 237, 255, 0.72);
-  }
-  .win-dots {
-    display: inline-flex;
-    gap: 6px;
-  }
-  .win-dots span {
-    width: 9px;
-    height: 9px;
-    border-radius: 50%;
-    background: rgba(255, 255, 255, 0.22);
-  }
-  .sync-panel-body {
-    padding: 18px;
-    display: grid;
-    gap: 12px;
-  }
-  .sync-status-card {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 14px 16px;
-    border-radius: 12px;
-    background: rgba(44, 230, 193, 0.1);
-    border: 1px solid rgba(44, 230, 193, 0.26);
-  }
-  .sync-status-card strong {
-    display: block;
-    color: #ffffff;
-    font-size: 0.98rem;
-  }
-  .sync-status-card span {
-    font-size: 0.84rem;
-    color: rgba(224, 237, 255, 0.78);
-  }
-  .pulse-dot {
-    width: 10px;
-    height: 10px;
-    border-radius: 50%;
-    background: var(--mint);
-    box-shadow: 0 0 0 5px rgba(44, 230, 193, 0.2);
-    flex: none;
-  }
-  .pair-list {
-    display: grid;
-    gap: 8px;
-  }
-  .pair-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 11px 14px;
-    border-radius: 10px;
-    background: rgba(255, 255, 255, 0.04);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-  }
-  .pair-row strong {
-    display: block;
-    font-size: 0.92rem;
-    color: #ffffff;
-  }
-  .pair-row small {
-    font-size: 0.8rem;
-    color: rgba(224, 237, 255, 0.68);
-  }
-  .pair-state {
-    font-size: 0.78rem;
-    font-weight: 600;
-    color: var(--mint);
-    white-space: nowrap;
-  }
-
-  /* Main sections */
-  main section {
-    padding: 72px 0;
-    border-bottom: 1px solid var(--line);
-  }
-  main section:last-of-type {
-    border-bottom: none;
-  }
-
-  h2 {
-    font-size: clamp(1.6rem, 2.8vw, 2.15rem);
-    line-height: 1.18;
-    letter-spacing: -0.025em;
-    margin: 0 0 12px;
-  }
-  .section-lead {
+  .stage figcaption {
+    margin-top: 14px;
     color: var(--muted);
-    max-width: 60ch;
-    margin: 0 0 36px;
-    font-size: 1.02rem;
+    font-size: 15px;
   }
 
-  /* What's new (split layout) */
-  .split-section {
+  /* ---------- Download ---------- */
+  .rec {
     display: grid;
-    grid-template-columns: 0.85fr 1.15fr;
-    gap: 48px;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 24px;
+    align-items: center;
+    padding: 28px 32px;
+  }
+  .rec-label {
+    display: inline-block;
+    margin-bottom: 6px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent-ink);
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .rec h3 { font-size: 24px; font-weight: 700; letter-spacing: -0.02em; }
+  .rec p { margin: 6px 0 0; color: var(--text-soft); font-size: 15px; }
+  .rec-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+  .rec-actions small { color: var(--muted); font-size: 13px; }
+
+  .dl-groups {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr);
+    gap: 20px;
+    margin-top: 20px;
     align-items: start;
   }
-  .release-items {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-  }
-  .release-items li {
-    padding: 18px 0;
-    border-top: 1px solid var(--line);
-  }
-  .release-items li:last-child {
-    border-bottom: 1px solid var(--line);
-  }
-  .release-items strong {
-    display: block;
-    font-size: 1.02rem;
-    margin-bottom: 4px;
-  }
-  .release-items p {
-    margin: 0;
+  .dl-group { padding: 8px 24px 12px; }
+  .dl-group > h3 {
+    padding: 16px 0 4px;
+    font-size: 15px;
+    font-weight: 650;
     color: var(--muted);
-    font-size: 0.95rem;
+    letter-spacing: 0;
   }
-
-  /* Features */
-  .feature-grid {
+  .dl-row {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 32px 28px;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px 16px;
+    align-items: center;
+    padding: 16px 0;
   }
-  .feature-col {
-    padding-top: 18px;
-    border-top: 2px solid var(--ink);
-  }
-  .feature-col h3 {
-    font-size: 1.04rem;
-    margin: 0 0 8px;
-    letter-spacing: -0.01em;
-  }
-  .feature-col p {
-    margin: 0;
-    color: var(--muted);
-    font-size: 0.94rem;
-  }
-
-  /* Screenshots */
-  .tabs {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    margin-bottom: 18px;
-  }
-  .tab {
-    padding: 8px 16px;
-    border-radius: 999px;
-    border: 1px solid var(--line);
-    background: var(--surface);
-    color: var(--muted);
-    font: inherit;
-    font-size: 0.9rem;
-    font-weight: 600;
+  .dl-row + .dl-row { border-top: 1px solid var(--border); }
+  .dl-row h4 { margin: 0; font-size: 16px; font-weight: 600; }
+  .dl-row p { margin: 2px 0 0; color: var(--muted); font-size: 14px; }
+  .dl-row details { grid-column: 1 / -1; }
+  .dl-row summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 32px;
+    color: var(--accent-ink);
+    font-size: 14px;
+    font-weight: 550;
     cursor: pointer;
-    transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    list-style: none;
   }
-  .tab:hover {
-    color: var(--ink);
-    border-color: #b8cbe0;
+  .dl-row summary::-webkit-details-marker { display: none; }
+  .dl-row details[open] summary svg { transform: rotate(180deg); }
+  .cmd {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 6px;
+    padding: 6px 6px 6px 14px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
   }
-  .tab.active {
-    background: var(--abyss);
-    color: #ffffff;
-    border-color: var(--abyss);
+  .cmd code {
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+    background: none;
+    font-size: 13px;
+    overflow-x: auto;
+    white-space: nowrap;
   }
-  .stage {
-    background: var(--surface);
-    border: 1px solid var(--line);
-    border-radius: 14px;
-    overflow: hidden;
-    box-shadow: 0 14px 36px rgba(11, 27, 51, 0.07);
-  }
-  .stage img {
-    display: block;
-    width: 100%;
-    height: auto;
-  }
-  .stage-cap {
-    padding: 14px 18px;
-    border-top: 1px solid var(--line);
-    font-size: 0.92rem;
+  .cmd-note { margin: 8px 0 0; color: var(--muted); font-size: 14px; }
+
+  .expect { margin-top: 20px; }
+  .banner.win-note {
+    margin: 0 0 16px;
+    padding: 0;
+    background: none;
+    border: 0;
+    font-size: 14px;
     color: var(--muted);
-    background: var(--surface-soft);
+  }
+  .version-note {
+    margin: 20px 0 0;
+    color: var(--muted);
+    font-size: 15px;
   }
 
-  /* Aviso da versão beta */
-  .beta-note {
-    margin: 0 0 22px;
-    padding: 16px 20px;
-    border: 1px solid var(--warn-line);
-    border-radius: 12px;
-    background: var(--warn-bg);
-  }
-  .beta-note strong { display: block; margin-bottom: 4px; }
-  .beta-note p { margin: 0; color: var(--muted); }
-  .beta-note a { font-weight: 600; }
-  .beta-link {
-    display: inline-block;
-    margin: 16px 0 12px;
-    font-size: 0.92rem;
-    font-weight: 600;
-    color: #fde68a;
-  }
-
-  /* Downloads */
-  .dl-grid {
+  /* Novidades */
+  .news {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 18px;
+    gap: 0 40px;
   }
-  .dl-card {
-    background: var(--surface);
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    padding: 22px;
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    gap: 14px;
+  .news li {
+    padding: 18px 0;
+    border-top: 1px solid var(--border);
   }
-  .dl-card h3 {
-    margin: 0 0 6px;
-    font-size: 1.06rem;
-  }
-  .dl-card p {
-    margin: 0;
-    color: var(--muted);
-    font-size: 0.93rem;
-  }
-  .dl-actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 10px;
-  }
-  .cmd {
-    display: block;
-    padding: 10px 12px;
-    border-radius: 8px;
-    background: var(--surface-soft);
-    border: 1px solid var(--line);
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 0.84rem;
-    color: var(--ink);
-    overflow-x: auto;
-  }
-  .notice {
-    margin-top: 22px;
-    padding: 16px 18px;
-    border-radius: 10px;
-    background: var(--warn-bg);
-    border: 1px solid var(--warn-line);
-    font-size: 0.93rem;
-    color: #4a3810;
-  }
+  .news { list-style: none; margin: 0; padding: 0; }
+  .news strong { display: block; font-size: 16px; font-weight: 600; }
+  .news p { margin: 4px 0 0; color: var(--text-soft); font-size: 15px; }
 
   /* Pix */
-  .pix-panel {
+  .pix {
     display: grid;
-    grid-template-columns: 210px 1fr;
-    gap: 28px;
+    grid-template-columns: 200px minmax(0, 1fr);
+    gap: 32px;
     align-items: center;
-    background: var(--surface);
-    border: 1px solid var(--line);
-    border-radius: 14px;
-    padding: 26px;
+    padding: 28px 32px;
   }
-  .pix-qr-wrap {
-    background: #ffffff;
-    border: 1px solid var(--line);
-    border-radius: 12px;
+  .pix-qr {
     padding: 12px;
+    background: #ffffff;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
   }
-  .pix-qr-wrap img {
-    display: block;
-    width: 100%;
-    height: auto;
-  }
-  .pix-meta h3 {
-    margin: 0 0 8px;
-    font-size: 1.12rem;
-  }
-  .pix-meta p {
-    margin: 0 0 14px;
-    color: var(--muted);
-    font-size: 0.95rem;
-  }
-  .pix-key-box {
+  .pix h3 { font-size: 21px; font-weight: 650; }
+  .pix p { margin: 8px 0 0; color: var(--text-soft); font-size: 15px; max-width: 56ch; }
+  .pix-key {
+    margin-top: 16px;
     padding: 10px 14px;
-    border-radius: 8px;
-    background: var(--surface-soft);
-    border: 1px solid var(--line);
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 0.88rem;
-    word-break: break-all;
-    margin-bottom: 14px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
+    font-family: var(--mono);
+    font-size: 13px;
+    overflow-wrap: anywhere;
   }
-  .pix-actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 10px;
-  }
-  .pix-feedback {
-    font-size: 0.9rem;
-    font-weight: 600;
-    color: var(--mint-ink);
-  }
+  .pix-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 14px; }
+  .pix-feedback { color: var(--ok-ink); font-size: 14px; font-weight: 550; }
 
-  /* Footer */
-  footer {
-    padding: 32px 0 48px;
-    border-top: 1px solid var(--line);
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    font-size: 0.88rem;
-    color: var(--muted);
+  @media (max-width: 980px) {
+    .hero { grid-template-columns: 1fr; gap: 40px; padding-block-start: 48px; }
+    .hero h1 { max-width: 18ch; }
+    .protect, .more { grid-template-columns: 1fr; }
+    .protect-item + .protect-item { border-left: 0; border-top: 1px solid var(--border); }
+    .dl-groups, .news { grid-template-columns: 1fr; }
   }
-  .footer-links {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 18px;
-  }
-
-  @media (max-width: 900px) {
-    .hero, .split-section {
-      grid-template-columns: 1fr;
-      gap: 32px;
-    }
-    .feature-grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-  }
-
   @media (max-width: 640px) {
-    header {
-      flex-direction: column;
-      align-items: flex-start;
-    }
-    .feature-grid, .dl-grid, .pix-panel {
-      grid-template-columns: 1fr;
-    }
-    .pix-qr-wrap {
-      max-width: 200px;
-    }
+    .section { padding-top: 64px; }
+    .rec { grid-template-columns: 1fr; padding: 24px; }
+    .rec-actions { align-items: stretch; }
+    .rec-actions .btn { width: 100%; }
+    .dl-group { padding: 4px 18px 8px; }
+    .pix { grid-template-columns: 1fr; padding: 24px; }
+    .pix-qr { max-width: 200px; }
+    .hero-actions .btn { flex: 1 1 100%; }
   }
 </style>
 </head>
 <body>
+<a class="skip-link" href="#conteudo" data-i18n="skip">Pular para o conteúdo</a>
 
-<div class="hero-band">
-  <svg class="breeze-bg" viewBox="0 0 1440 600" fill="none" preserveAspectRatio="none" aria-hidden="true">
-    <path d="M-80 420 C 260 310, 540 510, 920 360 C 1180 260, 1340 310, 1520 220" stroke="url(#breezeGrad1)" stroke-width="2.5"/>
-    <path d="M-80 470 C 300 370, 620 540, 980 410 C 1220 320, 1360 360, 1520 280" stroke="url(#breezeGrad2)" stroke-width="1.8"/>
-    <defs>
-      <linearGradient id="breezeGrad1" x1="0" y1="0" x2="1440" y2="0" gradientUnits="userSpaceOnUse">
-        <stop offset="0%" stop-color="#00a8e8" stop-opacity="0"/>
-        <stop offset="50%" stop-color="#00a8e8" stop-opacity="0.8"/>
-        <stop offset="100%" stop-color="#2ce6c1" stop-opacity="0.9"/>
-      </linearGradient>
-      <linearGradient id="breezeGrad2" x1="0" y1="0" x2="1440" y2="0" gradientUnits="userSpaceOnUse">
-        <stop offset="0%" stop-color="#2ce6c1" stop-opacity="0"/>
-        <stop offset="60%" stop-color="#2ce6c1" stop-opacity="0.6"/>
-        <stop offset="100%" stop-color="#00a8e8" stop-opacity="0"/>
-      </linearGradient>
-    </defs>
-  </svg>
-
-  <div class="wrap">
-    <header>
-      <a class="brand" href="#">
-        <img src="brisasync.png" alt="BrisaSync">
-        <span>BrisaSync</span>
-        <span class="ver-pill">1.2.0-beta.3</span>
-      </a>
-      <nav aria-label="Main navigation">
-        <a href="#novidades" data-i18n="nav_whats_new">What's new</a>
-        <a href="#recursos" data-i18n="nav_features">Features</a>
-        <a href="#telas" data-i18n="nav_screenshots">Screenshots</a>
-        <a href="#baixar" data-i18n="nav_download">Download</a>
-        <a href="#apoie" data-i18n="nav_support">Support</a>
-        <details class="nav-menu">
-          <summary data-i18n="nav_guides">OAuth Guides</summary>
-          <div class="nav-menu-list">
-            <a href="guia-oauth.html">Google Drive</a>
-            <a href="guia-oauth-dropbox.html">Dropbox</a>
-          </div>
-        </details>
-        <a href="privacidade.html" data-i18n="nav_privacy">Privacy</a>
-        <a href="https://github.com/fabio-agreles/BrisaSync">GitHub</a>
-        <div class="lang-switch" role="group" aria-label="Language">
-          <button type="button" class="lang-btn active" data-set-lang="en">EN</button>
-          <button type="button" class="lang-btn" data-set-lang="pt">PT-BR</button>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="index.html">
+      <img src="brisasync.png" alt="" width="32" height="32">
+      <span>BrisaSync</span>
+    </a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav" data-i18n-attr="aria-label:nav_menu" aria-label="Abrir menu">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+    </button>
+    <nav id="site-nav" class="site-nav" data-i18n-attr="aria-label:nav_label" aria-label="Navegação principal">
+      <a href="#recursos" data-i18n="nav_features">Recursos</a>
+      <a href="#baixar" data-i18n="nav_download">Baixar</a>
+      <details class="nav-menu">
+        <summary><span data-i18n="nav_help">Ajuda</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+        <div class="nav-menu-list">
+          <a href="guia-oauth.html"><strong data-i18n="nav_help_google">Sua própria chave do Google</strong><small data-i18n="nav_help_google_sub">Opcional, para quem conecta muitas contas</small></a>
+          <a href="guia-oauth-dropbox.html"><strong data-i18n="nav_help_dropbox">Seu próprio app do Dropbox</strong><small data-i18n="nav_help_dropbox_sub">Opcional, para uma cota só sua</small></a>
+          <hr>
+          <a href="privacidade.html"><strong data-i18n="nav_privacy">Privacidade</strong></a>
         </div>
-      </nav>
-    </header>
-
-    <section class="hero">
-      <div>
-        <h1 data-i18n="hero_title">Lightweight two-way sync for your cloud folders</h1>
-        <p class="hero-lead" data-i18n="hero_lead">
-          BrisaSync keeps Linux and Windows directories in continuous sync with
-          Google Drive, OneDrive, Dropbox, and Nextcloud — directly from your computer,
-          with no intermediary server and zero telemetry.
-        </p>
-        <div class="actions">
-          <a class="btn btn-hero-primary" href="#baixar" data-i18n="hero_cta_dl">Download BrisaSync 1.2.0-beta.3</a>
-          <a class="btn btn-hero-secondary" href="https://github.com/fabio-agreles/BrisaSync" data-i18n="hero_cta_gh">View source on GitHub</a>
-        </div>
-        <a class="beta-link" href="#beta" data-i18n="hero_beta">Beta 1.2.0 available for testing →</a>
-        <div class="provider-strip">
-          <span data-i18n="hero_providers">Providers:</span>
-          <span class="provider-chip">Google Drive</span>
-          <span class="provider-chip">OneDrive</span>
-          <span class="provider-chip">Dropbox</span>
-          <span class="provider-chip">Nextcloud</span>
-        </div>
+      </details>
+      <a href="https://github.com/fabio-agreles/BrisaSync">GitHub</a>
+      <div class="lang-switch" role="group" data-i18n-attr="aria-label:lang_label" aria-label="Idioma">
+        <button type="button" class="lang-btn" data-set-lang="pt" aria-pressed="true">PT-BR</button>
+        <button type="button" class="lang-btn" data-set-lang="en" aria-pressed="false">EN</button>
       </div>
-
-      <div class="sync-panel" aria-label="BrisaSync interface summary">
-        <div class="sync-panel-bar">
-          <div class="win-dots"><span></span><span></span><span></span></div>
-          <span>BrisaSync 1.2.0-beta.3 · rclone bisync</span>
-        </div>
-        <div class="sync-panel-body">
-          <div class="sync-status-card">
-            <div>
-              <strong data-i18n="panel_status_title">All up to date</strong>
-              <span data-i18n="panel_status_sub">4 supported providers · fast change detection active</span>
-            </div>
-            <span class="pulse-dot" aria-hidden="true"></span>
-          </div>
-          <div class="pair-list">
-            <div class="pair-row">
-              <div>
-                <strong data-i18n="panel_row1_title">Documents</strong>
-                <small data-i18n="panel_row1_sub">Google Drive · /Work</small>
-              </div>
-              <span class="pair-state" data-i18n="panel_synced">Synced</span>
-            </div>
-            <div class="pair-row">
-              <div>
-                <strong data-i18n="panel_row2_title">Projects</strong>
-                <small data-i18n="panel_row2_sub">OneDrive · /Projects</small>
-              </div>
-              <span class="pair-state" data-i18n="panel_synced">Synced</span>
-            </div>
-            <div class="pair-row">
-              <div>
-                <strong data-i18n="panel_row3_title">Photos</strong>
-                <small data-i18n="panel_row3_sub">Nextcloud · /Camera</small>
-              </div>
-              <span class="pair-state" data-i18n="panel_synced">Synced</span>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
+    </nav>
   </div>
-</div>
+</header>
 
-<main class="wrap">
-  <section id="novidades" class="split-section">
+<main id="conteudo">
+  <section class="wrap hero">
     <div>
-      <h2 data-i18n="new_title">What's new in version 1.2.0-beta.3</h2>
-      <p class="section-lead" data-i18n="new_lead">A third beta that adds your own Dropbox app and more protection against losing files: uploads ask before replacing, folders cannot overlap, and the bandwidth limit really applies. Still built in Rust and Tauri 2, with rclone bisync bundled in every package.</p>
+      <h1 data-i18n="hero_title">Suas pastas no computador e na nuvem, sempre iguais</h1>
+      <p class="hero-lead" data-i18n="hero_lead">O BrisaSync sincroniza pastas do Linux e do Windows com Google Drive, OneDrive, Dropbox e Nextcloud nos dois sentidos: o que muda de um lado aparece do outro. Direto do seu computador, sem servidor no meio e sem telemetria.</p>
+      <div class="hero-actions">
+        <a class="btn btn-primary btn-lg" href="#baixar" id="hero-cta">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19h14"/></svg>
+          <span id="hero-cta-label" data-i18n="hero_cta">Baixar o BrisaSync</span>
+        </a>
+        <a class="btn btn-ghost btn-lg" href="https://github.com/fabio-agreles/BrisaSync" data-i18n="hero_gh">Ver o código no GitHub</a>
+      </div>
+      <p class="hero-meta" data-i18n="hero_meta">Grátis e de código aberto · Linux e Windows · versão 1.2.0-beta.3</p>
+      <div class="providers">
+        <span data-i18n="hero_providers">Funciona com</span>
+        <span class="pill">Google Drive</span>
+        <span class="pill">OneDrive</span>
+        <span class="pill">Dropbox</span>
+        <span class="pill">Nextcloud</span>
+      </div>
     </div>
-    <ul class="release-items">
-      <li>
-        <strong data-i18n="new_1_t">Your own Dropbox app</strong>
-        <p data-i18n="new_1_p">Paste your App key and App secret in Settings → Accounts and Advanced so the Dropbox request quota is yours alone. <a href="guia-oauth-dropbox.html">See the illustrated guide</a>.</p>
-      </li>
-      <li>
-        <strong data-i18n="new_2_t">Uploads ask before replacing</strong>
-        <p data-i18n="new_2_p">Uploading a file that already exists in the cloud asks for confirmation, and the previous version is kept with an .anterior suffix.</p>
-      </li>
-      <li>
-        <strong data-i18n="new_3_t">Folders that do not overlap</strong>
-        <p data-i18n="new_3_p">A folder can no longer sit inside another synced folder, locally or in the cloud. Disabling or removing a folder stops its sync right away.</p>
-      </li>
-      <li>
-        <strong data-i18n="new_4_t">Bandwidth limit and pause that hold</strong>
-        <p data-i18n="new_4_p">The upload and download limits now really apply to syncing, and a pause requested while a sync is being prepared is respected.</p>
-      </li>
-      <li>
-        <strong data-i18n="new_5_t">A safer trash</strong>
-        <p data-i18n="new_5_p">Old files that were just moved to the trash are no longer purged right away: the deletion date is tracked separately. Downloaded updates on the alternative path are signature-checked.</p>
-      </li>
+    <figure class="shot">
+      <img id="hero-img" src="assets/images/visao-geral.webp" srcset="assets/images/visao-geral-820.webp 820w, assets/images/visao-geral.webp 1240w" sizes="(max-width: 980px) 100vw, 600px" width="1240" height="900" alt="Tela Visão geral do BrisaSync: sincronização em andamento, fila de envio, contas conectadas e armazenamento." data-i18n-attr="alt:hero_img_alt">
+    </figure>
+  </section>
+
+  <section id="recursos" class="wrap section">
+    <div class="section-head">
+      <h2 data-i18n="feat_title">Feito para nunca perder um arquivo</h2>
+      <p data-i18n="feat_lead">Quando algo parece errado, o BrisaSync para e pergunta em vez de apagar.</p>
+    </div>
+    <div class="card protect">
+      <div class="protect-item">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 6v5c0 4.5 3 8.3 7 9.5 4-1.2 7-5 7-9.5V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></svg>
+        <h3 data-i18n="p1_t">Trava quando um lado esvazia</h3>
+        <p data-i18n="p1_p">Se uma pasta some de repente, por um disco desconectado ou um erro, a sincronização para antes de apagar o outro lado.</p>
+      </div>
+      <div class="protect-item">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/><path d="M10 11v5M14 11v5"/></svg>
+        <h3 data-i18n="p2_t">Exclusões em massa pedem confirmação</h3>
+        <p data-i18n="p2_p">Quando uma sincronização apagaria mais da metade de uma pasta, você decide: confirmar ou trazer os arquivos de volta.</p>
+      </div>
+      <div class="protect-item">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="7" height="16" rx="2"/><rect x="14" y="4" width="7" height="16" rx="2"/></svg>
+        <h3 data-i18n="p3_t">Conflitos lado a lado</h3>
+        <p data-i18n="p3_p">Se um arquivo mudou nos dois lados ao mesmo tempo, você compara as duas versões e escolhe qual fica.</p>
+      </div>
+    </div>
+    <div class="more">
+      <div class="more-item">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7Z"/></svg>
+        <div>
+          <h3 data-i18n="m1_t">Navegue pela nuvem sem baixar tudo</h3>
+          <p data-i18n="m1_p">Abra pastas da nuvem, baixe só o que precisa e envie arquivos arrastando e soltando.</p>
+        </div>
+      </div>
+      <div class="more-item">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h3l2-6 4 12 2-6h3"/></svg>
+        <div>
+          <h3 data-i18n="m2_t">Discreto no dia a dia</h3>
+          <p data-i18n="m2_p">Fica na bandeja, inicia com o sistema e respeita os limites de envio e de download que você definir.</p>
+        </div>
+      </div>
+      <div class="more-item">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+        <div>
+          <h3 data-i18n="m3_t">Seus dados não passam por nós</h3>
+          <p data-i18n="m3_p">Sem servidor próprio, sem anúncios e sem telemetria: os arquivos vão direto entre o seu computador e a nuvem. <a href="privacidade.html">Política de privacidade</a>.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="telas" class="wrap section">
+    <div class="section-head">
+      <h2 data-i18n="shots_title">Veja o app por dentro</h2>
+      <p data-i18n="shots_lead">Temas claro e escuro, em português e em inglês.</p>
+    </div>
+    <div class="tabs" role="tablist" data-i18n-attr="aria-label:shots_tabs" aria-label="Telas do BrisaSync">
+      <button class="tab" type="button" role="tab" id="tab-overview" aria-selected="true" aria-controls="stage" data-shot="visao-geral" data-cap="cap_overview" data-i18n="tab_overview">Visão geral</button>
+      <button class="tab" type="button" role="tab" id="tab-folders" aria-selected="false" aria-controls="stage" tabindex="-1" data-shot="pastas" data-cap="cap_folders" data-i18n="tab_folders">Pastas</button>
+      <button class="tab" type="button" role="tab" id="tab-files" aria-selected="false" aria-controls="stage" tabindex="-1" data-shot="arquivos" data-cap="cap_files" data-i18n="tab_files">Arquivos</button>
+      <button class="tab" type="button" role="tab" id="tab-settings" aria-selected="false" aria-controls="stage" tabindex="-1" data-shot="ajustes" data-cap="cap_settings" data-i18n="tab_settings">Ajustes</button>
+      <button class="tab" type="button" role="tab" id="tab-dark" aria-selected="false" aria-controls="stage" tabindex="-1" data-shot="tema-escuro" data-cap="cap_dark" data-i18n="tab_dark">Tema escuro</button>
+    </div>
+    <figure class="stage" id="stage" role="tabpanel" aria-labelledby="tab-overview">
+      <div class="shot"><img id="stage-img" src="assets/images/visao-geral.webp" srcset="assets/images/visao-geral-820.webp 820w, assets/images/visao-geral.webp 1240w" sizes="(max-width: 1168px) 100vw, 1072px" width="1240" height="900" alt="" loading="lazy"></div>
+      <figcaption id="stage-cap">Visão geral: estado das pastas, fila de transferência, contas conectadas e armazenamento.</figcaption>
+    </figure>
+  </section>
+
+  <section id="baixar" class="wrap section">
+    <div class="section-head">
+      <h2 data-i18n="dl_title">Baixar o BrisaSync</h2>
+      <p data-i18n="dl_lead">Grátis, para Linux e Windows. O motor de sincronização já vem dentro: não é preciso instalar mais nada.</p>
+    </div>
+
+    <div class="card rec" id="rec" hidden>
+      <div>
+        <span class="rec-label" data-i18n="rec_label">Recomendado para você</span>
+        <h3 id="rec-title"></h3>
+        <p id="rec-desc"></p>
+      </div>
+      <div class="rec-actions">
+        <a class="btn btn-primary btn-lg" id="rec-btn" href="#"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19h14"/></svg><span id="rec-btn-label"></span></a>
+        <small id="rec-size"></small>
+      </div>
+    </div>
+
+    <div class="dl-groups">
+      <div class="card dl-group" id="grp-win">
+        <h3>Windows</h3>
+        <div class="dl-row">
+          <div>
+            <h4 data-i18n="win_t">Windows 10 e 11</h4>
+            <p data-i18n="win_p">Instalador .exe · 23,5 MB</p>
+          </div>
+          <a class="btn btn-sm" href="https://github.com/fabio-agreles/BrisaSync/releases/download/v1.2.0-beta.3/BrisaSync_1.2.0-beta.3_x64-setup.exe" data-i18n="dl_btn">Baixar</a>
+        </div>
+        <div class="banner neutral win-note">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>
+          <div data-i18n="exp_win"><p><strong>No Windows, um aviso azul pode aparecer.</strong> O instalador ainda não tem assinatura digital paga, então o Windows mostra "O Windows protegeu o computador". Clique em <strong>Mais informações</strong> e depois em <strong>Executar assim mesmo</strong>. As atualizações seguintes são conferidas pelo próprio app.</p></div>
+        </div>
+      </div>
+
+      <div class="card dl-group" id="grp-linux">
+        <h3>Linux</h3>
+        <div class="dl-row">
+          <div>
+            <h4>Ubuntu, Mint, Debian</h4>
+            <p data-i18n="deb_p">Pacote .deb · 34,0 MB</p>
+          </div>
+          <a class="btn btn-sm" href="https://github.com/fabio-agreles/BrisaSync/releases/download/v1.2.0-beta.3/BrisaSync_1.2.0-beta.3_amd64.deb" data-i18n="dl_btn">Baixar</a>
+          <details>
+            <summary><span data-i18n="term">Instalar pelo terminal</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+            <div class="cmd"><code id="cmd-deb">cd ~/Downloads &amp;&amp; sudo apt install ./BrisaSync_1.2.0-beta.3_amd64.deb</code><button class="btn btn-sm btn-ghost" type="button" data-copy-from="#cmd-deb"><span class="copy-label" data-i18n="copy">Copiar</span></button></div>
+          </details>
+        </div>
+        <div class="dl-row">
+          <div>
+            <h4>Fedora, RHEL, openSUSE</h4>
+            <p data-i18n="rpm_p">Pacote .rpm · 34,1 MB</p>
+          </div>
+          <a class="btn btn-sm" href="https://github.com/fabio-agreles/BrisaSync/releases/download/v1.2.0-beta.3/BrisaSync-1.2.0-0.beta.3.x86_64.rpm" data-i18n="dl_btn">Baixar</a>
+          <details>
+            <summary><span data-i18n="term">Instalar pelo terminal</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+            <div class="cmd"><code id="cmd-rpm">cd ~/Downloads &amp;&amp; sudo dnf install ./BrisaSync-1.2.0-0.beta.3.x86_64.rpm</code><button class="btn btn-sm btn-ghost" type="button" data-copy-from="#cmd-rpm"><span class="copy-label" data-i18n="copy">Copiar</span></button></div>
+          </details>
+        </div>
+        <div class="dl-row">
+          <div>
+            <h4>Flatpak</h4>
+            <p data-i18n="flat_p">Isolado do sistema · 23,9 MB</p>
+          </div>
+          <a class="btn btn-sm" href="https://github.com/fabio-agreles/BrisaSync/releases/download/v1.2.0-beta.3/BrisaSync-v1.2.0-beta.3-x86_64.flatpak" data-i18n="dl_btn">Baixar</a>
+          <details>
+            <summary><span data-i18n="term">Instalar pelo terminal</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+            <div class="cmd"><code id="cmd-flat">cd ~/Downloads &amp;&amp; flatpak install BrisaSync-v1.2.0-beta.3-x86_64.flatpak</code><button class="btn btn-sm btn-ghost" type="button" data-copy-from="#cmd-flat"><span class="copy-label" data-i18n="copy">Copiar</span></button></div>
+          </details>
+        </div>
+        <div class="dl-row">
+          <div>
+            <h4 data-i18n="app_t">Qualquer Linux (AppImage)</h4>
+            <p data-i18n="app_p">Roda sem instalar · 109,0 MB</p>
+          </div>
+          <a class="btn btn-sm" href="https://github.com/fabio-agreles/BrisaSync/releases/download/v1.2.0-beta.3/BrisaSync_1.2.0-beta.3_amd64.AppImage" data-i18n="dl_btn">Baixar</a>
+          <details>
+            <summary><span data-i18n="term">Instalar pelo terminal</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+            <div class="cmd"><code id="cmd-app">cd ~/Downloads &amp;&amp; chmod +x BrisaSync_1.2.0-beta.3_amd64.AppImage &amp;&amp; ./BrisaSync_1.2.0-beta.3_amd64.AppImage</code><button class="btn btn-sm btn-ghost" type="button" data-copy-from="#cmd-app"><span class="copy-label" data-i18n="copy">Copiar</span></button></div>
+            <p class="cmd-note" data-i18n="app_note">O AppImage usa o WebKitGTK do sistema. Se ele não abrir, prefira o pacote .deb, .rpm ou Flatpak.</p>
+          </details>
+        </div>
+      </div>
+    </div>
+
+    <div class="expect">
+      <div class="banner neutral">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>
+        <div data-i18n="exp_google"><p><strong>Ao conectar o Google Drive, o Google pode avisar que o app não foi verificado.</strong> É esperado: o BrisaSync ainda não passou pela verificação do Google. Clique em <strong>Avançado</strong> e depois em <strong>Ir para BrisaSync</strong>. Por isso também há um limite de 100 contas; quem esbarrar nele pode <a href="guia-oauth.html">usar a própria chave do Google</a> (opcional).</p></div>
+      </div>
+    </div>
+
+    <p class="version-note" data-i18n="version_note">Esta é a versão 1.2.0-beta.3, a atual para todos. Por ser uma versão de teste, pode ter falhas: <a href="https://github.com/fabio-agreles/BrisaSync/issues">conte o que encontrar</a>. <a href="#novidades">Veja as novidades</a> ou <a href="https://github.com/fabio-agreles/BrisaSync/releases">todas as versões</a>.</p>
+  </section>
+
+  <section id="novidades" class="wrap section">
+    <div class="section-head">
+      <h2 data-i18n="new_title">Novidades da 1.2.0-beta.3</h2>
+    </div>
+    <ul class="news">
+      <li><strong data-i18n="new_1_t">App próprio do Dropbox</strong><p data-i18n="new_1_p">Use o seu próprio app do Dropbox para a cota ser só sua. <a href="guia-oauth-dropbox.html">Veja o guia ilustrado</a>.</p></li>
+      <li><strong data-i18n="new_2_t">O envio pergunta antes de substituir</strong><p data-i18n="new_2_p">Enviar um arquivo que já existe na nuvem pede confirmação, e a versão anterior fica guardada.</p></li>
+      <li><strong data-i18n="new_3_t">Pastas que não se sobrepõem</strong><p data-i18n="new_3_p">Uma pasta não pode mais ficar dentro de outra já sincronizada. Desativar ou remover uma pasta para a sincronização dela na hora.</p></li>
+      <li><strong data-i18n="new_4_t">Limite de banda e pausa que valem</strong><p data-i18n="new_4_p">Os limites de envio e de download passam a valer de verdade, e a pausa é respeitada mesmo durante a preparação.</p></li>
+      <li><strong data-i18n="new_5_t">Lixeira mais segura</strong><p data-i18n="new_5_p">Arquivos antigos que acabaram de ir para a lixeira não são mais apagados na hora.</p></li>
     </ul>
   </section>
 
-  <section id="recursos">
-    <h2 data-i18n="feat_title">Designed for daily use without surprises</h2>
-    <p class="section-lead" data-i18n="feat_lead">Every detail prioritizes file integrity and low memory usage.</p>
-    <div class="feature-grid">
-      <div class="feature-col">
-        <h3 data-i18n="feat_1_t">True two-way sync</h3>
-        <p data-i18n="feat_1_p">Local changes are detected immediately by the OS file watcher and synced with integrity checks via rclone bisync.</p>
-      </div>
-      <div class="feature-col">
-        <h3 data-i18n="feat_2_t">Side-by-side conflict resolution</h3>
-        <p data-i18n="feat_2_p">When a file changes on both sides at once, compare and pick which version to keep — and sync resumes right away.</p>
-      </div>
-      <div class="feature-col">
-        <h3 data-i18n="feat_3_t">Mass-deletion safety lock</h3>
-        <p data-i18n="feat_3_p">If a folder suddenly empties due to an error or unmounted drive, BrisaSync halts the cycle before deleting the other side.</p>
-      </div>
-      <div class="feature-col">
-        <h3 data-i18n="feat_4_t">On-demand file browser</h3>
-        <p data-i18n="feat_4_p">Browse remote folders, download individual items, or upload new files without mirroring your entire cloud to disk.</p>
-      </div>
-      <div class="feature-col">
-        <h3 data-i18n="feat_5_t">Bandwidth and behavior controls</h3>
-        <p data-i18n="feat_5_p">Set upload and download speed limits, launch on system startup, and minimize quietly to the system tray.</p>
-      </div>
-      <div class="feature-col">
-        <h3 data-i18n="feat_6_t">Open source and zero telemetry</h3>
-        <p data-i18n="feat_6_p">MIT licensed, no ads, and no server of our own: your data travels directly between your computer and your chosen provider.</p>
-      </div>
+  <section id="apoie" class="wrap section">
+    <div class="section-head">
+      <h2 data-i18n="pix_title">Apoie o projeto</h2>
+      <p data-i18n="pix_lead">O BrisaSync é gratuito e vai continuar sendo. Se ele ajuda no seu dia a dia, uma contribuição pelo Pix ajuda a mantê-lo.</p>
     </div>
-  </section>
-
-  <section id="telas">
-    <h2 data-i18n="shots_title">App screenshots</h2>
-    <p class="section-lead" data-i18n="shots_lead">Adaptive interface with light and dark themes for Linux and Windows.</p>
-    <div class="tabs" role="tablist" aria-label="BrisaSync screenshots">
-      <button class="tab active" type="button" data-tab="overview" data-src-pt="assets/images/visao-geral.png" data-src-en="assets/images/en/visao-geral.png" data-i18n="tab_overview">Overview</button>
-      <button class="tab" type="button" data-tab="folders" data-src-pt="assets/images/pastas.png" data-src-en="assets/images/en/pastas.png" data-i18n="tab_folders">Folders</button>
-      <button class="tab" type="button" data-tab="files" data-src-pt="assets/images/arquivos.png" data-src-en="assets/images/en/arquivos.png" data-i18n="tab_files">Files</button>
-      <button class="tab" type="button" data-tab="settings" data-src-pt="assets/images/ajustes.png" data-src-en="assets/images/en/ajustes.png" data-i18n="tab_settings">Settings</button>
-      <button class="tab" type="button" data-tab="dark" data-src-pt="assets/images/tema-escuro.png" data-src-en="assets/images/en/tema-escuro.png" data-i18n="tab_dark">Dark theme</button>
-    </div>
-    <div class="stage">
-      <img id="stage-img" src="assets/images/en/visao-geral.png" alt="BrisaSync screenshot">
-      <div id="stage-cap" class="stage-cap">Overview: folder status, transfer queue, connected accounts, and storage quota.</div>
-    </div>
-  </section>
-
-  <section id="baixar">
-    <h2 data-i18n="dl_title">Download for Linux and Windows</h2>
-    <p class="section-lead" data-i18n="dl_lead">Pick the package for your system from release v1.2.0-beta.3. rclone is already bundled.</p>
-    <div class="beta-note" id="beta">
-      <strong data-i18n="beta_title">Beta version 1.2.0-beta.3 available for testing</strong>
-      <p data-i18n="beta_p">Your own Dropbox app in Settings, uploads that ask before replacing, folders that cannot overlap, and a bandwidth limit that really applies. It may still have bugs: use it if you want to help test, and <a href="https://github.com/fabio-agreles/BrisaSync/issues">report problems</a>. <a href="https://github.com/fabio-agreles/BrisaSync/releases/tag/v1.2.0-beta.3">See the beta on GitHub</a>.</p>
-    </div>
-    <div class="dl-grid">
-      <div class="dl-card">
-        <div>
-          <h3>Debian, Ubuntu, Mint</h3>
-          <p data-i18n="dl_deb_p">Native <code>.deb</code> package with system tray integration.</p>
-        </div>
-        <div class="dl-actions">
-          <a class="btn btn-primary" href="https://github.com/fabio-agreles/BrisaSync/releases/download/v1.2.0-beta.3/BrisaSync_1.2.0-beta.3_amd64.deb" data-i18n="dl_deb_btn">Download .deb</a>
-        </div>
-        <code class="cmd">sudo apt install ./BrisaSync_1.2.0-beta.3_amd64.deb</code>
-      </div>
-      <div class="dl-card">
-        <div>
-          <h3>Fedora / RHEL</h3>
-          <p data-i18n="dl_rpm_p"><code>.rpm</code> package for Fedora, RHEL, and openSUSE.</p>
-        </div>
-        <div class="dl-actions">
-          <a class="btn btn-primary" href="https://github.com/fabio-agreles/BrisaSync/releases/download/v1.2.0-beta.3/BrisaSync-1.2.0-0.beta.3.x86_64.rpm" data-i18n="dl_rpm_btn">Download .rpm</a>
-        </div>
-        <code class="cmd">sudo dnf install ./BrisaSync-1.2.0-0.beta.3.x86_64.rpm</code>
-      </div>
-      <div class="dl-card">
-        <div>
-          <h3 data-i18n="dl_app_t">Any Linux</h3>
-          <p data-i18n="dl_app_p">Portable <code>AppImage</code>, ready to run.</p>
-        </div>
-        <div class="dl-actions">
-          <a class="btn btn-primary" href="https://github.com/fabio-agreles/BrisaSync/releases/download/v1.2.0-beta.3/BrisaSync_1.2.0-beta.3_amd64.AppImage" data-i18n="dl_app_btn">Download AppImage</a>
-        </div>
-        <code class="cmd">chmod +x BrisaSync_1.2.0-beta.3_amd64.AppImage &amp;&amp; ./BrisaSync_1.2.0-beta.3_amd64.AppImage</code>
-      </div>
-      <div class="dl-card">
-        <div>
-          <h3>Flatpak</h3>
-          <p data-i18n="dl_flat_p">Sandboxed package (<code>app.brisasync.BrisaSync</code>).</p>
-        </div>
-        <div class="dl-actions">
-          <a class="btn btn-primary" href="https://github.com/fabio-agreles/BrisaSync/releases/download/v1.2.0-beta.3/BrisaSync-v1.2.0-beta.3-x86_64.flatpak" data-i18n="dl_flat_btn">Download .flatpak</a>
-        </div>
-        <code class="cmd">flatpak install BrisaSync-v1.2.0-beta.3-x86_64.flatpak</code>
-      </div>
-      <div class="dl-card">
-        <div>
-          <h3>Windows 10 / 11</h3>
-          <p data-i18n="dl_win_p">Windows installer (<code>-setup.exe</code>) with signed auto-updater.</p>
-        </div>
-        <div class="dl-actions">
-          <a class="btn btn-primary" href="https://github.com/fabio-agreles/BrisaSync/releases/download/v1.2.0-beta.3/BrisaSync_1.2.0-beta.3_x64-setup.exe" data-i18n="dl_win_btn">Download installer (.exe)</a>
-        </div>
-        <code class="cmd">BrisaSync_1.2.0-beta.3_x64-setup.exe</code>
-      </div>
-    </div>
-
-    <div class="notice" data-i18n="dl_notice">
-      <strong>About the Google warning when connecting:</strong> the default OAuth project is currently undergoing Google verification and has a 100-account cap.
-      If you hit the limit, you can enter your own Google Cloud credentials under <strong>Settings → Advanced</strong>.
-    </div>
-  </section>
-
-  <section id="apoie">
-    <h2 data-i18n="pix_title">Support the project via Pix</h2>
-    <p class="section-lead" data-i18n="pix_lead">BrisaSync is free and open source. If it helps your daily workflow, consider supporting development.</p>
-    <div class="pix-panel">
-      <div class="pix-qr-wrap">
-        <img src="pix-qr.svg" alt="Pix QR Code to support BrisaSync">
-      </div>
-      <div class="pix-meta">
-        <h3 data-i18n="pix_sub">Voluntary contribution</h3>
-        <p data-i18n="pix_desc">Scan the QR Code in your banking app or copy the code below. Recipient: <strong style="color: var(--ink);">Fábio Agreles Bezerra</strong>.</p>
-        <div class="pix-key-box" id="pix-key">e4bf0532-8016-42bf-bf2a-fd81326b6621</div>
+    <div class="card pix">
+      <div class="pix-qr"><img src="pix-qr.svg" width="176" height="176" alt="QR Code do Pix para apoiar o BrisaSync" data-i18n-attr="alt:pix_qr_alt"></div>
+      <div>
+        <h3 data-i18n="pix_sub">Contribuição voluntária</h3>
+        <p data-i18n="pix_desc">Escaneie o QR Code no app do seu banco ou copie o código abaixo. Beneficiário: <strong>Fábio Agreles Bezerra</strong>. Nada do app depende disso.</p>
+        <div class="pix-key" id="pix-key">e4bf0532-8016-42bf-bf2a-fd81326b6621</div>
         <div class="pix-actions">
-          <button class="btn btn-primary" id="copy-brcode" type="button" data-i18n="pix_btn_code">Copy Pix Copy &amp; Paste</button>
-          <button class="btn btn-secondary" id="copy-pix" type="button" data-i18n="pix_btn_key">Copy Pix key</button>
+          <button class="btn btn-primary" id="copy-brcode" type="button" data-i18n="pix_btn_code">Copiar Pix Copia e Cola</button>
+          <button class="btn btn-ghost" id="copy-pix" type="button" data-i18n="pix_btn_key">Copiar chave Pix</button>
           <span class="pix-feedback" id="pix-msg" role="status" aria-live="polite"></span>
         </div>
       </div>
@@ -939,323 +579,299 @@
   </section>
 </main>
 
-<div class="wrap">
-  <footer>
-    <span data-i18n="footer_copy">BrisaSync is free software under the MIT license. Google Drive, OneDrive, Dropbox, and Nextcloud belong to their respective owners.</span>
-    <div class="footer-links">
+<footer class="site-footer">
+  <div class="wrap footer-inner">
+    <span data-i18n="footer_copy">BrisaSync é software livre, sob licença MIT.</span>
+    <nav class="footer-links" aria-label="Rodapé">
       <a href="https://github.com/fabio-agreles/BrisaSync">GitHub</a>
-      <a href="https://github.com/fabio-agreles/BrisaSync/releases" data-i18n="footer_releases">Releases</a>
-      <a href="guia-oauth.html" data-i18n="nav_oauth">Google Guide</a>
-      <a href="guia-oauth-dropbox.html" data-i18n="footer_dropbox">Dropbox Guide</a>
-      <a href="privacidade.html" data-i18n="footer_privacy">Privacy</a>
-      <a href="https://github.com/fabio-agreles/BrisaSync/blob/main/SECURITY.md" data-i18n="footer_security">Security</a>
-    </div>
-  </footer>
-</div>
+      <a href="https://github.com/fabio-agreles/BrisaSync/releases" data-i18n="footer_releases">Todas as versões</a>
+      <a href="guia-oauth.html" data-i18n="footer_google">Guia do Google</a>
+      <a href="guia-oauth-dropbox.html" data-i18n="footer_dropbox">Guia do Dropbox</a>
+      <a href="privacidade.html" data-i18n="footer_privacy">Privacidade</a>
+      <a href="https://github.com/fabio-agreles/BrisaSync/blob/main/SECURITY.md" data-i18n="footer_security">Segurança</a>
+    </nav>
+  </div>
+</footer>
 
 <script>
   const PIX_BRCODE = "00020126580014br.gov.bcb.pix0136e4bf0532-8016-42bf-bf2a-fd81326b66215204000053039865802BR5921FABIO AGRELES BEZERRA6009SAO PAULO62070503***63044F7C";
+  const REL = 'https://github.com/fabio-agreles/BrisaSync/releases/download/v1.2.0-beta.3/';
 
-  const I18N = {
-    en: {
-      _htmlLang: 'en',
-      _title: 'BrisaSync — Two-way cloud sync for Linux and Windows',
-      nav_whats_new: "What's new",
-      nav_features: 'Features',
-      nav_screenshots: 'Screenshots',
-      nav_download: 'Download',
-      nav_oauth: 'Google Guide',
-      nav_guides: 'OAuth Guides',
-      nav_support: 'Support',
-      nav_privacy: 'Privacy',
-      hero_title: 'Lightweight two-way sync for your cloud folders',
-      hero_lead: 'BrisaSync keeps Linux and Windows directories in continuous sync with Google Drive, OneDrive, Dropbox, and Nextcloud — directly from your computer, with no intermediary server and zero telemetry.',
-      hero_cta_dl: 'Download BrisaSync 1.2.0-beta.3',
-      hero_beta: 'Beta 1.2.0 available for testing →',
-      beta_title: 'Beta version 1.2.0-beta.3 available for testing',
-      beta_p: "Your own Dropbox app in Settings, uploads that ask before replacing, folders that cannot overlap, and a bandwidth limit that really applies. It may still have bugs: use it if you want to help test, and <a href=\"https://github.com/fabio-agreles/BrisaSync/issues\">report problems</a>. <a href=\"https://github.com/fabio-agreles/BrisaSync/releases/tag/v1.2.0-beta.3\">See the beta on GitHub</a>.",
-      hero_cta_gh: 'View source on GitHub',
-      hero_providers: 'Providers:',
-      panel_status_title: 'All up to date',
-      panel_status_sub: '4 supported providers · fast change detection active',
-      panel_row1_title: 'Documents',
-      panel_row1_sub: 'Google Drive · /Work',
-      panel_row2_title: 'Projects',
-      panel_row2_sub: 'OneDrive · /Projects',
-      panel_row3_title: 'Photos',
-      panel_row3_sub: 'Nextcloud · /Camera',
-      panel_synced: 'Synced',
-      new_title: 'What\'s new in version 1.2.0-beta.3',
-      new_lead: "A third beta that adds your own Dropbox app and more protection against losing files: uploads ask before replacing, folders cannot overlap, and the bandwidth limit really applies. Still built in Rust and Tauri 2, with rclone bisync bundled in every package.",
-      new_1_t: "Your own Dropbox app",
-      new_1_p: "Paste your App key and App secret in Settings → Accounts and Advanced so the Dropbox request quota is yours alone. <a href=\"guia-oauth-dropbox.html\">See the illustrated guide</a>.",
-      new_2_t: "Uploads ask before replacing",
-      new_2_p: "Uploading a file that already exists in the cloud asks for confirmation, and the previous version is kept with an .anterior suffix.",
-      new_3_t: "Folders that do not overlap",
-      new_3_p: "A folder can no longer sit inside another synced folder, locally or in the cloud. Disabling or removing a folder stops its sync right away.",
-      new_4_t: "Bandwidth limit and pause that hold",
-      new_4_p: "The upload and download limits now really apply to syncing, and a pause requested while a sync is being prepared is respected.",
-      new_5_t: "A safer trash",
-      new_5_p: "Old files that were just moved to the trash are no longer purged right away: the deletion date is tracked separately. Downloaded updates on the alternative path are signature-checked.",
-      feat_title: 'Designed for daily use without surprises',
-      feat_lead: 'Every detail prioritizes file integrity and low memory usage.',
-      feat_1_t: 'True two-way sync',
-      feat_1_p: 'Local changes are detected immediately by the OS file watcher and synced with integrity checks via rclone bisync.',
-      feat_2_t: 'Side-by-side conflict resolution',
-      feat_2_p: 'When a file changes on both sides at once, compare and pick which version to keep — and sync resumes right away.',
-      feat_3_t: 'Mass-deletion safety lock',
-      feat_3_p: 'If a folder suddenly empties due to an error or unmounted drive, BrisaSync halts the cycle before deleting the other side.',
-      feat_4_t: 'On-demand file browser',
-      feat_4_p: 'Browse remote folders, download individual items, or upload new files without mirroring your entire cloud to disk.',
-      feat_5_t: 'Bandwidth and behavior controls',
-      feat_5_p: 'Set upload and download speed limits, launch on system startup, and minimize quietly to the system tray.',
-      feat_6_t: 'Open source and zero telemetry',
-      feat_6_p: 'MIT licensed, no ads, and no server of our own: your data travels directly between your computer and your chosen provider.',
-      shots_title: 'App screenshots',
-      shots_lead: 'Adaptive interface with light and dark themes for Linux and Windows.',
-      tab_overview: 'Overview',
-      tab_folders: 'Folders',
-      tab_files: 'Files',
-      tab_settings: 'Settings',
-      tab_dark: 'Dark theme',
-      cap_overview: 'Overview: folder status, transfer queue, connected accounts, and storage quota.',
-      cap_folders: 'Folders: two-way sync pairs and visual subfolder selection.',
-      cap_files: 'Files: browse the cloud without downloading everything and upload via drag and drop.',
-      cap_settings: 'Settings, now in tabs: language, theme, notifications, startup, and tray behavior.',
-      cap_dark: 'Dark theme: interface adapted for night use on Linux and Windows.',
-      dl_title: 'Download for Linux and Windows',
-      dl_lead: 'Pick the package for your system from release v1.2.0-beta.3. rclone is already bundled.',
-      dl_rpm_p: '<code>.rpm</code> package for Fedora, RHEL, and openSUSE.',
-      dl_rpm_btn: 'Download .rpm',
-      dl_deb_p: 'Native <code>.deb</code> package with system tray integration.',
-      dl_deb_btn: 'Download .deb',
-      dl_app_t: 'Any Linux',
-      dl_app_p: 'Portable <code>AppImage</code>, ready to run.',
-      dl_app_btn: 'Download AppImage',
-      dl_flat_p: 'Sandboxed package (<code>app.brisasync.BrisaSync</code>).',
-      dl_flat_btn: 'Download .flatpak',
-      dl_win_p: 'Windows installer (<code>-setup.exe</code>) with signed auto-updater.',
-      dl_win_btn: 'Download installer (.exe)',
-      dl_notice: '<strong>About the Google warning when connecting:</strong> the default OAuth project is currently undergoing Google verification and has a 100-account cap. If you hit the limit, you can enter your own Google Cloud credentials under <strong>Settings → Advanced</strong>.',
-      pix_title: 'Support the project via Pix',
-      pix_lead: 'BrisaSync is free and open source. If it helps your daily workflow, consider supporting development.',
-      pix_sub: 'Voluntary contribution',
-      pix_desc: 'Scan the QR Code in your banking app or copy the code below. Recipient: <strong style="color: var(--ink);">Fábio Agreles Bezerra</strong>.',
-      pix_btn_code: 'Copy Pix Copy & Paste',
-      pix_btn_key: 'Copy Pix key',
-      pix_copied_code: 'Pix Copy & Paste copied!',
-      pix_copied_key: 'Pix key copied!',
-      footer_copy: 'BrisaSync is free software under the MIT license. Google Drive, OneDrive, Dropbox, and Nextcloud belong to their respective owners.',
-      footer_releases: 'Releases',
-      footer_privacy: 'Privacy',
-      footer_dropbox: 'Dropbox Guide',
-      footer_security: 'Security'
-    },
+  window.PAGE_I18N = {
     pt: {
-      _htmlLang: 'pt-BR',
-      _title: 'BrisaSync — Sincronização bidirecional para Linux e Windows',
-      nav_whats_new: 'Novidades',
-      nav_features: 'Recursos',
-      nav_screenshots: 'Telas',
-      nav_download: 'Baixar',
-      nav_oauth: 'Guia Google',
-      nav_guides: 'Guias OAuth',
-      nav_support: 'Apoie',
-      nav_privacy: 'Privacidade',
-      hero_title: 'Sincronização bidirecional leve para suas pastas na nuvem',
-      hero_lead: 'O BrisaSync mantém diretórios do Linux e do Windows em sincronia contínua com Google Drive, OneDrive, Dropbox e Nextcloud — direto do seu computador, sem servidor intermediário e sem telemetria.',
-      hero_cta_dl: 'Baixar BrisaSync 1.2.0-beta.3',
-      hero_beta: 'Beta 1.2.0 disponível para teste →',
-      beta_title: 'Versão beta 1.2.0-beta.3 disponível para teste',
-      beta_p: "App próprio do Dropbox nos Ajustes, envio que pergunta antes de substituir, pastas que não se sobrepõem e limite de banda que vale de verdade. Ainda pode ter falhas: use se quiser ajudar a testar e <a href=\"https://github.com/fabio-agreles/BrisaSync/issues\">conte o que encontrar</a>. <a href=\"https://github.com/fabio-agreles/BrisaSync/releases/tag/v1.2.0-beta.3\">Ver a beta no GitHub</a>.",
-      hero_cta_gh: 'Ver código no GitHub',
-      hero_providers: 'Provedores:',
-      panel_status_title: 'Tudo em dia',
-      panel_status_sub: '4 provedores suportados · detecção rápida ativa',
-      panel_row1_title: 'Documentos',
-      panel_row1_sub: 'Google Drive · /Trabalho',
-      panel_row2_title: 'Projetos',
-      panel_row2_sub: 'OneDrive · /Projetos',
-      panel_row3_title: 'Fotos',
-      panel_row3_sub: 'Nextcloud · /Camera',
-      panel_synced: 'Sincronizado',
-      new_title: 'O que há de novo na versão 1.2.0-beta.3',
-      new_lead: "Uma terceira beta com app próprio do Dropbox e mais proteção contra perder arquivos: o envio pergunta antes de substituir, pastas não se sobrepõem e o limite de banda vale de verdade. Continua feito em Rust e Tauri 2, com o rclone bisync embutido em todos os pacotes.",
-      new_1_t: "App próprio do Dropbox",
-      new_1_p: "Cole o App key e o App secret em Ajustes → Contas e Avançado para a cota de requisições do Dropbox ser só sua. <a href=\"guia-oauth-dropbox.html\">Veja o guia ilustrado</a>.",
-      new_2_t: "O envio pergunta antes de substituir",
-      new_2_p: "Enviar um arquivo que já existe na nuvem pede confirmação, e a versão anterior fica guardada com o sufixo .anterior.",
-      new_3_t: "Pastas que não se sobrepõem",
-      new_3_p: "Uma pasta não pode mais ficar dentro de outra já sincronizada, no computador ou na nuvem. Desativar ou remover uma pasta para a sincronização dela na hora.",
-      new_4_t: "Limite de banda e pausa que valem",
-      new_4_p: "Os limites de envio e de download passam a valer de verdade na sincronização, e a pausa pedida durante a preparação é respeitada.",
-      new_5_t: "Lixeira mais segura",
-      new_5_p: "Arquivos antigos que acabaram de ir para a lixeira não são mais apagados na hora: a data de exclusão é registrada à parte. Atualizações baixadas pelo caminho alternativo têm a assinatura conferida.",
-      feat_title: 'Projetado para uso diário sem surpresas',
-      feat_lead: 'Cada detalhe prioriza a integridade dos seus arquivos e o baixo consumo de memória.',
-      feat_1_t: 'Sincronização bidirecional real',
-      feat_1_p: 'Alterações locais são detectadas na hora pelo observador do sistema e enviadas com conferência de integridade pelo motor rclone bisync.',
-      feat_2_t: 'Conflitos resolvidos lado a lado',
-      feat_2_p: 'Quando um arquivo muda nos dois lados ao mesmo tempo, você compara e escolhe qual versão manter — e a sincronização retoma imediatamente.',
-      feat_3_t: 'Trava contra exclusões em massa',
-      feat_3_p: 'Se uma pasta esvaziar de repente por erro ou desmontagem de disco, o BrisaSync interrompe o ciclo antes de apagar o outro lado.',
-      feat_4_t: 'Navegador de arquivos sob demanda',
-      feat_4_p: 'Explore pastas remotas, baixe itens avulsos ou envie novos arquivos sem precisar espelhar toda a sua nuvem no disco.',
-      feat_5_t: 'Controle de banda e comportamento',
-      feat_5_p: 'Defina limites de upload e download, inicialização automática com o sistema e fechamento discreto para a bandeja.',
-      feat_6_t: 'Código aberto e zero telemetria',
-      feat_6_p: 'Licença MIT, sem anúncios e sem servidor próprio: seus dados trafegam diretamente entre o seu computador e o provedor escolhido.',
-      shots_title: 'Capturas do aplicativo',
-      shots_lead: 'Interface adaptativa com temas claro e escuro para Linux e Windows.',
+      _title: 'BrisaSync — Suas pastas no computador e na nuvem, sempre iguais',
+      hero_title: 'Suas pastas no computador e na nuvem, sempre iguais',
+      hero_lead: 'O BrisaSync sincroniza pastas do Linux e do Windows com Google Drive, OneDrive, Dropbox e Nextcloud nos dois sentidos: o que muda de um lado aparece do outro. Direto do seu computador, sem servidor no meio e sem telemetria.',
+      hero_cta: 'Baixar o BrisaSync',
+      cta_win: 'Baixar para Windows',
+      cta_linux: 'Baixar para Linux',
+      hero_gh: 'Ver o código no GitHub',
+      hero_meta: 'Grátis e de código aberto · Linux e Windows · versão 1.2.0-beta.3',
+      hero_providers: 'Funciona com',
+      hero_img_alt: 'Tela Visão geral do BrisaSync: sincronização em andamento, fila de envio, contas conectadas e armazenamento.',
+      feat_title: 'Feito para nunca perder um arquivo',
+      feat_lead: 'Quando algo parece errado, o BrisaSync para e pergunta em vez de apagar.',
+      p1_t: 'Trava quando um lado esvazia',
+      p1_p: 'Se uma pasta some de repente, por um disco desconectado ou um erro, a sincronização para antes de apagar o outro lado.',
+      p2_t: 'Exclusões em massa pedem confirmação',
+      p2_p: 'Quando uma sincronização apagaria mais da metade de uma pasta, você decide: confirmar ou trazer os arquivos de volta.',
+      p3_t: 'Conflitos lado a lado',
+      p3_p: 'Se um arquivo mudou nos dois lados ao mesmo tempo, você compara as duas versões e escolhe qual fica.',
+      m1_t: 'Navegue pela nuvem sem baixar tudo',
+      m1_p: 'Abra pastas da nuvem, baixe só o que precisa e envie arquivos arrastando e soltando.',
+      m2_t: 'Discreto no dia a dia',
+      m2_p: 'Fica na bandeja, inicia com o sistema e respeita os limites de envio e de download que você definir.',
+      m3_t: 'Seus dados não passam por nós',
+      m3_p: 'Sem servidor próprio, sem anúncios e sem telemetria: os arquivos vão direto entre o seu computador e a nuvem. <a href="privacidade.html">Política de privacidade</a>.',
+      shots_title: 'Veja o app por dentro',
+      shots_lead: 'Temas claro e escuro, em português e em inglês.',
+      shots_tabs: 'Telas do BrisaSync',
       tab_overview: 'Visão geral',
       tab_folders: 'Pastas',
       tab_files: 'Arquivos',
       tab_settings: 'Ajustes',
       tab_dark: 'Tema escuro',
-      cap_overview: 'Visão geral: status das pastas, fila de transferência, contas conectadas e armazenamento.',
-      cap_folders: 'Pastas: pares de sincronização bidirecional e seleção visual de subpastas.',
-      cap_files: 'Arquivos: navegue pela nuvem sem baixar tudo e envie arquivos por arrastar e soltar.',
-      cap_settings: 'Ajustes, agora em abas: idioma, tema, notificações, início com o sistema e bandeja.',
-      cap_dark: 'Tema escuro: interface adaptada para uso noturno no Linux e Windows.',
-      dl_title: 'Baixar para Linux e Windows',
-      dl_lead: 'Escolha o pacote adequado para o seu sistema na release v1.2.0-beta.3. O rclone já vai embutido.',
-      dl_rpm_p: 'Pacote <code>.rpm</code> para Fedora, RHEL e openSUSE.',
-      dl_rpm_btn: 'Baixar .rpm',
-      dl_deb_p: 'Pacote nativo <code>.deb</code> com integração à bandeja.',
-      dl_deb_btn: 'Baixar .deb',
-      dl_app_t: 'Qualquer Linux',
-      dl_app_p: '<code>AppImage</code> portátil, pronto para executar.',
-      dl_app_btn: 'Baixar AppImage',
-      dl_flat_p: 'Pacote isolado (<code>app.brisasync.BrisaSync</code>).',
-      dl_flat_btn: 'Baixar .flatpak',
-      dl_win_p: 'Instalador para Windows (<code>-setup.exe</code>) com atualização automática assinada.',
-      dl_win_btn: 'Baixar instalador (.exe)',
-      dl_notice: '<strong>Sobre o aviso do Google ao conectar:</strong> o projeto OAuth padrão ainda não passou pela verificação do Google e possui teto de 100 contas. Se atingir o limite, você pode cadastrar suas próprias credenciais do Google Cloud em <strong>Ajustes → Avançado</strong>.',
-      pix_title: 'Apoie o projeto via Pix',
-      pix_lead: 'O BrisaSync é gratuito e de código aberto. Se ele ajuda no seu dia a dia, considere apoiar o desenvolvimento.',
+      cap_overview: 'Visão geral: estado das pastas, fila de transferência, contas conectadas e armazenamento.',
+      cap_folders: 'Pastas: cada pasta do computador ligada a uma pasta da nuvem, com escolha visual de subpastas.',
+      cap_files: 'Arquivos: navegue pela nuvem sem baixar tudo e envie arquivos arrastando e soltando.',
+      cap_settings: 'Ajustes em abas: idioma, tema, notificações, início com o sistema e bandeja.',
+      cap_dark: 'Tema escuro, para usar à noite no Linux e no Windows.',
+      dl_title: 'Baixar o BrisaSync',
+      dl_lead: 'Grátis, para Linux e Windows. O motor de sincronização já vem dentro: não é preciso instalar mais nada.',
+      rec_label: 'Recomendado para você',
+      rec_win_t: 'Windows 10 e 11',
+      rec_win_d: 'Instalador para Windows. Abra o arquivo baixado e siga os passos.',
+      rec_linux_t: 'Ubuntu, Mint e Debian',
+      rec_linux_d: 'Pacote .deb para Ubuntu, Mint, Debian e derivados. Usa outra distribuição? Veja as outras opções abaixo.',
+      rec_mac_t: 'O BrisaSync ainda não funciona no macOS',
+      rec_mac_d: 'Por enquanto, só Linux e Windows. As opções estão abaixo, se quiser instalar em outro computador.',
+      rec_mobile_t: 'Abra esta página no computador',
+      rec_mobile_d: 'O BrisaSync é um app de computador, para Linux e Windows. Baixe no computador onde ficam as pastas que você quer sincronizar.',
+      rec_win_size: 'Instalador .exe · 23,5 MB',
+      rec_linux_size: 'Pacote .deb · 34,0 MB',
+      win_t: 'Windows 10 e 11',
+      win_p: 'Instalador .exe · 23,5 MB',
+      deb_p: 'Pacote .deb · 34,0 MB',
+      rpm_p: 'Pacote .rpm · 34,1 MB',
+      flat_p: 'Isolado do sistema · 23,9 MB',
+      app_t: 'Qualquer Linux (AppImage)',
+      app_p: 'Roda sem instalar · 109,0 MB',
+      app_note: 'O AppImage usa o WebKitGTK do sistema. Se ele não abrir, prefira o pacote .deb, .rpm ou Flatpak.',
+      dl_btn: 'Baixar',
+      term: 'Instalar pelo terminal',
+      exp_win: '<p><strong>No Windows, um aviso azul pode aparecer.</strong> O instalador ainda não tem assinatura digital paga, então o Windows mostra "O Windows protegeu o computador". Clique em <strong>Mais informações</strong> e depois em <strong>Executar assim mesmo</strong>. As atualizações seguintes são conferidas pelo próprio app.</p>',
+      exp_google: '<p><strong>Ao conectar o Google Drive, o Google pode avisar que o app não foi verificado.</strong> É esperado: o BrisaSync ainda não passou pela verificação do Google. Clique em <strong>Avançado</strong> e depois em <strong>Ir para BrisaSync</strong>. Por isso também há um limite de 100 contas; quem esbarrar nele pode <a href="guia-oauth.html">usar a própria chave do Google</a> (opcional).</p>',
+      version_note: 'Esta é a versão 1.2.0-beta.3, a atual para todos. Por ser uma versão de teste, pode ter falhas: <a href="https://github.com/fabio-agreles/BrisaSync/issues">conte o que encontrar</a>. <a href="#novidades">Veja as novidades</a> ou <a href="https://github.com/fabio-agreles/BrisaSync/releases">todas as versões</a>.',
+      new_title: 'Novidades da 1.2.0-beta.3',
+      new_1_t: 'App próprio do Dropbox',
+      new_1_p: 'Use o seu próprio app do Dropbox para a cota ser só sua. <a href="guia-oauth-dropbox.html">Veja o guia ilustrado</a>.',
+      new_2_t: 'O envio pergunta antes de substituir',
+      new_2_p: 'Enviar um arquivo que já existe na nuvem pede confirmação, e a versão anterior fica guardada.',
+      new_3_t: 'Pastas que não se sobrepõem',
+      new_3_p: 'Uma pasta não pode mais ficar dentro de outra já sincronizada. Desativar ou remover uma pasta para a sincronização dela na hora.',
+      new_4_t: 'Limite de banda e pausa que valem',
+      new_4_p: 'Os limites de envio e de download passam a valer de verdade, e a pausa é respeitada mesmo durante a preparação.',
+      new_5_t: 'Lixeira mais segura',
+      new_5_p: 'Arquivos antigos que acabaram de ir para a lixeira não são mais apagados na hora.',
+      pix_title: 'Apoie o projeto',
+      pix_lead: 'O BrisaSync é gratuito e vai continuar sendo. Se ele ajuda no seu dia a dia, uma contribuição pelo Pix ajuda a mantê-lo.',
       pix_sub: 'Contribuição voluntária',
-      pix_desc: 'Escaneie o QR Code no aplicativo do seu banco ou copie o código abaixo. Beneficiário: <strong style="color: var(--ink);">Fábio Agreles Bezerra</strong>.',
+      pix_desc: 'Escaneie o QR Code no app do seu banco ou copie o código abaixo. Beneficiário: <strong>Fábio Agreles Bezerra</strong>. Nada do app depende disso.',
+      pix_qr_alt: 'QR Code do Pix para apoiar o BrisaSync',
       pix_btn_code: 'Copiar Pix Copia e Cola',
       pix_btn_key: 'Copiar chave Pix',
-      pix_copied_code: 'Pix Copia e Cola copiado!',
-      pix_copied_key: 'Chave Pix copiada!',
-      footer_copy: 'BrisaSync é software livre sob licença MIT. Google Drive, OneDrive, Dropbox e Nextcloud pertencem aos seus respectivos donos.',
-      footer_releases: 'Lançamentos',
-      footer_privacy: 'Privacidade',
-      footer_dropbox: 'Guia Dropbox',
-      footer_security: 'Segurança'
-    }
+      pix_copied_code: 'Pix Copia e Cola copiado.',
+      pix_copied_key: 'Chave Pix copiada.',
+    },
+    en: {
+      _title: 'BrisaSync — Your folders on your computer and in the cloud, always the same',
+      hero_title: 'Your folders on your computer and in the cloud, always the same',
+      hero_lead: 'BrisaSync syncs Linux and Windows folders with Google Drive, OneDrive, Dropbox, and Nextcloud both ways: what changes on one side shows up on the other. Straight from your computer, with no server in between and no telemetry.',
+      hero_cta: 'Download BrisaSync',
+      cta_win: 'Download for Windows',
+      cta_linux: 'Download for Linux',
+      hero_gh: 'View the code on GitHub',
+      hero_meta: 'Free and open source · Linux and Windows · version 1.2.0-beta.3',
+      hero_providers: 'Works with',
+      hero_img_alt: 'BrisaSync Overview screen: sync in progress, upload queue, connected accounts, and storage.',
+      feat_title: 'Built to never lose a file',
+      feat_lead: 'When something looks wrong, BrisaSync stops and asks instead of deleting.',
+      p1_t: 'Stops when one side empties',
+      p1_p: 'If a folder suddenly disappears, because a drive was unplugged or something failed, syncing stops before it deletes the other side.',
+      p2_t: 'Mass deletions ask first',
+      p2_p: 'When a sync would delete more than half of a folder, you decide: confirm it or bring the files back.',
+      p3_t: 'Conflicts side by side',
+      p3_p: 'If a file changed on both sides at once, you compare the two versions and pick the one to keep.',
+      m1_t: 'Browse the cloud without downloading everything',
+      m1_p: 'Open cloud folders, download only what you need, and upload files by dragging and dropping.',
+      m2_t: 'Quiet in daily use',
+      m2_p: 'It lives in the tray, starts with your system, and respects the upload and download limits you set.',
+      m3_t: 'Your data never goes through us',
+      m3_p: 'No server of our own, no ads, and no telemetry: files travel straight between your computer and the cloud. <a href="privacidade.html">Privacy policy</a>.',
+      shots_title: 'See the app inside',
+      shots_lead: 'Light and dark themes, in Portuguese and English.',
+      shots_tabs: 'BrisaSync screens',
+      tab_overview: 'Overview',
+      tab_folders: 'Folders',
+      tab_files: 'Files',
+      tab_settings: 'Settings',
+      tab_dark: 'Dark theme',
+      cap_overview: 'Overview: folder status, transfer queue, connected accounts, and storage.',
+      cap_folders: 'Folders: each computer folder linked to a cloud folder, with visual subfolder selection.',
+      cap_files: 'Files: browse the cloud without downloading everything and upload by drag and drop.',
+      cap_settings: 'Settings in tabs: language, theme, notifications, start with the system, and tray.',
+      cap_dark: 'Dark theme, for using at night on Linux and Windows.',
+      dl_title: 'Download BrisaSync',
+      dl_lead: 'Free, for Linux and Windows. The sync engine is built in: there is nothing else to install.',
+      rec_label: 'Recommended for you',
+      rec_win_t: 'Windows 10 and 11',
+      rec_win_d: 'Windows installer. Open the downloaded file and follow the steps.',
+      rec_linux_t: 'Ubuntu, Mint, and Debian',
+      rec_linux_d: '.deb package for Ubuntu, Mint, Debian, and derivatives. Using another distribution? See the other options below.',
+      rec_mac_t: 'BrisaSync does not run on macOS yet',
+      rec_mac_d: 'For now it is Linux and Windows only. The options are below if you want to install it on another computer.',
+      rec_mobile_t: 'Open this page on your computer',
+      rec_mobile_d: 'BrisaSync is a desktop app for Linux and Windows. Download it on the computer that has the folders you want to sync.',
+      rec_win_size: '.exe installer · 23.5 MB',
+      rec_linux_size: '.deb package · 34.0 MB',
+      win_t: 'Windows 10 and 11',
+      win_p: '.exe installer · 23.5 MB',
+      deb_p: '.deb package · 34.0 MB',
+      rpm_p: '.rpm package · 34.1 MB',
+      flat_p: 'Sandboxed · 23.9 MB',
+      app_t: 'Any Linux (AppImage)',
+      app_p: 'Runs without installing · 109.0 MB',
+      app_note: 'The AppImage uses your system’s WebKitGTK. If it does not open, use the .deb, .rpm, or Flatpak package instead.',
+      dl_btn: 'Download',
+      term: 'Install from the terminal',
+      exp_win: '<p><strong>On Windows, a blue warning may appear.</strong> The installer does not have a paid digital signature yet, so Windows shows "Windows protected your PC". Click <strong>More info</strong> and then <strong>Run anyway</strong>. Later updates are verified by the app itself.</p>',
+      exp_google: '<p><strong>When you connect Google Drive, Google may warn that the app is not verified.</strong> That is expected: BrisaSync has not been through Google’s verification yet. Click <strong>Advanced</strong> and then <strong>Go to BrisaSync</strong>. This is also why there is a 100-account limit; if you hit it, you can <a href="guia-oauth.html">use your own Google key</a> (optional).</p>',
+      version_note: 'This is version 1.2.0-beta.3, the current one for everyone. As a test version it may have bugs: <a href="https://github.com/fabio-agreles/BrisaSync/issues">tell us what you find</a>. <a href="#novidades">See what’s new</a> or <a href="https://github.com/fabio-agreles/BrisaSync/releases">all releases</a>.',
+      new_title: 'What’s new in 1.2.0-beta.3',
+      new_1_t: 'Your own Dropbox app',
+      new_1_p: 'Use your own Dropbox app so the quota is yours alone. <a href="guia-oauth-dropbox.html">See the illustrated guide</a>.',
+      new_2_t: 'Uploads ask before replacing',
+      new_2_p: 'Uploading a file that already exists in the cloud asks for confirmation, and the previous version is kept.',
+      new_3_t: 'Folders that do not overlap',
+      new_3_p: 'A folder can no longer sit inside another synced folder. Disabling or removing a folder stops its sync right away.',
+      new_4_t: 'Bandwidth limit and pause that hold',
+      new_4_p: 'Upload and download limits now really apply, and a pause is respected even while a sync is being prepared.',
+      new_5_t: 'A safer trash',
+      new_5_p: 'Old files that were just moved to the trash are no longer deleted right away.',
+      pix_title: 'Support the project',
+      pix_lead: 'BrisaSync is free and will stay free. If it helps your daily work, a Pix contribution helps keep it going.',
+      pix_sub: 'Voluntary contribution',
+      pix_desc: 'Scan the QR Code in your banking app or copy the code below. Recipient: <strong>Fábio Agreles Bezerra</strong>. Nothing in the app depends on it.',
+      pix_qr_alt: 'Pix QR Code to support BrisaSync',
+      pix_btn_code: 'Copy Pix Copy & Paste',
+      pix_btn_key: 'Copy Pix key',
+      pix_copied_code: 'Pix Copy & Paste copied.',
+      pix_copied_key: 'Pix key copied.',
+    },
   };
 
-  let currentLang = 'en';
+  // Sistema de quem visita: recomenda um pacote só.
+  function platform() {
+    const ua = navigator.userAgent || '';
+    const p = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '';
+    if (/Android|iPhone|iPad|iPod|Mobile/i.test(ua)) return 'mobile';
+    if (/Win/i.test(p) || /Windows/i.test(ua)) return 'win';
+    if (/Mac/i.test(p) || /Macintosh/i.test(ua)) return 'mac';
+    if (/Linux|X11|CrOS/i.test(p + ua)) return 'linux';
+    return 'other';
+  }
+  const PLATFORM = platform();
 
-  function updateStageImage() {
-    const activeTab = document.querySelector('.tab.active');
-    if (!activeTab) return;
+  function renderRec(d) {
+    const rec = document.getElementById('rec');
+    const btn = document.getElementById('rec-btn');
+    const cfg = {
+      win: { t: 'rec_win_t', d: 'rec_win_d', b: 'cta_win', s: 'rec_win_size', href: REL + 'BrisaSync_1.2.0-beta.3_x64-setup.exe' },
+      linux: { t: 'rec_linux_t', d: 'rec_linux_d', b: 'cta_linux', s: 'rec_linux_size', href: REL + 'BrisaSync_1.2.0-beta.3_amd64.deb' },
+      mac: { t: 'rec_mac_t', d: 'rec_mac_d' },
+      mobile: { t: 'rec_mobile_t', d: 'rec_mobile_d' },
+    }[PLATFORM];
+    if (!cfg) { rec.hidden = true; return; }
+    rec.hidden = false;
+    document.getElementById('rec-title').textContent = d[cfg.t];
+    document.getElementById('rec-desc').textContent = d[cfg.d];
+    if (cfg.href) {
+      btn.hidden = false;
+      btn.href = cfg.href;
+      document.getElementById('rec-btn-label').textContent = d[cfg.b];
+      document.getElementById('rec-size').textContent = d[cfg.s];
+    } else {
+      btn.hidden = true;
+      document.getElementById('rec-size').textContent = '';
+    }
+    // Windows: o grupo do Windows vem primeiro; Linux: o do Linux.
+    const groups = document.querySelector('.dl-groups');
+    if (PLATFORM === 'linux') groups.prepend(document.getElementById('grp-linux'));
+    document.getElementById('hero-cta-label').textContent =
+      PLATFORM === 'win' ? d.cta_win : PLATFORM === 'linux' ? d.cta_linux : d.hero_cta;
+  }
+
+  function shotSrc(name, lang) {
+    const base = 'assets/images/' + (lang === 'en' ? 'en/' : '') + name;
+    return { src: base + '.webp', srcset: base + '-820.webp 820w, ' + base + '.webp 1240w' };
+  }
+  function renderStage(lang, d) {
+    const tab = document.querySelector('.tab[aria-selected="true"]');
     const img = document.getElementById('stage-img');
-    const ptSrc = activeTab.dataset.srcPt;
-    const enSrc = activeTab.dataset.srcEn;
-    img.onerror = () => {
-      if (img.getAttribute('src') !== ptSrc) img.src = ptSrc;
-    };
-    img.src = currentLang === 'en' ? enSrc : ptSrc;
+    const s = shotSrc(tab.dataset.shot, lang);
+    img.srcset = s.srcset;
+    img.src = s.src;
+    document.getElementById('stage-cap').textContent = d[tab.dataset.cap];
+    document.getElementById('stage').setAttribute('aria-labelledby', tab.id);
+    const hero = document.getElementById('hero-img');
+    const h = shotSrc(DARK.matches ? 'tema-escuro' : 'visao-geral', lang);
+    hero.srcset = h.srcset;
+    hero.src = h.src;
   }
 
-  function updateStageCaption() {
-    const activeTab = document.querySelector('.tab.active');
-    if (!activeTab) return;
-    const capKey = 'cap_' + activeTab.dataset.tab;
-    document.getElementById('stage-cap').textContent = I18N[currentLang][capKey] || '';
-    updateStageImage();
-  }
+  // No modo escuro do sistema, o topo mostra o app no tema escuro.
+  const DARK = window.matchMedia('(prefers-color-scheme: dark)');
+  DARK.addEventListener('change', () => {
+    renderStage(window.BrisaSite.lang, window.PAGE_I18N[window.BrisaSite.lang]);
+  });
 
-  function applyLang(lang) {
-    currentLang = lang === 'pt' ? 'pt' : 'en';
-    const dict = I18N[currentLang];
-    document.documentElement.lang = dict._htmlLang;
-    document.title = dict._title;
-
-    document.querySelectorAll('[data-i18n]').forEach((el) => {
-      const key = el.dataset.i18n;
-      if (dict[key] !== undefined) {
-        el.innerHTML = dict[key];
-      }
-    });
-
-    document.querySelectorAll('[data-set-lang]').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.setLang === currentLang);
-    });
-
-    updateStageCaption();
+  window.onLangApplied = function (lang, d) {
+    renderRec(d);
+    renderStage(lang, d);
     document.getElementById('pix-msg').textContent = '';
-    try { localStorage.setItem('brisasync_site_lang', currentLang); } catch {}
+  };
+
+  const tabs = Array.from(document.querySelectorAll('.tab'));
+  function selectTab(tab) {
+    tabs.forEach((t) => {
+      const on = t === tab;
+      t.setAttribute('aria-selected', String(on));
+      t.tabIndex = on ? 0 : -1;
+    });
+    renderStage(window.BrisaSite.lang, window.PAGE_I18N[window.BrisaSite.lang]);
   }
-
-  document.querySelectorAll('[data-set-lang]').forEach((btn) => {
-    btn.addEventListener('click', () => applyLang(btn.dataset.setLang));
-  });
-
-  document.querySelectorAll('.tab').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      document.querySelectorAll('.tab').forEach((b) => b.classList.remove('active'));
-      btn.classList.add('active');
-      updateStageCaption();
+  tabs.forEach((tab, i) => {
+    tab.addEventListener('click', () => selectTab(tab));
+    tab.addEventListener('keydown', (e) => {
+      let j = null;
+      if (e.key === 'ArrowRight') j = (i + 1) % tabs.length;
+      if (e.key === 'ArrowLeft') j = (i - 1 + tabs.length) % tabs.length;
+      if (e.key === 'Home') j = 0;
+      if (e.key === 'End') j = tabs.length - 1;
+      if (j !== null) { e.preventDefault(); tabs[j].focus(); selectTab(tabs[j]); }
     });
   });
 
-  async function copyText(text, label) {
-    const msg = document.getElementById('pix-msg');
-    try {
-      await navigator.clipboard.writeText(text);
-      msg.textContent = label;
-    } catch {
-      const area = document.createElement('textarea');
-      area.value = text;
-      area.setAttribute('readonly', '');
-      area.style.position = 'fixed';
-      area.style.top = '-1000px';
-      document.body.appendChild(area);
-      area.select();
-      const ok = document.execCommand('copy');
-      document.body.removeChild(area);
-      msg.textContent = ok ? label : text;
-    }
-  }
-
-  document.getElementById('copy-brcode').addEventListener('click', () => {
-    copyText(PIX_BRCODE, I18N[currentLang].pix_copied_code);
+  document.getElementById('copy-brcode').addEventListener('click', async () => {
+    const ok = await window.BrisaSite.copy(PIX_BRCODE);
+    document.getElementById('pix-msg').textContent = ok ? window.BrisaSite.t('pix_copied_code') : PIX_BRCODE;
   });
-
-  document.getElementById('copy-pix').addEventListener('click', () => {
+  document.getElementById('copy-pix').addEventListener('click', async () => {
     const key = document.getElementById('pix-key').textContent.trim();
-    copyText(key, I18N[currentLang].pix_copied_key);
+    const ok = await window.BrisaSite.copy(key);
+    document.getElementById('pix-msg').textContent = ok ? window.BrisaSite.t('pix_copied_key') : key;
   });
-
-  // Fecha o menu "Guias OAuth" ao clicar fora dele ou apertar Esc.
-  const navMenu = document.querySelector('.nav-menu');
-  document.addEventListener('click', (event) => {
-    if (navMenu && navMenu.open && !navMenu.contains(event.target)) navMenu.open = false;
-  });
-  document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && navMenu && navMenu.open) {
-      navMenu.open = false;
-      navMenu.querySelector('summary').focus();
-    }
-  });
-
-  const params = new URLSearchParams(window.location.search);
-  const urlLang = params.get('lang');
-  let saved = null;
-  try { saved = localStorage.getItem('brisasync_site_lang'); } catch {}
-  if (urlLang === 'pt' || urlLang === 'pt-br' || urlLang === 'pt-BR') {
-    applyLang('pt');
-  } else if (urlLang === 'en') {
-    applyLang('en');
-  } else if (saved === 'pt') {
-    applyLang('pt');
-  } else {
-    applyLang('en');
-  }
 </script>
+<script src="site.js"></script>
 </body>
 </html>
