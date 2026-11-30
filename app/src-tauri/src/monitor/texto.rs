@@ -206,7 +206,8 @@ pub(crate) fn needs_resync(error: &str) -> bool {
         return false;
     }
     [
-        "resync",
+        // Com os dois hifens: "resync" solto casaria com nomes de arquivo.
+        "--resync",
         "prior listing",
         "cannot find prior",
         "listing not found",
@@ -398,6 +399,11 @@ mod tests {
 
     #[test]
     fn pede_resync_quando_a_lista_anterior_sumiu() {
+        assert!(needs_resync(
+            "Bisync aborted. Must run --resync to recover."
+        ));
+        // "resync" solto num nome de arquivo não é o pedido do rclone.
+        assert!(!needs_resync("arquivo resync-notas.txt não encontrado"));
         assert!(needs_resync("cannot find prior listing"));
         assert!(needs_resync("Bisync aborted. Try running with --resync"));
         // O resync traria de volta os arquivos apagados: essa trava pede a

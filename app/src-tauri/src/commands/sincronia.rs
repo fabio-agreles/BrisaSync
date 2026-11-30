@@ -282,6 +282,7 @@ pub(super) async fn start_profile_inner(
         resync,
         filters,
         &trash_dir,
+        &lixeira_da_nuvem(&profile.account, &profile.id),
         conflict_resolve,
         confirmar_exclusoes && !resync,
     );
@@ -408,6 +409,7 @@ async fn regras_de_filtro(state: &AppState, profile: &Profile) -> Vec<String> {
             filters.push(format!("- /{clean}/**"));
         }
     }
+    filters.extend(filtro_da_lixeira_da_nuvem(&profile.remote_path));
     // O "Cofre Pessoal" / "Personal Vault" do OneDrive Pessoal é bloqueado pela
     // API do Microsoft Graph e faz o bisync abortar com `ObjectHandle is Invalid`
     // ao sincronizar a raiz da conta.
@@ -552,6 +554,24 @@ pub(crate) fn precisa_ressincronizar(
     forcado || marcado || filtros_aplicados.unwrap_or("") != filtros_atuais
 }
 
+/// Pasta da nuvem onde o bisync guarda a versão que perdeu na ressincronização.
+/// Fica na raiz da conta, e não dentro da pasta sincronizada, porque o rclone
+/// exige o `backupDir1` no mesmo remoto do `path1`.
+pub(crate) fn lixeira_da_nuvem(account: &str, profile_id: &str) -> String {
+    format!("{account}:.brisasync-lixeira/{profile_id}")
+}
+
+/// Só quando a pasta sincronizada é a raiz da conta o `backupDir1` cai dentro do
+/// `path1`, e o rclone recusa essa sobreposição a menos que o filtro a exclua
+/// (de quebra, a lixeira não é sincronizada de volta para o computador). Com
+/// uma subpasta, a lixeira já fica fora do `path1` e nenhum filtro é preciso.
+pub(crate) fn filtro_da_lixeira_da_nuvem(remote_path: &str) -> Option<String> {
+    remote_path
+        .trim_matches('/')
+        .is_empty()
+        .then(|| "- /.brisasync-lixeira/**".to_string())
+}
+
 /// Parâmetros de `sync/bisync` de uma rodada. Fica separado de
 /// `start_profile_inner` para que o teste de integração (`teste_bisync.rs`) rode
 /// o rclone de verdade com exatamente o que o app manda.
@@ -563,6 +583,7 @@ pub(crate) fn parametros_do_bisync(
     resync: bool,
     filters: Vec<String>,
     trash_dir: &Path,
+    trash_nuvem: &str,
     conflict_resolve: &str,
     confirmar_exclusoes: bool,
 ) -> Value {
@@ -575,6 +596,9 @@ pub(crate) fn parametros_do_bisync(
         // `filters` seria ignorado em silêncio — e as regras de ignorar, as pastas
         // excluídas e o Cofre Pessoal do OneDrive passariam direto.
         "_filter": { "FilterRule": filters },
+        // Sem este, um resync `newer` sobrescreveria a versão mais velha da
+        // nuvem sem guardar nada: só o lado do computador tinha cópia.
+        "backupDir1": trash_nuvem,
         "backupDir2": trash_dir.to_string_lossy().to_string(),
         // Pela API RC o bisync *não* herda o padrão de 50% do CLI: sem este campo
         // `maxDelete` vale 0 e qualquer exclusão aborta com "too many deletes"
@@ -692,7 +716,7 @@ pub async fn sync_status(state: State<'_, AppState>) -> AppResult<Snapshot> {
 
 #[cfg(test)]
 mod tests {
-    use super::parametros_do_bisync;
+    use super::{filtro_da_lixeira_da_nuvem, lixeira_da_nuvem, parametros_do_bisync};
     use std::path::Path;
 
     fn params(resync: bool, confirmar: bool) -> serde_json::Value {
@@ -702,6 +726,7 @@ mod tests {
             resync,
             vec![],
             Path::new("/tmp/lixeira"),
+            "conta:.brisasync-lixeira/p1",
             "none",
             confirmar,
         )
@@ -720,5 +745,26 @@ mod tests {
         assert!(params(false, false).get("force").is_none());
         assert_eq!(params(false, true)["force"], true);
         assert_eq!(params(false, false)["maxDelete"], 50);
+    }
+
+    #[test]
+    fn a_nuvem_tambem_tem_copia_de_seguranca() {
+        assert_eq!(
+            params(false, false)["backupDir1"],
+            "conta:.brisasync-lixeira/p1"
+        );
+        assert_eq!(
+            lixeira_da_nuvem("conta", "p1"),
+            "conta:.brisasync-lixeira/p1"
+        );
+    }
+
+    #[test]
+    fn filtro_da_lixeira_so_na_raiz_da_conta() {
+        assert_eq!(
+            filtro_da_lixeira_da_nuvem(""),
+            Some("- /.brisasync-lixeira/**".into())
+        );
+        assert_eq!(filtro_da_lixeira_da_nuvem("Docs"), None);
     }
 }

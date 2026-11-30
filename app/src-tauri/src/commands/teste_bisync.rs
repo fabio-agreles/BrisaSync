@@ -27,6 +27,12 @@ fn pasta_temporaria(nome: &str) -> PathBuf {
     dir
 }
 
+/// Pasta que faz o papel da lixeira da nuvem (`backupDir1`): como a "nuvem" dos
+/// testes é uma pasta local, a lixeira também é, ao lado dela e fora do `path1`.
+fn lixeira_da_nuvem_de_teste(nuvem: &Path) -> String {
+    format!("{}-lixeira-da-nuvem", nuvem.to_string_lossy())
+}
+
 fn achar_rclone() -> bool {
     if std::env::var_os("BRISASYNC_RCLONE").is_none() {
         let embutido = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -107,6 +113,7 @@ async fn bisync_real_aplica_filtros_conflitos_e_lixeira() {
             resync,
             filtros.clone(),
             &lixeira,
+            &lixeira_da_nuvem_de_teste(&nuvem),
             "none",
             false,
         )
@@ -210,6 +217,7 @@ async fn filtros_novos_nao_apagam_o_que_ja_estava_sincronizado() {
             resync,
             filtros,
             &lixeira,
+            &lixeira_da_nuvem_de_teste(&nuvem),
             "none",
             false,
         )
@@ -292,6 +300,7 @@ async fn exclusoes_barradas_so_passam_com_confirmacao() {
             resync,
             vec![],
             &lixeira,
+            &lixeira_da_nuvem_de_teste(&nuvem),
             "none",
             confirmar,
         )
@@ -365,6 +374,7 @@ async fn ressincronizacao_mantem_a_versao_mais_nova() {
             true,
             vec![],
             &lixeira,
+            &lixeira_da_nuvem_de_teste(&nuvem),
             "none",
             false,
         )
@@ -439,6 +449,7 @@ async fn eventos_do_bisync_real_sao_reconhecidos_pelo_log() {
             resync,
             vec![],
             &lixeira,
+            &lixeira_da_nuvem_de_teste(&nuvem),
             "none",
             false,
         )
@@ -525,6 +536,7 @@ async fn conflito_em_nota(
             resync,
             vec![],
             lixeira,
+            &lixeira_da_nuvem_de_teste(nuvem),
             "none",
             false,
         )
@@ -591,6 +603,7 @@ async fn resolver_conflito_sem_force_chega_a_nuvem() {
         false,
         vec![],
         &lixeira,
+        &lixeira_da_nuvem_de_teste(&nuvem),
         "none",
         false,
     );
@@ -662,6 +675,7 @@ async fn resolucao_nao_libera_exclusoes_alheias() {
         false,
         vec![],
         &lixeira,
+        &lixeira_da_nuvem_de_teste(&nuvem),
         "none",
         false,
     );
@@ -735,6 +749,7 @@ async fn resolver_conflito_em_pasta_minima_para_na_trava_ja_resolvido() {
             false,
             vec![],
             &lixeira,
+            &lixeira_da_nuvem_de_teste(&nuvem),
             "none",
             confirmar,
         )
@@ -833,6 +848,67 @@ async fn espelho_nao_sobrescreve_arquivo_da_nuvem() {
 
     state.rclone.stop().await;
     for dir in [&nuvem, &local, &lixeira, &workdir, &estado_dir] {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+/// Achado A2: na ressincronização `newer`, a versão mais velha que perde também
+/// do lado da nuvem (`path1`) precisa ficar guardada no `backupDir1`.
+#[tokio::test]
+async fn ressincronizacao_guarda_a_versao_vencida_da_nuvem() {
+    if !achar_rclone() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "rclone não encontrado no CI"
+        );
+        return;
+    }
+
+    let nuvem = pasta_temporaria("nuvem-a2");
+    let local = pasta_temporaria("local-a2");
+    let lixeira = pasta_temporaria("lixeira-a2");
+    let workdir = pasta_temporaria("work-a2");
+    let lixeira_nuvem = PathBuf::from(lixeira_da_nuvem_de_teste(&nuvem));
+
+    escrever(&nuvem, "nota.txt", "versão antiga da nuvem");
+    escrever(&local, "nota.txt", "versão nova do computador");
+    let depois = std::time::SystemTime::now() + Duration::from_secs(120);
+    fs::File::options()
+        .write(true)
+        .open(local.join("nota.txt"))
+        .unwrap()
+        .set_modified(depois)
+        .unwrap();
+
+    let params = parametros_do_bisync(
+        &nuvem.to_string_lossy(),
+        &local.to_string_lossy(),
+        true,
+        vec![],
+        &lixeira,
+        &lixeira_nuvem.to_string_lossy(),
+        "none",
+        false,
+    );
+    let rclone = Rclone::new();
+    rclone.ensure().await.expect("daemon do rclone");
+    let status = rodar(&rclone, params, &workdir).await;
+    assert_eq!(status["success"], true, "resync falhou: {status}");
+
+    assert_eq!(
+        fs::read_to_string(nuvem.join("nota.txt")).unwrap(),
+        "versão nova do computador"
+    );
+    let guardadas = walk(&lixeira_nuvem);
+    assert!(
+        guardadas.iter().any(|caminho| {
+            fs::read_to_string(caminho).is_ok_and(|c| c == "versão antiga da nuvem")
+        }),
+        "a versão vencida da nuvem não foi guardada: {guardadas:?}"
+    );
+
+    rclone.stop().await;
+    for dir in [&nuvem, &local, &lixeira, &workdir, &lixeira_nuvem] {
         let _ = fs::remove_dir_all(dir);
     }
 }
