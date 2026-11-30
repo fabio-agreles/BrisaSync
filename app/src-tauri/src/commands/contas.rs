@@ -229,8 +229,7 @@ pub async fn connect_account(
     // fluxo interativo.
     if provider == "onedrive" {
         let token = crate::login_microsoft::autorizar().await?;
-        parametros["token"] = Value::String(token.to_string());
-        parametros["config_refresh_token"] = Value::String("false".to_string());
+        parametros = crate::login_microsoft::parametros_do_onedrive(&token);
         opcoes = json!({ "nonInteractive": true });
     }
 
@@ -686,6 +685,87 @@ pub(super) async fn ler_cota(
     Err(ultimo.unwrap_or_else(|| AppError::new("não foi possível ler a cota")))
 }
 
+/// Conta OneDrive criada pelo fluxo antigo: sem `client_id` no `rclone.conf`, o
+/// rclone renova o token com o cliente dele, mas o token foi emitido ao do app.
+pub(crate) fn precisa_reparo(config: &Value) -> bool {
+    let sem_client_id = config
+        .get("client_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .is_empty();
+    let com_refresh = config
+        .get("token")
+        .and_then(Value::as_str)
+        .and_then(|texto| serde_json::from_str::<Value>(texto).ok())
+        .and_then(|token| {
+            token
+                .get("refresh_token")
+                .and_then(Value::as_str)
+                .map(|r| !r.is_empty())
+        })
+        .unwrap_or(false);
+    config.get("type").and_then(Value::as_str) == Some("onedrive") && sem_client_id && com_refresh
+}
+
+/// Grava o `client_id` do app nas contas OneDrive antigas. Só vale para quem foi
+/// autorizado pelo app: se a Microsoft recusar o token com o cliente do app, a
+/// conta veio do fluxo do rclone e fica como está. Devolve quantas reparou.
+pub(crate) async fn reparar_contas_onedrive(state: &AppState) -> usize {
+    if state.rclone.ensure().await.is_err() {
+        return 0;
+    }
+    let Ok(dump) = dump_da_configuracao(state).await else {
+        return 0;
+    };
+    let mut reparadas = 0;
+    for (nome, config) in dump.iter().filter(|(_, config)| precisa_reparo(config)) {
+        let Some(token) = config
+            .get("token")
+            .and_then(Value::as_str)
+            .and_then(|texto| serde_json::from_str::<Value>(texto).ok())
+        else {
+            continue;
+        };
+        let Some(novo) =
+            crate::login_microsoft::renovar_token_json(&token, crate::login_microsoft::CLIENTE)
+                .await
+        else {
+            continue;
+        };
+        let resultado = state
+            .rclone
+            .call(
+                "config/update",
+                json!({
+                    "name": nome,
+                    "parameters": crate::login_microsoft::parametros_do_onedrive(&novo),
+                    "opt": { "nonInteractive": true }
+                }),
+                Duration::from_secs(120),
+            )
+            .await;
+        if let Err(erro) = resultado {
+            eprintln!("onedrive: não foi possível reparar a conta {nome}: {erro}");
+            continue;
+        }
+        reparadas += 1;
+        state
+            .push_activity(
+                "info",
+                crate::idioma::texto("Conta OneDrive reparada", "OneDrive account repaired"),
+                &crate::idioma::escolhe(
+                    format!(
+                        "{nome}: o aplicativo agora renova a conexão com a própria identificação."
+                    ),
+                    format!("{nome}: the app now renews the connection with its own identity."),
+                ),
+                None,
+            )
+            .await;
+    }
+    reparadas
+}
+
 /// O `config/create` guarda o token, mas o OneDrive só ganha `drive_id` e
 /// `drive_type` depois de escolher o drive — é uma “máquina de estados” de
 /// perguntas (`config/update` com `nonInteractive`). Sem essas duas chaves, toda
@@ -794,7 +874,22 @@ pub(super) fn resposta_para(opcao: &Value) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{endereco_local, normalizar_url_nextcloud};
+    use super::{endereco_local, normalizar_url_nextcloud, precisa_reparo};
+    use serde_json::json;
+
+    #[test]
+    fn reparo_so_para_onedrive_sem_client_id() {
+        let token = json!({"refresh_token": "r"}).to_string();
+        let antigo = json!({"type": "onedrive", "token": token});
+        assert!(precisa_reparo(&antigo));
+        let com_id = json!({"type": "onedrive", "token": token, "client_id": "abc"});
+        assert!(!precisa_reparo(&com_id));
+        let sem_refresh =
+            json!({"type": "onedrive", "token": json!({"access_token": "a"}).to_string()});
+        assert!(!precisa_reparo(&sem_refresh));
+        let outro = json!({"type": "drive", "token": token});
+        assert!(!precisa_reparo(&outro));
+    }
 
     #[test]
     fn https_e_aceito_e_vira_webdav() {
