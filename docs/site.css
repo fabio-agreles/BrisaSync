@@ -184,14 +184,16 @@ code {
 .skip-link {
   position: absolute;
   left: 16px;
-  top: -60px;
+  top: 12px;
+  transform: translateY(-200%);
   z-index: 50;
   padding: 10px 14px;
   background: var(--surface);
   border-radius: var(--radius-control);
   box-shadow: var(--shadow);
 }
-.skip-link:focus { top: 12px; }
+.skip-link:not(:focus) { box-shadow: none; }
+.skip-link:focus { transform: none; }
 
 /* ---------- Cabeçalho ---------- */
 
@@ -280,6 +282,9 @@ code {
   text-decoration: none;
 }
 .nav-menu-list a:hover { background: var(--surface-2); }
+.nav-menu-list a[aria-current="page"] { background: var(--accent-soft); }
+.nav-menu-list a[aria-current="page"] strong { color: var(--accent-ink); }
+.nav-menu:has(a[aria-current="page"]) > summary { color: var(--accent-ink); font-weight: 600; }
 .nav-menu-list strong { display: block; font-size: 15px; font-weight: 600; }
 .nav-menu-list small { display: block; font-size: 13px; color: var(--muted); line-height: 1.4; margin-top: 2px; }
 .nav-menu-list hr { border: 0; border-top: 1px solid var(--border); margin: 6px 4px; }
@@ -324,6 +329,9 @@ code {
   color: var(--text);
   cursor: pointer;
 }
+.nav-toggle .i-close { display: none; }
+.site-header.nav-open .nav-toggle .i-open { display: none; }
+.site-header.nav-open .nav-toggle .i-close { display: block; }
 
 @media (max-width: 860px) {
   .nav-toggle { display: inline-flex; }
