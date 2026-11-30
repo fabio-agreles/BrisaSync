@@ -1,0 +1,545 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-30T00:24:11.078588+00:00",
+  "title": "Design System: BrisaSync",
+  "extensions": {
+    "colorMeta": {
+      "accent": {
+        "role": "primary",
+        "displayName": "Índigo Brisa",
+        "canonical": "#4f6df5",
+        "tonalRamp": [
+          "#0f173e",
+          "#14246c",
+          "#142ea3",
+          "#0f36e6",
+          "#4664ec",
+          "#8497eb",
+          "#bdc6ef",
+          "#ebeef9"
+        ]
+      },
+      "accent-2": {
+        "role": "primary",
+        "displayName": "Violeta Crepúsculo",
+        "canonical": "#7c5cff",
+        "tonalRamp": [
+          "#160c40",
+          "#220e71",
+          "#2b0cac",
+          "#3102f3",
+          "#613cf6",
+          "#957ef1",
+          "#c5baf3",
+          "#eeebfa"
+        ]
+      },
+      "bg": {
+        "role": "neutral",
+        "displayName": "Manhã Nublada",
+        "canonical": "#f4f5f9",
+        "tonalRamp": [
+          "#1f222e",
+          "#31374e",
+          "#444e73",
+          "#57659e",
+          "#7e89b4",
+          "#a7adc8",
+          "#ced1df",
+          "#f0f1f4"
+        ]
+      },
+      "surface": {
+        "role": "neutral",
+        "displayName": "Papel",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "#262626",
+          "#404040",
+          "#5c5c5c",
+          "#7a7a7a",
+          "#999999",
+          "#b8b8b8",
+          "#d6d6d6",
+          "#f2f2f2"
+        ]
+      },
+      "surface-2": {
+        "role": "neutral",
+        "displayName": "Papel Sombreado",
+        "canonical": "#f7f8fc",
+        "tonalRamp": [
+          "#1a1f32",
+          "#293256",
+          "#374680",
+          "#445ab1",
+          "#6f80c3",
+          "#9ea8d2",
+          "#c9cee3",
+          "#eff0f6"
+        ]
+      },
+      "surface-3": {
+        "role": "neutral",
+        "displayName": "Pedra Clara",
+        "canonical": "#eef0f7",
+        "tonalRamp": [
+          "#1d2130",
+          "#2e3652",
+          "#3f4c79",
+          "#4f62a6",
+          "#7886ba",
+          "#a3accc",
+          "#ccd1e0",
+          "#f0f1f5"
+        ]
+      },
+      "border": {
+        "role": "neutral",
+        "displayName": "Fio",
+        "canonical": "#e5e8f0",
+        "tonalRamp": [
+          "#1f232d",
+          "#323a4d",
+          "#465271",
+          "#5a6c9b",
+          "#808eb2",
+          "#a8b1c7",
+          "#cfd3de",
+          "#f0f1f4"
+        ]
+      },
+      "border-strong": {
+        "role": "neutral",
+        "displayName": "Fio Firme",
+        "canonical": "#d4d9e6",
+        "tonalRamp": [
+          "#1f232d",
+          "#333a4d",
+          "#475271",
+          "#5b6c9a",
+          "#808eb2",
+          "#a8b1c7",
+          "#cfd3de",
+          "#f0f1f4"
+        ]
+      },
+      "text": {
+        "role": "neutral",
+        "displayName": "Tinta",
+        "canonical": "#151a23",
+        "tonalRamp": [
+          "#20242d",
+          "#333c4c",
+          "#485670",
+          "#5c7298",
+          "#8292b0",
+          "#a9b4c6",
+          "#cfd4dd",
+          "#f0f2f4"
+        ]
+      },
+      "text-soft": {
+        "role": "neutral",
+        "displayName": "Tinta Suave",
+        "canonical": "#39414f",
+        "tonalRamp": [
+          "#22252a",
+          "#383e48",
+          "#4f5869",
+          "#67758e",
+          "#8a95a8",
+          "#aeb5c1",
+          "#d2d5db",
+          "#f1f2f3"
+        ]
+      },
+      "muted": {
+        "role": "neutral",
+        "displayName": "Cinza Névoa",
+        "canonical": "#6b7484",
+        "tonalRamp": [
+          "#242529",
+          "#3b3e45",
+          "#535964",
+          "#6e7787",
+          "#8f96a3",
+          "#b2b6be",
+          "#d3d5d9",
+          "#f1f2f3"
+        ]
+      },
+      "ok": {
+        "role": "status",
+        "displayName": "Verde Sincronizado",
+        "canonical": "#12a150",
+        "tonalRamp": [
+          "#113b23",
+          "#18673b",
+          "#1c9c53",
+          "#1ada6e",
+          "#4fe38f",
+          "#8ae5b2",
+          "#c0edd3",
+          "#ecf8f1"
+        ]
+      },
+      "warn": {
+        "role": "status",
+        "displayName": "Âmbar Atenção",
+        "canonical": "#d98200",
+        "tonalRamp": [
+          "#402b0c",
+          "#714a0e",
+          "#ac6c0c",
+          "#f39202",
+          "#f6ab3c",
+          "#f1c37e",
+          "#f3dcba",
+          "#faf4eb"
+        ]
+      },
+      "danger": {
+        "role": "status",
+        "displayName": "Vermelho Alerta",
+        "canonical": "#e0454b",
+        "tonalRamp": [
+          "#391415",
+          "#631c1f",
+          "#952227",
+          "#d0252b",
+          "#db575c",
+          "#e18f92",
+          "#eac2c4",
+          "#f8eded"
+        ]
+      },
+      "accent-ink": {
+        "role": "primary",
+        "displayName": "Índigo Tinta",
+        "canonical": "#3d58d6",
+        "tonalRamp": [
+          "#151b37",
+          "#202b60",
+          "#283a90",
+          "#2c48c9",
+          "#5d72d5",
+          "#929fdd",
+          "#c4cae9",
+          "#edeff7"
+        ]
+      },
+      "cta-from": {
+        "role": "primary",
+        "displayName": "Índigo do Botão",
+        "canonical": "#4360e6",
+        "tonalRamp": [
+          "#12193a",
+          "#1a2766",
+          "#1e3499",
+          "#1e3fd6",
+          "#526be0",
+          "#8c9be3",
+          "#c1c8ec",
+          "#eceff8"
+        ]
+      },
+      "cta-to": {
+        "role": "primary",
+        "displayName": "Violeta do Botão",
+        "canonical": "#6a4cf0",
+        "tonalRamp": [
+          "#18103c",
+          "#25166a",
+          "#3118a0",
+          "#3a15e0",
+          "#674be7",
+          "#9987e8",
+          "#c7beee",
+          "#eeecf9"
+        ]
+      },
+      "muted-ink": {
+        "role": "neutral",
+        "displayName": "Cinza Névoa Tinta",
+        "canonical": "#5f6878",
+        "tonalRamp": [
+          "#232529",
+          "#3a3e45",
+          "#525965",
+          "#6c7688",
+          "#8e96a4",
+          "#b1b6be",
+          "#d3d5d9",
+          "#f1f2f3"
+        ]
+      },
+      "ok-ink": {
+        "role": "status",
+        "displayName": "Verde Tinta",
+        "canonical": "#0b7a3d",
+        "tonalRamp": [
+          "#103c24",
+          "#17693c",
+          "#199f55",
+          "#16df70",
+          "#4ce691",
+          "#88e7b3",
+          "#bfeed4",
+          "#ecf9f2"
+        ]
+      },
+      "warn-ink": {
+        "role": "status",
+        "displayName": "Âmbar Tinta",
+        "canonical": "#8a5300",
+        "tonalRamp": [
+          "#402c0c",
+          "#714a0e",
+          "#ac6c0c",
+          "#f39302",
+          "#f6ac3c",
+          "#f1c37e",
+          "#f3dcba",
+          "#faf4eb"
+        ]
+      },
+      "danger-ink": {
+        "role": "status",
+        "displayName": "Vermelho Tinta",
+        "canonical": "#b42b31",
+        "tonalRamp": [
+          "#361618",
+          "#5e2124",
+          "#8d2b2f",
+          "#c43137",
+          "#d26065",
+          "#db9498",
+          "#e8c5c6",
+          "#f7eeee"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "Título do destaque da Visão geral."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Título de cada tela na barra superior."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Título dos cartões."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Texto corrido."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Selos e contadores."
+      },
+      "mono": {
+        "displayName": "Mono",
+        "purpose": "Caminhos, IDs e valores copiáveis."
+      }
+    },
+    "shadows": [
+      {
+        "name": "shadow-sm",
+        "value": "0 1px 2px rgba(16, 24, 40, 0.05)",
+        "purpose": "Elementos pequenos."
+      },
+      {
+        "name": "shadow",
+        "value": "0 1px 2px rgba(16, 24, 40, 0.04), 0 14px 34px -20px rgba(16, 24, 40, 0.25)",
+        "purpose": "Cartões e painéis."
+      },
+      {
+        "name": "accent-glow",
+        "value": "0 8px 20px -10px rgba(79, 109, 245, 0.8)",
+        "purpose": "Só embaixo do botão principal."
+      },
+      {
+        "name": "modal",
+        "value": "0 30px 80px -30px rgba(0, 0, 0, 0.55)",
+        "purpose": "Diálogos."
+      },
+      {
+        "name": "focus-ring",
+        "value": "0 0 0 4px var(--accent-soft)",
+        "purpose": "Foco dos campos."
+      }
+    ],
+    "motion": [
+      {
+        "name": "state",
+        "value": "0.15s ease",
+        "purpose": "Hover e foco de botões e campos."
+      },
+      {
+        "name": "toggle",
+        "value": "0.18s ease",
+        "purpose": "Interruptor."
+      },
+      {
+        "name": "press",
+        "value": "0.12s ease",
+        "purpose": "Botão afundando 1 px no clique."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "wide",
+        "value": "1120px"
+      },
+      {
+        "name": "medium",
+        "value": "900px"
+      },
+      {
+        "name": "narrow",
+        "value": "820px"
+      },
+      {
+        "name": "compact",
+        "value": "560px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Ação principal da tela; a única com o degradê do acento.",
+      "html": "<button class=\"ds-btn-primary\">Adicionar pasta</button>",
+      "css": ".ds-btn-primary { font-family: Inter, Cantarell, system-ui, sans-serif; display:inline-flex; align-items:center; height:38px; padding:0 14px; border:1px solid transparent; border-radius:11px; background:linear-gradient(135deg,#4f6df5,#7c5cff); color:#fff; font-size:13px; font-weight:550; box-shadow:0 8px 20px -10px rgba(79,109,245,.8); cursor:pointer; transition:filter .15s ease, transform .12s ease; } .ds-btn-primary:hover { filter:brightness(1.05); } .ds-btn-primary:active { transform:translateY(1px); } .ds-btn-primary:focus-visible { outline:2px solid #4f6df5; outline-offset:2px; }"
+    },
+    {
+      "name": "Default Button",
+      "kind": "button",
+      "refersTo": "button",
+      "description": "Ações comuns.",
+      "html": "<button class=\"ds-btn\">Sincronizar agora</button>",
+      "css": ".ds-btn { font-family: Inter, Cantarell, system-ui, sans-serif; display:inline-flex; align-items:center; height:38px; padding:0 14px; border:1px solid transparent; border-radius:11px; background:#f7f8fc; color:#151a23; font-size:13px; font-weight:550; cursor:pointer; transition:background .15s ease, transform .12s ease; } .ds-btn:hover { background:#eef0f7; } .ds-btn:active { transform:translateY(1px); } .ds-btn:focus-visible { outline:2px solid #4f6df5; outline-offset:2px; }"
+    },
+    {
+      "name": "Ghost Button",
+      "kind": "button",
+      "refersTo": "button-ghost",
+      "description": "Ação secundária dentro de cartões.",
+      "html": "<button class=\"ds-btn-ghost\">Salvar credenciais</button>",
+      "css": ".ds-btn-ghost { font-family: Inter, Cantarell, system-ui, sans-serif; display:inline-flex; align-items:center; height:32px; padding:0 11px; border:1px solid #e5e8f0; border-radius:9px; background:transparent; color:#151a23; font-size:12.5px; font-weight:550; cursor:pointer; transition:background .15s ease; } .ds-btn-ghost:hover { background:#eef0f7; } .ds-btn-ghost:focus-visible { outline:2px solid #4f6df5; outline-offset:2px; }"
+    },
+    {
+      "name": "Text Input",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "Campos de texto; foco com anel suave do acento.",
+      "html": "<input class=\"ds-input\" placeholder=\"client_id\">",
+      "css": ".ds-input { font-family: Inter, Cantarell, system-ui, sans-serif; height:38px; padding:0 12px; border:1px solid #e5e8f0; border-radius:11px; background:#fff; color:#151a23; font-size:14px; outline:none; transition:border-color .15s ease, box-shadow .15s ease; } .ds-input:focus { border-color:#4f6df5; box-shadow:0 0 0 4px rgba(79,109,245,.1); }"
+    },
+    {
+      "name": "Card",
+      "kind": "card",
+      "refersTo": "card",
+      "description": "Contêiner padrão, com título e linhas separadas por fio.",
+      "html": "<section class=\"ds-card\"><h2>Contas</h2><div class=\"ds-row\">Google Drive · pessoal</div><div class=\"ds-row\">Dropbox · trabalho</div></section>",
+      "css": ".ds-card { font-family: Inter, Cantarell, system-ui, sans-serif; width:320px; padding:16px 20px 8px; background:#fff; border:1px solid #e5e8f0; border-radius:20px; box-shadow:0 1px 2px rgba(16,24,40,.04), 0 14px 34px -20px rgba(16,24,40,.25); color:#151a23; } .ds-card h2 { margin:0 0 6px; font-size:13.5px; font-weight:650; letter-spacing:-.1px; } .ds-row { padding:12px 0; border-top:1px solid #e5e8f0; font-size:13px; font-weight:550; }"
+    },
+    {
+      "name": "Status Badges",
+      "kind": "chip",
+      "refersTo": "badge-ok",
+      "description": "Estado em pílula: cor cheia sobre fundo suave.",
+      "html": "<span class=\"ds-badge ds-ok\">conectada</span> <span class=\"ds-badge ds-warn\">atenção</span> <span class=\"ds-badge ds-danger\">erro</span> <span class=\"ds-badge ds-muted\">ativo</span>",
+      "css": ".ds-badge { font-family: Inter, Cantarell, system-ui, sans-serif; display:inline-flex; padding:3px 8px; border-radius:999px; font-size:11px; font-weight:600; } .ds-ok { background:rgba(18,161,80,.1); color:#12a150; } .ds-warn { background:rgba(217,130,0,.12); color:#d98200; } .ds-danger { background:rgba(224,69,75,.1); color:#e0454b; } .ds-muted { background:#eef0f7; color:#6b7484; }"
+    },
+    {
+      "name": "Sidebar Navigation",
+      "kind": "nav",
+      "refersTo": "nav-item-active",
+      "description": "Itens da barra lateral; o ativo tem fundo suave e barrinha com degradê.",
+      "html": "<nav class=\"ds-nav\"><a class=\"ds-nav-item ds-active\">Visão geral</a><a class=\"ds-nav-item\">Pastas</a><a class=\"ds-nav-item\">Arquivos</a></nav>",
+      "css": ".ds-nav { font-family: Inter, Cantarell, system-ui, sans-serif; width:220px; padding:8px 14px; background:#fff; display:flex; flex-direction:column; gap:4px; } .ds-nav-item { position:relative; display:block; padding:10px 12px; border-radius:11px; color:#39414f; font-size:14px; cursor:pointer; transition:background .16s ease, color .16s ease; } .ds-nav-item:hover { background:#f7f8fc; color:#151a23; } .ds-active { background:rgba(79,109,245,.1); color:#4f6df5; font-weight:600; } .ds-active::before { content:''; position:absolute; left:-14px; top:50%; transform:translateY(-50%); width:3px; height:18px; border-radius:0 3px 3px 0; background:linear-gradient(#4f6df5,#7c5cff); }"
+    },
+    {
+      "name": "Switch",
+      "kind": "custom",
+      "description": "Interruptor em pílula; ligado usa o degradê do acento.",
+      "html": "<button class=\"ds-switch ds-on\" aria-pressed=\"true\"></button> <button class=\"ds-switch\" aria-pressed=\"false\"></button>",
+      "css": ".ds-switch { position:relative; width:40px; height:23px; padding:0; border-radius:999px; background:#eef0f7; border:1px solid #e5e8f0; cursor:pointer; transition:background .18s ease; } .ds-switch::after { content:''; position:absolute; top:2px; left:2px; width:17px; height:17px; border-radius:50%; background:#fff; box-shadow:0 1px 3px rgba(0,0,0,.25); transition:transform .18s ease; } .ds-on { background:linear-gradient(135deg,#4f6df5,#7c5cff); border-color:transparent; } .ds-on::after { transform:translateX(17px); } .ds-switch:focus-visible { outline:2px solid #4f6df5; outline-offset:2px; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "A Brisa Tranquila",
+    "overview": "**Creative North Star: \"A Brisa Tranquila\"**\n\nO BrisaSync é um app que passa a maior parte do tempo na bandeja. Quando a janela abre, ela deve parecer um lugar arejado e calmo: superfícies claras sobre um fundo levemente azulado (ou quase preto no tema escuro), muito espaço entre os blocos e nenhum elemento gritando. O status fica claro de longe, e quando está tudo bem, a interface praticamente some.\n\nA cor forte é rara de propósito. Um único degradê, do azul-índigo para o violeta, marca o que importa: a ação principal, o interruptor ligado, a página em que você está. O resto é tinta suave sobre papel, com verde, âmbar e vermelho reservados para dizer em que estado as coisas estão. Os componentes são macios e confiantes: cantos generosos, sombras difusas que levantam os cartões sem desenhar bordas pesadas, e um botão principal que se destaca sem precisar ser grande.\n\nA densidade é de ferramenta (texto base de 14 px, linhas de 12 px de respiro), mas sem aperto: é para quem é leigo usar sem medo. Tudo existe em tema claro e escuro, com os mesmos papéis de cor.",
+    "keyCharacteristics": [
+      "Fundo levemente azulado, superfícies brancas, texto quase preto (nunca preto puro).",
+      "Um só degradê de acento (índigo → violeta), usado com parcimônia.",
+      "Estados sempre em par: cor do estado + fundo suave da mesma cor.",
+      "Cantos generosos (11 px nos controles, 20 px nos cartões) e sombras difusas.",
+      "Temas claro e escuro com os mesmos papéis; respeita `prefers-reduced-motion`."
+    ],
+    "rules": [
+      {
+        "name": "The One Gradient Rule",
+        "body": "O degradê índigo → violeta (135°) é a única cor forte da tela e aparece só em três lugares: o botão principal, o interruptor ligado e o marcador da página ativa. Se uma tela tem dois botões com degradê, um deles está errado.",
+        "section": "colors"
+      },
+      {
+        "name": "The Soft Pair Rule",
+        "body": "Toda cor de estado aparece em par com sua versão suave: texto na cor cheia sobre fundo na cor suave. Nunca um fundo de estado cheio com texto branco.",
+        "section": "colors"
+      },
+      {
+        "name": "The Ink Rule",
+        "body": "Texto colorido sobre fundo claro usa a versão \"-ink\" da cor (accent-ink #3d58d6, ok-ink, warn-ink, danger-ink, muted-ink #5f6878). O Índigo Brisa puro como texto dá 3,98:1 sobre Manhã Nublada e não passa no AA; ele fica para preenchimentos, anéis de foco e ícones. O app ainda usa o acento puro em links e selos: corrigir lá também.",
+        "section": "colors"
+      },
+      {
+        "name": "The Two Themes Rule",
+        "body": "Toda cor nova precisa existir nos dois temas. No escuro, o acento clareia (#7f94ff) em vez de escurecer.",
+        "section": "colors"
+      },
+      {
+        "name": "The Weight Not Size Rule",
+        "body": "A diferença entre níveis vem primeiro do peso (550, 600, 650, 680) e só depois do tamanho. A tela nunca passa de 25 px.",
+        "section": "typography"
+      },
+      {
+        "name": "The Hairline Row Rule",
+        "body": "Linhas dentro de um cartão se separam por um fio de 1 px (border-top), nunca por sombra ou fundo alternado.",
+        "section": "layout"
+      },
+      {
+        "name": "The Diffuse Lift Rule",
+        "body": "Sombra sempre com espalhamento negativo e muito desfoque: levanta sem escurecer as bordas. No tema escuro, a sombra fica mais forte (até 85%) porque o fundo já é escuro.",
+        "section": "elevation"
+      },
+      {
+        "name": "The Real App Rule",
+        "body": "Toda imagem do BrisaSync no site é a captura real ou um desenho com os tokens do app. Uma tela inventada com outra paleta engana justamente quem está decidindo se confia no app.",
+        "section": "site"
+      }
+    ],
+    "dos": [
+      "**Do** usar as variáveis de cor (`var(--accent)`, `var(--surface)` etc.) em vez de valores soltos, para os dois temas funcionarem sozinhos.",
+      "**Do** reservar o degradê índigo → violeta para o botão principal, o interruptor ligado e o marcador da página ativa.",
+      "**Do** mostrar estados com o par cor cheia + fundo suave (badges e banners).",
+      "**Do** dar foco visível a todo controle: anel de 4 px em Névoa Índigo nos campos, contorno de 2 px no acento nos demais.",
+      "**Do** conferir toda tela nova no tema escuro e com `prefers-reduced-motion`."
+    ],
+    "donts": [
+      "**Don't** usar preto ou branco puros como texto ou fundo de tela; use Tinta e Manhã Nublada.",
+      "**Don't** criar novas cores de acento; um único acento é a regra.",
+      "**Don't** separar linhas dentro de cartões com sombra ou fundo alternado; use o fio de 1 px.",
+      "**Don't** voltar à paleta antiga do site (azul-marinho #04152f, menta #2ce6c1, azul #0077cc): site e app são a mesma família visual.",
+      "**Don't** usar o Índigo Brisa puro como cor de texto sobre fundo claro; use accent-ink.",
+      "**Don't** usar as cores das marcas de nuvem fora do ícone de provedor."
+    ]
+  }
+}
