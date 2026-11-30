@@ -1,6 +1,6 @@
 use super::{
     completar_onedrive, list_accounts_inner, remote_fs, require_account, snapshot, split_remote,
-    start_profile_confirmando_exclusoes,
+    start_profile,
 };
 use crate::{
     error::{AppError, AppResult},
@@ -453,8 +453,9 @@ pub async fn scan_conflicts(state: State<'_, AppState>) -> AppResult<Vec<Conflic
 }
 
 /// Resolve uma cópia do conflito. A versão descartada vai para a lixeira do
-/// BrisaSync, nunca é apagada; a escolhida volta ao nome original. Em seguida,
-/// dispara a sincronização imediata da pasta para propagar a resolução.
+/// BrisaSync, nunca é apagada; a escolhida volta ao nome original. Os mesmos
+/// passos são repetidos na nuvem e, em seguida, uma rodada normal (sem
+/// `force`) confirma a pasta.
 #[tauri::command]
 pub async fn resolve_conflict(
     app: AppHandle,
@@ -483,22 +484,22 @@ pub async fn resolve_conflict(
     let folder = std::fs::canonicalize(&local_folder)
         .map_err(|_| AppError::new("a pasta local do conflito não existe mais"))?;
 
-    let profile_id = {
+    // Raiz canônica e remoto do perfil dono da pasta: o espelho na nuvem
+    // precisa saber onde, dentro do remoto, fica a pasta do conflito.
+    let (profile_id, raiz, remote) = {
         let profiles = state.profiles.lock().await;
         profiles
             .iter()
-            .find(|profile| {
-                std::fs::canonicalize(&profile.local_path)
-                    .map(|candidate| folder.starts_with(&candidate))
-                    .unwrap_or(false)
+            .find_map(|profile| {
+                let raiz = std::fs::canonicalize(&profile.local_path).ok()?;
+                folder
+                    .starts_with(&raiz)
+                    .then(|| (profile.id.clone(), raiz, profile.remote()))
             })
-            .map(|p| p.id.clone())
+            .ok_or_else(|| {
+                AppError::new("a pasta não pertence a nenhuma sincronização do BrisaSync")
+            })?
     };
-    if profile_id.is_none() {
-        return Err(AppError::new(
-            "a pasta não pertence a nenhuma sincronização do BrisaSync",
-        ));
-    }
 
     let target = folder.join(&base_name);
     if target.exists() {
@@ -545,40 +546,51 @@ pub async fn resolve_conflict(
         .join("conflitos")
         .join(now_ms().to_string());
 
-    match action.as_str() {
-        "remote" => {
-            let winner = verify(&path1, LadoDoConflito::Nuvem)?;
-            if let Ok(loser) = verify(&path2, LadoDoConflito::Local) {
-                move_to_backup(&loser, &backup_dir)?;
-            }
-            std::fs::rename(&winner, &target).map_err(|error| {
-                AppError::new(format!("não foi possível restaurar o arquivo: {error}"))
-            })?;
-        }
-        "local" => {
-            let winner = verify(&path2, LadoDoConflito::Local)?;
-            if let Ok(loser) = verify(&path1, LadoDoConflito::Nuvem) {
-                move_to_backup(&loser, &backup_dir)?;
-            }
-            std::fs::rename(&winner, &target).map_err(|error| {
-                AppError::new(format!("não foi possível restaurar o arquivo: {error}"))
-            })?;
-        }
+    // Só os nomes entram no plano: tudo acontece dentro de `folder`, e é com
+    // esses mesmos nomes que o bisync deixou as cópias na nuvem.
+    let nome = |path: &Path| {
+        path.file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_default()
+    };
+    // A vencedora precisa existir; a perdedora pode já ter sumido (o usuário
+    // apagou à mão) e então simplesmente não há o que descartar.
+    let (nome1, nome2, variantes) = match action.as_str() {
+        "remote" => (
+            nome(&verify(&path1, LadoDoConflito::Nuvem)?),
+            verify(&path2, LadoDoConflito::Local)
+                .map(|p| nome(&p))
+                .unwrap_or_default(),
+            (String::new(), String::new()),
+        ),
+        "local" => (
+            verify(&path1, LadoDoConflito::Nuvem)
+                .map(|p| nome(&p))
+                .unwrap_or_default(),
+            nome(&verify(&path2, LadoDoConflito::Local)?),
+            (String::new(), String::new()),
+        ),
         _ => {
             let remote = verify(&path1, LadoDoConflito::Nuvem)?;
             let local = verify(&path2, LadoDoConflito::Local)?;
-            let remote_target = unique_path(&folder, &variant_name(&base_name, "nuvem"));
-            let local_target = unique_path(&folder, &variant_name(&base_name, "local"));
-            std::fs::rename(&remote, &remote_target).map_err(|error| {
-                AppError::new(format!(
-                    "não foi possível renomear a versão da nuvem: {error}"
-                ))
-            })?;
-            std::fs::rename(&local, &local_target).map_err(|error| {
-                AppError::new(format!("não foi possível renomear a versão local: {error}"))
-            })?;
+            (
+                nome(&remote),
+                nome(&local),
+                (
+                    nome(&unique_path(&folder, &variant_name(&base_name, "nuvem"))),
+                    nome(&unique_path(&folder, &variant_name(&base_name, "local"))),
+                ),
+            )
         }
-    }
+    };
+    let passos = plano_de_resolucao(
+        &action,
+        &base_name,
+        &nome1,
+        &nome2,
+        (&variantes.0, &variantes.1),
+    )?;
+    aplicar_no_disco(&folder, &passos, &backup_dir)?;
 
     state
         .push_activity(
@@ -589,19 +601,181 @@ pub async fn resolve_conflict(
         )
         .await;
 
-    // Dispara a sincronização imediata da pasta para propagar a resolução para a
-    // nuvem. Com `force`: resolver apaga as cópias `..path1`/`..path2`, e numa
-    // pasta pequena isso passa dos 50% do `maxDelete` — a rodada pararia com
-    // "too many deletes" logo depois de o usuário escolher. Essas exclusões
-    // foram pedidas por ele; a trava de lado vazio continua valendo.
-    if let Some(id) = profile_id {
-        state.reset_attempts(&id).await;
-        let _ = start_profile_confirmando_exclusoes(&state, &id).await;
+    // Os mesmos passos, na nuvem. Assim a rodada seguinte encontra os dois
+    // lados iguais e não precisa de `force`: antes, a resolução rodava com
+    // `force` e, de carona, liberava qualquer outra exclusão pendente da pasta
+    // que a trava `maxDelete` estava segurando (achado A1). Se o espelho
+    // falhar, a rodada normal ainda propaga a resolução — ou para na trava,
+    // e aí quem decide é o usuário, pelo botão "Confirmar exclusões". A trava
+    // também pode disparar com o espelho em dia: o bisync conta as exclusões
+    // de cada lado mesmo quando os dois mudaram igual, e numa pasta de poucos
+    // arquivos as duas cópias passam dos 50%. Mesmo assim a resolução já está
+    // nos dois lados, e confirmar só acerta as listagens.
+    if let Some(pasta_rel) = pasta_relativa(&raiz, &folder) {
+        if let Err(erro) = espelhar_na_nuvem(&state, &remote, &pasta_rel, &passos).await {
+            state
+                .push_activity(
+                    "info",
+                    crate::idioma::texto(
+                        "Resolução ainda não chegou à nuvem",
+                        "Resolution not yet in the cloud",
+                    ),
+                    &crate::idioma::escolhe(
+                        format!(
+                            "{base_name}: a próxima sincronização vai levar a escolha ({})",
+                            erro.message
+                        ),
+                        format!(
+                            "{base_name}: the next sync will carry the choice ({})",
+                            erro.message
+                        ),
+                    ),
+                    Some(&profile_id),
+                )
+                .await;
+        }
     }
+
+    // Rodada normal, sem `force`: o `force` só sai do botão "Confirmar
+    // exclusões".
+    state.reset_attempts(&profile_id).await;
+    let _ = start_profile(&state, &profile_id, false).await;
     let _ = app.emit("sync://changed", ());
     let _ = app.emit("sync://snapshot", snapshot(&state).await);
 
     Ok(scan_conflicts_inner(&state).await)
+}
+
+/// Um passo da resolução de conflito, com nomes de arquivo dentro da pasta do
+/// conflito. O mesmo plano é aplicado no disco e repetido na nuvem.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Passo {
+    Renomear { de: String, para: String },
+    Descartar(String),
+}
+
+/// Monta os passos de uma resolução. Os `Renomear` vêm sempre antes dos
+/// `Descartar` (achado B3): se algo falhar no meio, a versão escolhida já está
+/// no lugar e nada foi descartado antes dela. Um nome perdedor vazio quer
+/// dizer que aquela cópia não existe mais, e não há o que descartar.
+pub(crate) fn plano_de_resolucao(
+    acao: &str,
+    base: &str,
+    path1: &str,
+    path2: &str,
+    variantes: (&str, &str),
+) -> AppResult<Vec<Passo>> {
+    let indisponivel = || AppError::new("a versão escolhida não está mais disponível");
+    let manter = |vencedora: &str, perdedora: &str| -> AppResult<Vec<Passo>> {
+        if vencedora.is_empty() {
+            return Err(indisponivel());
+        }
+        let mut passos = vec![Passo::Renomear {
+            de: vencedora.to_string(),
+            para: base.to_string(),
+        }];
+        if !perdedora.is_empty() {
+            passos.push(Passo::Descartar(perdedora.to_string()));
+        }
+        Ok(passos)
+    };
+    match acao {
+        "remote" => manter(path1, path2),
+        "local" => manter(path2, path1),
+        "both" => {
+            if path1.is_empty() || path2.is_empty() {
+                return Err(indisponivel());
+            }
+            Ok(vec![
+                Passo::Renomear {
+                    de: path1.to_string(),
+                    para: variantes.0.to_string(),
+                },
+                Passo::Renomear {
+                    de: path2.to_string(),
+                    para: variantes.1.to_string(),
+                },
+            ])
+        }
+        _ => Err(AppError::new("ação de resolução inválida")),
+    }
+}
+
+/// Caminho de `pasta` dentro de `raiz`, separado por `/` como o rclone espera
+/// (também no Windows); `""` é a própria raiz e `None`, uma pasta de fora.
+pub(crate) fn pasta_relativa(raiz: &Path, pasta: &Path) -> Option<String> {
+    let resto = pasta.strip_prefix(raiz).ok()?;
+    Some(
+        resto
+            .components()
+            .map(|parte| parte.as_os_str().to_string_lossy().to_string())
+            .collect::<Vec<_>>()
+            .join("/"),
+    )
+}
+
+/// Aplica o plano em `pasta`. O que é descartado vai para a lixeira do
+/// BrisaSync, nunca é apagado.
+pub(crate) fn aplicar_no_disco(pasta: &Path, passos: &[Passo], lixeira: &Path) -> AppResult<()> {
+    for passo in passos {
+        match passo {
+            Passo::Renomear { de, para } => std::fs::rename(pasta.join(de), pasta.join(para))
+                .map_err(|error| {
+                    AppError::new(format!("não foi possível renomear \"{de}\": {error}"))
+                })?,
+            Passo::Descartar(nome) => move_to_backup(&pasta.join(nome), lixeira)?,
+        }
+    }
+    Ok(())
+}
+
+/// Repete o plano na nuvem (`fs` é o remoto do perfil, `pasta_rel` a pasta do
+/// conflito dentro dele). Para no primeiro erro: um `Descartar` depois de um
+/// `Renomear` que falhou apagaria a única cópia da versão escolhida.
+pub(crate) async fn espelhar_na_nuvem(
+    state: &AppState,
+    fs: &str,
+    pasta_rel: &str,
+    passos: &[Passo],
+) -> AppResult<()> {
+    let caminho = |nome: &str| {
+        if pasta_rel.is_empty() {
+            nome.to_string()
+        } else {
+            format!("{pasta_rel}/{nome}")
+        }
+    };
+    state.rclone.ensure().await?;
+    for passo in passos {
+        match passo {
+            Passo::Renomear { de, para } => {
+                state
+                    .rclone
+                    .call(
+                        "operations/movefile",
+                        json!({
+                            "srcFs": fs,
+                            "srcRemote": caminho(de),
+                            "dstFs": fs,
+                            "dstRemote": caminho(para)
+                        }),
+                        Duration::from_secs(600),
+                    )
+                    .await?;
+            }
+            Passo::Descartar(nome) => {
+                state
+                    .rclone
+                    .call(
+                        "operations/deletefile",
+                        json!({ "fs": fs, "remote": caminho(nome) }),
+                        Duration::from_secs(120),
+                    )
+                    .await?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn action_label(action: &str) -> &'static str {
@@ -821,6 +995,118 @@ mod tests {
             is_dir: true,
             modified: None,
         }
+    }
+
+    #[test]
+    fn plano_remote_renomeia_antes_de_descartar() {
+        let p = plano_de_resolucao(
+            "remote",
+            "nota.txt",
+            "nota.txt..path1",
+            "nota.txt..path2",
+            ("nota (nuvem).txt", "nota (local).txt"),
+        )
+        .unwrap();
+        assert_eq!(
+            p,
+            vec![
+                Passo::Renomear {
+                    de: "nota.txt..path1".into(),
+                    para: "nota.txt".into()
+                },
+                Passo::Descartar("nota.txt..path2".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn plano_local_renomeia_antes_de_descartar() {
+        let p = plano_de_resolucao(
+            "local",
+            "nota.txt",
+            "nota.txt..path1",
+            "nota.txt..path2",
+            ("nota (nuvem).txt", "nota (local).txt"),
+        )
+        .unwrap();
+        assert_eq!(
+            p,
+            vec![
+                Passo::Renomear {
+                    de: "nota.txt..path2".into(),
+                    para: "nota.txt".into()
+                },
+                Passo::Descartar("nota.txt..path1".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn plano_both_so_renomeia_para_as_variantes() {
+        let p = plano_de_resolucao(
+            "both",
+            "nota.txt",
+            "nota.txt..path1",
+            "nota.txt..path2",
+            ("nota (nuvem).txt", "nota (local).txt"),
+        )
+        .unwrap();
+        assert_eq!(
+            p,
+            vec![
+                Passo::Renomear {
+                    de: "nota.txt..path1".into(),
+                    para: "nota (nuvem).txt".into()
+                },
+                Passo::Renomear {
+                    de: "nota.txt..path2".into(),
+                    para: "nota (local).txt".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn plano_sem_a_copia_perdedora_so_renomeia() {
+        let p = plano_de_resolucao(
+            "remote",
+            "nota.txt",
+            "nota.txt..path1",
+            "",
+            ("nota (nuvem).txt", "nota (local).txt"),
+        )
+        .unwrap();
+        assert_eq!(
+            p,
+            vec![Passo::Renomear {
+                de: "nota.txt..path1".into(),
+                para: "nota.txt".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn plano_recusa_acao_desconhecida_ou_vencedora_ausente() {
+        let v = ("nota (nuvem).txt", "nota (local).txt");
+        assert!(plano_de_resolucao("apagar", "nota.txt", "a..path1", "a..path2", v).is_err());
+        assert!(plano_de_resolucao("local", "nota.txt", "a..path1", "", v).is_err());
+        assert!(plano_de_resolucao("both", "nota.txt", "", "a..path2", v).is_err());
+    }
+
+    #[test]
+    fn pasta_relativa_usa_barra() {
+        assert_eq!(
+            pasta_relativa(Path::new("/h/Docs"), Path::new("/h/Docs/a/b")),
+            Some("a/b".into())
+        );
+        assert_eq!(
+            pasta_relativa(Path::new("/h/Docs"), Path::new("/h/Docs")),
+            Some(String::new())
+        );
+        assert_eq!(
+            pasta_relativa(Path::new("/h/Docs"), Path::new("/h/Outra")),
+            None
+        );
     }
 
     #[test]
