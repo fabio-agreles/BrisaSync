@@ -199,8 +199,17 @@ pub(super) fn collect_conflict_files(
         return;
     };
     for entry in entries.flatten() {
+        // `file_type()` não segue links. Links (a pasta sincronizada pode ter um
+        // apontando para fora ou para um ancestral) são ignorados por inteiro:
+        // não entram, não listam — também evita laços infinitos.
+        let Ok(tipo) = entry.file_type() else {
+            continue;
+        };
+        if tipo.is_symlink() {
+            continue;
+        }
         let path = entry.path();
-        if path.is_dir() {
+        if tipo.is_dir() {
             let name = entry.file_name().to_string_lossy().to_string();
             if name != ".git" && name != "node_modules" {
                 collect_conflict_files(&path.to_string_lossy(), depth + 1, found);
@@ -918,8 +927,17 @@ fn collect_trash_items(
         return;
     };
     for entry in entries.flatten() {
+        // `file_type()` não segue links: um link dentro da lixeira apontando para
+        // fora faria a purga apagar arquivos alheios. Links são ignorados: não
+        // entram, não aparecem na lista e nunca são apagados.
+        let Ok(tipo) = entry.file_type() else {
+            continue;
+        };
+        if tipo.is_symlink() {
+            continue;
+        }
         let path = entry.path();
-        if path.is_dir() {
+        if tipo.is_dir() {
             collect_trash_items(root, &path, cutoff_ms, agora, indice, items);
             if std::fs::read_dir(&path)
                 .map(|mut d| d.next().is_none())
@@ -980,7 +998,7 @@ pub async fn list_trash(state: State<'_, AppState>) -> AppResult<Vec<TrashItem>>
     collect_trash_items(&root, &root, cutoff, agora, &mut indice, &mut items);
     // Tira do índice o que não está mais no disco (purgado, restaurado ou
     // apagado por fora), para o arquivo não crescer sem limite.
-    indice.retain(|rel, _| root.join(rel).is_file());
+    indice.retain(|rel, _| std::fs::symlink_metadata(root.join(rel)).is_ok_and(|m| m.is_file()));
     let _ = crate::state::write_json(&index_path, &indice);
     items.sort_by_key(|a| std::cmp::Reverse(a.deleted_at));
     Ok(items)
@@ -1234,5 +1252,47 @@ mod tests {
         assert!(!indice.contains_key("velho.txt"));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lixeira_nao_segue_link_simbolico() {
+        let root = pasta_temporaria("link-lixeira");
+        let fora = pasta_temporaria("link-lixeira-fora");
+        let externo = fora.join("x.txt");
+        std::fs::write(&externo, b"x").expect("escrever");
+        std::os::unix::fs::symlink(&fora, root.join("link")).expect("criar link");
+
+        let agora = 2_000_000_000_000_u64;
+        let cutoff = agora.saturating_sub(TRASH_TTL_MS);
+        let mut indice = HashMap::from([("link/x.txt".to_string(), cutoff - 1)]);
+        let mut itens = Vec::new();
+        collect_trash_items(&root, &root, cutoff, agora, &mut indice, &mut itens);
+
+        assert!(
+            externo.exists(),
+            "arquivo fora da lixeira não pode ser apagado"
+        );
+        assert!(itens.is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&fora);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn conflitos_ignoram_link_simbolico() {
+        let root = pasta_temporaria("link-conflitos");
+        let fora = pasta_temporaria("link-conflitos-fora");
+        std::fs::write(fora.join("a..path1"), b"x").expect("escrever");
+        std::os::unix::fs::symlink(&fora, root.join("link")).expect("criar link");
+
+        let mut found = HashMap::new();
+        collect_conflict_files(&root.to_string_lossy(), 0, &mut found);
+
+        assert!(found.is_empty(), "conflito atrás de link não deve aparecer");
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&fora);
     }
 }
