@@ -413,6 +413,12 @@ mod tests {
 
     #[test]
     fn reconhece_conta_onedrive_incompleta() {
+        // Texto em português: a trava impede que outro teste troque o idioma
+        // global no meio (como `erros_amigaveis_em_ingles`).
+        let _guarda = crate::idioma::TRAVA
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::idioma::definir("pt");
         let erro = "unable to get drive_id and drive_type - if you are upgrading from older versions of rclone, please run `rclone config` and re-configure this backend";
         assert!(precisa_reparar_onedrive(erro));
         assert!(!precisa_reparar_onedrive("too many deletes"));
@@ -488,6 +494,12 @@ mod tests {
 
     #[test]
     fn traducao_de_erros_conhecidos() {
+        // Texto em português: a trava impede que outro teste troque o idioma
+        // global no meio (como `erros_amigaveis_em_ingles`).
+        let _guarda = crate::idioma::TRAVA
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::idioma::definir("pt");
         assert!(friendly_error("too many deletes").contains("exclusões"));
         assert!(friendly_error("prior lock file found: /tmp/x.lck").contains("trava"));
         assert_eq!(friendly_error("no such host"), "no such host");
