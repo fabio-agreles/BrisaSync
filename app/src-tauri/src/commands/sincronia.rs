@@ -421,9 +421,30 @@ pub(crate) fn pasta_local_proibida(
         .any(|p| candidata.starts_with(p) || p.starts_with(candidata))
 }
 
+/// Caminho canônico mesmo quando o final ainda não existe: resolve (symlinks,
+/// prefixo `\\?\` do Windows) o ancestral existente mais longo e reanexa o
+/// resto. Sem isso, uma pasta ainda inexistente seria comparada pelo texto cru
+/// contra caminhos canonizados e escaparia da proteção.
+pub(crate) fn canonico_com_ancestral(caminho: &Path) -> PathBuf {
+    let mut resto: Vec<&std::ffi::OsStr> = Vec::new();
+    let mut atual = caminho;
+    loop {
+        if let Ok(real) = std::fs::canonicalize(atual) {
+            return resto.iter().rev().fold(real, |acc, parte| acc.join(parte));
+        }
+        match (atual.parent(), atual.file_name()) {
+            (Some(pai), Some(nome)) => {
+                resto.push(nome);
+                atual = pai;
+            }
+            _ => return caminho.to_path_buf(),
+        }
+    }
+}
+
 /// Pastas protegidas em disco: a do app e a `config`/`cache` do rclone.
 pub(crate) async fn pastas_protegidas(state: &AppState) -> Vec<PathBuf> {
-    let mut lista = vec![std::fs::canonicalize(&state.dir).unwrap_or_else(|_| state.dir.clone())];
+    let mut lista = vec![canonico_com_ancestral(&state.dir)];
     if let Ok(paths) = state
         .rclone
         .call("config/paths", json!({}), Duration::from_secs(15))
@@ -440,7 +461,7 @@ pub(crate) async fn pastas_protegidas(state: &AppState) -> Vec<PathBuf> {
                     caminho = pai.to_path_buf();
                 }
             }
-            lista.push(std::fs::canonicalize(&caminho).unwrap_or(caminho));
+            lista.push(canonico_com_ancestral(&caminho));
         }
     }
     lista
@@ -451,9 +472,11 @@ pub(crate) async fn validar_pasta_local_permitida(
     state: &AppState,
     local_path: &str,
 ) -> AppResult<()> {
-    let candidata = std::fs::canonicalize(local_path).unwrap_or_else(|_| PathBuf::from(local_path));
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let home = home.map(|h| std::fs::canonicalize(&h).unwrap_or(h));
+    let candidata = canonico_com_ancestral(Path::new(local_path));
+    // No Windows `HOME` quase nunca existe; a pasta pessoal vem de `USERPROFILE`.
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(|h| canonico_com_ancestral(Path::new(&h)));
     if pasta_local_proibida(&candidata, &pastas_protegidas(state).await, home.as_deref()) {
         return Err(AppError::new(crate::idioma::texto(
             "esta pasta não pode ser sincronizada: é a raiz do disco, a sua pasta pessoal inteira ou contém os dados do próprio BrisaSync/rclone. Escolha outra pasta.",
@@ -807,8 +830,8 @@ pub async fn sync_status(state: State<'_, AppState>) -> AppResult<Snapshot> {
 #[cfg(test)]
 mod tests {
     use super::{
-        deve_conferir_lados, filtro_da_lixeira_da_nuvem, lixeira_da_nuvem, parametros_do_bisync,
-        pasta_local_disponivel, pasta_local_proibida,
+        canonico_com_ancestral, deve_conferir_lados, filtro_da_lixeira_da_nuvem, lixeira_da_nuvem,
+        parametros_do_bisync, pasta_local_disponivel, pasta_local_proibida,
     };
     use std::path::{Path, PathBuf};
 
@@ -836,6 +859,31 @@ mod tests {
         // Existente passa nos dois casos.
         let existente = std::env::temp_dir();
         assert!(pasta_local_disponivel(&existente, true).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inexistente_atras_de_symlink_continua_dentro_da_protegida() {
+        let base = std::env::temp_dir().join(format!("brisasync-sym-{}", std::process::id()));
+        let real = base.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let elo = base.join("elo");
+        std::os::unix::fs::symlink(&real, &elo).unwrap();
+        let protegida = canonico_com_ancestral(&real);
+        // `elo/dados/x` ainda não existe e passa por um symlink.
+        let candidata = canonico_com_ancestral(&elo.join("dados").join("x"));
+        assert_eq!(candidata, protegida.join("dados").join("x"));
+        assert!(pasta_local_proibida(&candidata, &[protegida], None));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn inexistente_sob_a_home_e_pega_pelo_ancestral() {
+        let home = canonico_com_ancestral(&std::env::temp_dir());
+        let filha = canonico_com_ancestral(&std::env::temp_dir().join("brisasync-nao-existe-q/a"));
+        assert!(filha.starts_with(&home));
+        assert!(pasta_local_proibida(&home, &[], Some(&home)));
+        assert!(!pasta_local_proibida(&filha, &[], Some(&home)));
     }
 
     #[test]
