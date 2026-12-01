@@ -239,6 +239,42 @@ pub(super) async fn start_profile_with(
     result
 }
 
+/// Registra a tarefa recém-criada e reconfere a pausa: ela pode ter chegado
+/// entre a checagem antes do `sync/bisync` e o retorno do daemon. Sem isto o
+/// job nasceria depois de "Todas as tarefas foram paradas" e rodaria escondido.
+/// Registra primeiro e confere depois, para que quem pausar em seguida já
+/// enxergue a tarefa; se a pausa está ligada, marca como concluída ANTES de
+/// pedir `job/stop` (mesma ordem de `stop_profile_jobs`, para o monitor não
+/// tratar a parada como resultado da rodada).
+pub(crate) async fn registrar_ou_parar(
+    state: &AppState,
+    job_id: u64,
+    record: JobRecord,
+) -> AppResult<()> {
+    state.jobs.lock().await.insert(job_id, record);
+    if state.paused.load(Ordering::SeqCst) {
+        state.mark_job_done(job_id).await;
+        // Melhor esforço: se o daemon não responder, o erro abaixo já impede a
+        // rodada de aparecer como ativa.
+        if let Err(erro) = state
+            .rclone
+            .call(
+                "job/stop",
+                json!({ "jobid": job_id }),
+                Duration::from_secs(5),
+            )
+            .await
+        {
+            eprintln!("não foi possível parar a tarefa {job_id}: {erro}");
+        }
+        return Err(AppError::new(crate::idioma::texto(
+            "a sincronização está pausada",
+            "sync is paused",
+        )));
+    }
+    Ok(())
+}
+
 pub(super) async fn start_profile_inner(
     state: &AppState,
     id: &str,
@@ -306,7 +342,8 @@ pub(super) async fn start_profile_inner(
         .and_then(Value::as_u64)
         .ok_or_else(|| AppError::new("o rclone não retornou um identificador de tarefa"))?;
 
-    state.jobs.lock().await.insert(
+    registrar_ou_parar(
+        state,
         job_id,
         JobRecord {
             profile_id: profile.id.clone(),
@@ -324,7 +361,8 @@ pub(super) async fn start_profile_inner(
             escritas_locais: None,
             alvo: (profile.remote(), profile.local_path.clone()),
         },
-    );
+    )
+    .await?;
 
     // Só o que o usuário pediu (ou uma ressincronização, que muda o estado das
     // listas) entra na atividade: verificações automáticas de minuto a minuto
@@ -861,6 +899,39 @@ pub async fn sync_status(state: State<'_, AppState>) -> AppResult<Snapshot> {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn pausa_durante_a_preparacao_para_o_job() {
+        use crate::state::{AppState, JobRecord};
+        use std::sync::atomic::Ordering;
+        let dir =
+            std::env::temp_dir().join(format!("brisasync-teste-pausa-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = AppState::load(dir.clone());
+        let registro = || JobRecord {
+            profile_id: "p".to_string(),
+            profile_name: "p".to_string(),
+            started_at: 0,
+            resync: false,
+            done: false,
+            misses: 0,
+            manual: false,
+            filtros: String::new(),
+            escritas_locais: None,
+            alvo: ("c:".to_string(), "/x".to_string()),
+        };
+        state.paused.store(true, Ordering::SeqCst);
+        assert!(super::registrar_ou_parar(&state, 7, registro())
+            .await
+            .is_err());
+        assert!(state.running_job_ids().await.is_empty());
+        state.paused.store(false, Ordering::SeqCst);
+        assert!(super::registrar_ou_parar(&state, 8, registro())
+            .await
+            .is_ok());
+        assert_eq!(state.running_job_ids().await, vec![8]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn escapar_glob_trata_o_nome_como_texto() {
         use super::escapar_glob;

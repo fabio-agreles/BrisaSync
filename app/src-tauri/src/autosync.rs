@@ -501,6 +501,10 @@ async fn supervise<W: Watcher + ?Sized>(
         shared.note_attempt(&profile.id);
 
         if let Err(error) = start_profile_auto(state, &profile.id).await {
+            // Pausa que chegou durante a preparação não é falha da pasta.
+            if state.paused.load(Ordering::SeqCst) {
+                continue;
+            }
             // Se o pedido nem chegou ao rclone, a pasta precisa mostrar o erro —
             // senão o cartão continua “em dia” enquanto a atividade diz o contrário.
             {
