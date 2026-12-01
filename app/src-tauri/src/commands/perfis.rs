@@ -142,6 +142,36 @@ pub(crate) fn caminhos_mudaram(guardado: &Profile, novo: &Profile, remote_norm: 
         || guardado.local_path != novo.local_path
 }
 
+/// Copia para o cadastro os campos editáveis e devolve se conta, caminhos ou
+/// pastas excluídas mudaram (o que pede ressincronização).
+pub(crate) fn aplicar_edicao(stored: &mut Profile, profile: Profile, remote_norm: &str) -> bool {
+    // Mesma comparação do início: `"Docs"` e `"/Docs/"` são o mesmo lugar.
+    let paths_changed = caminhos_mudaram(stored, &profile, remote_norm)
+        || stored.account != profile.account
+        || stored.excluded_folders != profile.excluded_folders;
+    // `last_sync` diz se a pasta *local* já sincronizou: é o que impede recriar
+    // vazia uma pasta que sumiu (disco desconectado) e o que mantém a conferência
+    // dos lados no resync. Só uma pasta local nova volta a "nunca sincronizou";
+    // trocar conta, remoto ou excluídas pede resync, mas a local é a mesma.
+    let local_mudou = stored.local_path != profile.local_path;
+
+    stored.account = profile.account;
+    stored.remote_path = remote_norm.to_string();
+    stored.local_path = profile.local_path;
+    stored.enabled = profile.enabled;
+    stored.excluded_folders = profile.excluded_folders;
+    stored.sync_interval_min = profile.sync_interval_min;
+    if paths_changed {
+        stored.resync_needed = true;
+        stored.deletes_blocked = false;
+        stored.last_error = None;
+        if local_mudou {
+            stored.last_sync = None;
+        }
+    }
+    paths_changed
+}
+
 #[tauri::command]
 pub async fn update_profile(
     app: AppHandle,
@@ -180,25 +210,8 @@ pub async fn update_profile(
             .find(|stored| stored.id == profile.id)
             .ok_or_else(|| AppError::new("pasta não encontrada"))?;
 
-        // Mesma comparação do início: `"Docs"` e `"/Docs/"` são o mesmo lugar.
-        let paths_changed = caminhos_mudaram(stored, &profile, &remote_norm)
-            || stored.account != profile.account
-            || stored.excluded_folders != profile.excluded_folders;
-
         let estava_ativa = stored.enabled;
-
-        stored.account = profile.account;
-        stored.remote_path = remote_norm.clone();
-        stored.local_path = profile.local_path;
-        stored.enabled = profile.enabled;
-        stored.excluded_folders = profile.excluded_folders;
-        stored.sync_interval_min = profile.sync_interval_min;
-        if paths_changed {
-            stored.resync_needed = true;
-            stored.deletes_blocked = false;
-            stored.last_sync = None;
-            stored.last_error = None;
-        }
+        let paths_changed = aplicar_edicao(stored, profile, &remote_norm);
         let updated = stored.clone();
         state.save_profiles(&profiles)?;
         let desativou = estava_ativa && !updated.enabled;
@@ -266,5 +279,53 @@ mod testes_caminhos {
         assert!(caminhos_mudaram(&guardado, &outro, "Fotos"));
         let local = perfil("Docs", "/home/b");
         assert!(caminhos_mudaram(&guardado, &local, "Docs"));
+    }
+
+    #[test]
+    fn editar_so_as_excluidas_mantem_a_ultima_sincronizacao() {
+        let mut guardado = perfil("Docs", "/home/a");
+        guardado.last_sync = Some(123);
+        let mut novo = perfil("Docs", "/home/a");
+        novo.excluded_folders = vec!["Fotos".into()];
+        assert!(aplicar_edicao(&mut guardado, novo, "Docs"));
+        assert_eq!(guardado.last_sync, Some(123));
+        assert!(guardado.resync_needed);
+        assert_eq!(guardado.excluded_folders, vec!["Fotos".to_string()]);
+    }
+
+    #[test]
+    fn trocar_conta_ou_remoto_mantem_a_ultima_sincronizacao() {
+        let mut guardado = perfil("Docs", "/home/a");
+        guardado.last_sync = Some(123);
+        let mut novo = perfil("Fotos", "/home/a");
+        novo.account = "B".into();
+        assert!(aplicar_edicao(&mut guardado, novo, "Fotos"));
+        assert_eq!(guardado.last_sync, Some(123));
+        assert!(guardado.resync_needed);
+    }
+
+    #[test]
+    fn trocar_a_pasta_local_zera_a_ultima_sincronizacao() {
+        let mut guardado = perfil("Docs", "/home/a");
+        guardado.last_sync = Some(123);
+        assert!(aplicar_edicao(
+            &mut guardado,
+            perfil("Docs", "/home/b"),
+            "Docs"
+        ));
+        assert_eq!(guardado.last_sync, None);
+        assert!(guardado.resync_needed);
+    }
+
+    #[test]
+    fn so_ativar_nao_muda_nada_da_sincronizacao() {
+        let mut guardado = perfil("Docs", "/home/a");
+        guardado.last_sync = Some(123);
+        let mut novo = perfil("Docs", "/home/a");
+        novo.enabled = false;
+        assert!(!aplicar_edicao(&mut guardado, novo, "Docs"));
+        assert_eq!(guardado.last_sync, Some(123));
+        assert!(!guardado.resync_needed);
+        assert!(!guardado.enabled);
     }
 }
