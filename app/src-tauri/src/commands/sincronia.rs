@@ -782,7 +782,34 @@ pub(crate) fn precisa_ressincronizar(
     filtros_aplicados: Option<&str>,
     filtros_atuais: &str,
 ) -> bool {
-    forcado || marcado || filtros_aplicados.unwrap_or("") != filtros_atuais
+    if forcado || marcado {
+        return true;
+    }
+    match filtros_aplicados {
+        Some(aplicados) => !filtros_equivalentes(aplicados, filtros_atuais),
+        None => !filtros_atuais.is_empty(),
+    }
+}
+
+/// Migração de uma vez só: as pastas da raiz da conta salvas antes da lixeira
+/// da nuvem não tinham a regra `- /.brisasync-lixeira/**`. Só essa linha a mais
+/// não muda o que as listagens do bisync viram (a pasta não existia), então não
+/// vale um resync de todas elas. A rodada boa seguinte grava o texto novo.
+/// Qualquer outra diferença (inclusive o escape das excluídas) continua valendo.
+fn filtros_equivalentes(aplicados: &str, atuais: &str) -> bool {
+    if aplicados == atuais {
+        return true;
+    }
+    let Some(regra) = filtro_da_lixeira_da_nuvem("") else {
+        return false;
+    };
+    let linhas: Vec<&str> = atuais.split('\n').collect();
+    let Some(posicao) = linhas.iter().position(|linha| *linha == regra) else {
+        return false;
+    };
+    let mut sem_a_regra = linhas;
+    sem_a_regra.remove(posicao);
+    sem_a_regra.join("\n") == aplicados
 }
 
 /// Pasta da nuvem onde o bisync guarda a versão que perdeu na ressincronização.

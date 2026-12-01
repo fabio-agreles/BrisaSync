@@ -396,6 +396,40 @@ mod tests {
     }
 
     #[test]
+    fn regra_da_lixeira_da_nuvem_nao_pede_ressincronizacao_uma_vez() {
+        use super::precisa_ressincronizar;
+        let antes = "- *.tmp\n- /Fotos/**\n- /Cofre Pessoal/**";
+        let agora = "- *.tmp\n- /Fotos/**\n- /.brisasync-lixeira/**\n- /Cofre Pessoal/**";
+        // Pasta da raiz salva antes da regra da lixeira: a regra nova sozinha não
+        // vale um resync (a lixeira é nova e o app nunca a sincronizou).
+        assert!(!precisa_ressincronizar(false, false, Some(antes), agora));
+        assert!(!precisa_ressincronizar(
+            false,
+            false,
+            Some("- *.tmp"),
+            "- *.tmp\n- /.brisasync-lixeira/**"
+        ));
+        // Qualquer outra diferença junto continua pedindo resync.
+        assert!(precisa_ressincronizar(
+            false,
+            false,
+            Some("- *.tmp"),
+            "- *.bak\n- /.brisasync-lixeira/**"
+        ));
+        // Tirar a regra (pasta deixou a raiz) também.
+        assert!(precisa_ressincronizar(false, false, Some(agora), antes));
+        // Pedido explícito ou marcado vence a migração.
+        assert!(precisa_ressincronizar(false, true, Some(antes), agora));
+        // A mudança de escape das excluídas continua pedindo resync.
+        assert!(precisa_ressincronizar(
+            false,
+            false,
+            Some("- /Fotos [2020]/**"),
+            "- /Fotos \\[2020\\]/**\n- /.brisasync-lixeira/**"
+        ));
+    }
+
+    #[test]
     fn relatorio_resume_erros_e_atividade() {
         let perfil = Profile {
             id: "p1".to_string(),
