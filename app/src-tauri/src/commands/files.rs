@@ -124,12 +124,25 @@ async fn scan_conflicts_inner(state: &AppState) -> Vec<Conflict> {
     let mut conflicts = Vec::new();
 
     for profile in profiles {
-        let mut found = HashMap::<String, ConflictSlot>::new();
-        collect_conflict_files(&profile.local_path, 0, &mut found);
+        // A varredura é E/S síncrona e recursiva: fora do executor async, para
+        // não travar os outros comandos em pastas grandes.
+        let local = profile.local_path.clone();
+        let varrida = tokio::task::spawn_blocking(move || {
+            let mut found = HashMap::<String, ConflictSlot>::new();
+            collect_conflict_files(&local, 0, &mut found);
+            found
+                .into_values()
+                .map(|slot| {
+                    let p1 = file_meta(&slot.path1);
+                    let p2 = file_meta(&slot.path2);
+                    (slot, p1, p2)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
 
-        for slot in found.into_values() {
-            let (path1_size, path1_modified) = file_meta(&slot.path1);
-            let (path2_size, path2_modified) = file_meta(&slot.path2);
+        for (slot, (path1_size, path1_modified), (path2_size, path2_modified)) in varrida {
             conflicts.push(Conflict {
                 id: format!("{}::{}::{}", profile.id, slot.dir, slot.base),
                 folder: if profile.remote_path.is_empty() {

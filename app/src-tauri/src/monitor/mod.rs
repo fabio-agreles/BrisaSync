@@ -63,6 +63,7 @@ async fn tick(app: &AppHandle) {
         (settings.notifications, settings.auto_retry)
     };
 
+    let mut concluidas = 0usize;
     for (job_id, record) in pending {
         let Some(resultado) = ler_tarefa(&state, job_id).await else {
             continue;
@@ -79,14 +80,31 @@ async fn tick(app: &AppHandle) {
             continue;
         }
         concluir_rodada(app, &state, &record, resultado, notify_enabled, auto_retry).await;
+        concluidas += 1;
     }
 
     state.prune_jobs(12).await;
-    // O snapshot move o cabeçalho; `sync://changed` é o que faz a janela reler
-    // perfis e atividade. Sem ele a lista continuava mostrando “Sincronização
-    // iniciada” e a pasta seguia marcada com o erro anterior.
-    let _ = app.emit("sync://changed", ());
-    let _ = app.emit("sync://snapshot", snapshot(&state).await);
+    for evento in eventos_do_ciclo(concluidas) {
+        if *evento == "sync://changed" {
+            let _ = app.emit(evento, ());
+        } else {
+            let _ = app.emit(evento, snapshot(&state).await);
+        }
+    }
+}
+
+/// Eventos que um ciclo com tarefa em andamento deve emitir. O snapshot move o
+/// cabeçalho sempre; `sync://changed` faz a janela reler perfis, atividade,
+/// contas (`rclone config dump`) e varrer conflitos, então só vale quando algo
+/// terminou. Sem esta trava, uma rodada longa disparava tudo isso a cada 2 s.
+/// Só conta a tarefa que o próprio monitor concluiu: a já parada por fora foi
+/// tratada (e anunciada) por quem a parou.
+pub(crate) fn eventos_do_ciclo(concluidas: usize) -> &'static [&'static str] {
+    if concluidas == 0 {
+        &["sync://snapshot"]
+    } else {
+        &["sync://changed", "sync://snapshot"]
+    }
 }
 
 /// Encerra uma pausa temporizada que venceu. Devolve `false` se o app segue
@@ -580,7 +598,13 @@ fn set_status(app: &AppHandle, estado: Estado, status: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{aplicar_resultado, job_inexistente, AppError};
+    #[test]
+    fn ciclo_sem_conclusao_so_manda_snapshot() {
+        assert_eq!(eventos_do_ciclo(0), ["sync://snapshot"]);
+        assert_eq!(eventos_do_ciclo(2), ["sync://changed", "sync://snapshot"]);
+    }
+
+    use super::{aplicar_resultado, eventos_do_ciclo, job_inexistente, AppError};
     use crate::models::Profile;
     use crate::state::JobRecord;
 
