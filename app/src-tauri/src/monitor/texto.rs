@@ -157,12 +157,13 @@ pub(super) fn moved_anything(log: &str) -> bool {
 /// Erros que o usuário consegue resolver sozinho, explicados sem jargão.
 pub(crate) fn friendly_error(error: &str) -> String {
     let lower = error.to_lowercase();
-    if lower.contains("couldn't fetch token") || lower.contains("invalid_grant") {
+    if falha_de_token(error) {
         // O texto bruto manda rodar `rclone config reconnect`, comando que o
-        // usuário do app não tem como executar: o caminho dele é Ajustes → Contas.
+        // usuário do app não tem como executar. A remoção fica em Visão geral →
+        // Contas e é recusada enquanto alguma pasta usa a conta.
         return crate::idioma::texto(
-            "a autorização da conta expirou ou foi recusada. Em Ajustes → Contas, remova a conta e conecte de novo.",
-            "the account authorization expired or was refused. In Settings → Accounts, remove the account and connect it again.",
+            "a autorização da conta expirou ou foi recusada. Remova as pastas que usam a conta, depois remova a conta em Visão geral → Contas e conecte de novo.",
+            "the account authorization expired or was refused. Remove the folders that use the account, then remove the account in Overview → Accounts and connect it again.",
         )
         .to_string();
     }
@@ -197,6 +198,13 @@ pub(crate) fn friendly_error(error: &str) -> String {
         );
     }
     error.to_string()
+}
+
+/// O provedor recusou renovar o token da conta (autorização expirada ou
+/// revogada, ou o `client_id` errado numa conta OneDrive antiga).
+pub(crate) fn falha_de_token(error: &str) -> bool {
+    let lower = error.to_lowercase();
+    lower.contains("couldn't fetch token") || lower.contains("invalid_grant")
 }
 
 /// Mensagens em que o rclone pede uma ressincronização completa.
@@ -297,10 +305,19 @@ pub(crate) fn formatar_status_sincronizando(snap: &Snapshot) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        barrou_exclusoes, clean_error, escritas_locais, file_changes,
+        barrou_exclusoes, clean_error, escritas_locais, falha_de_token, file_changes,
         formatar_status_sincronizando, formatar_velocidade, friendly_error, moved_anything,
         needs_resync, precisa_reparar_onedrive, relativo,
     };
+
+    #[test]
+    fn reconhece_falha_de_token() {
+        assert!(falha_de_token(
+            "bisync aborted: couldn't fetch token: invalid_grant: maybe token expired?"
+        ));
+        assert!(falha_de_token("oauth2: \"invalid_grant\""));
+        assert!(!falha_de_token("too many deletes"));
+    }
     use crate::models::{FileChange, Snapshot, Transfer};
 
     #[test]
@@ -318,10 +335,20 @@ mod tests {
     #[test]
     fn friendly_error_explica_autorizacao_expirada_sem_mandar_rodar_rclone() {
         let bruto = "bisync aborted: operations/list: couldn't fetch token: invalid_grant: maybe token expired? - try refreshing with \"rclone config reconnect OneDrive 1:\"";
+        let _guarda = crate::idioma::TRAVA
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let msg = friendly_error(bruto);
         assert!(!msg.contains("rclone config"), "{msg}");
-        assert!(msg.contains("Contas"), "{msg}");
-        assert!(friendly_error("oauth2: invalid_grant").contains("Contas"));
+        // A remoção mora em Visão geral → Contas e só vale sem pastas usando a conta.
+        assert!(msg.contains("Visão geral → Contas"), "{msg}");
+        assert!(msg.contains("pastas"), "{msg}");
+        assert!(friendly_error("oauth2: invalid_grant").contains("Visão geral → Contas"));
+        crate::idioma::definir("en");
+        let em_ingles = friendly_error(bruto);
+        crate::idioma::definir("pt");
+        assert!(em_ingles.contains("Overview → Accounts"), "{em_ingles}");
+        assert!(em_ingles.contains("folders"), "{em_ingles}");
     }
 
     #[test]

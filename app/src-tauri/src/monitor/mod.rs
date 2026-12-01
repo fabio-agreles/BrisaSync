@@ -321,6 +321,13 @@ async fn concluir_rodada(
         reparar_onedrive(app, state, record, &conta).await;
     }
 
+    // Token recusado: pode ser uma conta OneDrive antiga ainda sem o
+    // `client_id` do app. O reparo só mexe nas contas OneDrive que precisam
+    // dele e roda em tarefa própria, no máximo a cada 10 minutos.
+    if !success && falha_de_token(&raw_error) {
+        reparar_contas_em_segundo_plano(app);
+    }
+
     // Rodada boa: hora de podar a lixeira da nuvem desta pasta (no máximo uma
     // vez por dia). Em tarefa própria para não atrasar o monitor.
     if success && !conta.is_empty() {
@@ -440,6 +447,38 @@ pub(crate) fn aplicar_resultado(
         }
     }
     true
+}
+
+/// Última vez (ms) que o reparo das contas OneDrive rodou por causa de uma
+/// falha de token.
+static ULTIMO_REPARO_DAS_CONTAS: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
+
+/// Sem trava de tempo, cada rodada com token recusado (várias pastas, novas
+/// tentativas) renovaria o token de todas as contas de novo.
+pub(crate) fn deve_reparar_contas_de_novo(ultimo_ms: Option<u64>, agora_ms: u64) -> bool {
+    ultimo_ms.is_none_or(|ultimo| agora_ms.saturating_sub(ultimo) >= 10 * 60 * 1000)
+}
+
+/// Roda `reparar_contas_onedrive` em tarefa própria, respeitando o intervalo
+/// mínimo. Falha só vira log.
+pub(crate) fn reparar_contas_em_segundo_plano(app: &AppHandle) {
+    let agora = now_ms();
+    {
+        let Ok(mut ultimo) = ULTIMO_REPARO_DAS_CONTAS.lock() else {
+            return;
+        };
+        if !deve_reparar_contas_de_novo(*ultimo, agora) {
+            return;
+        }
+        *ultimo = Some(agora);
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let reparadas = crate::commands::reparar_contas_onedrive(&app.state::<AppState>()).await;
+        if reparadas > 0 {
+            eprintln!("onedrive: {reparadas} conta(s) reparada(s)");
+        }
+    });
 }
 
 async fn reparar_onedrive(app: &AppHandle, state: &AppState, record: &JobRecord, conta: &str) {
@@ -615,7 +654,23 @@ mod tests {
         assert_eq!(eventos_do_ciclo(2), ["sync://changed", "sync://snapshot"]);
     }
 
-    use super::{aplicar_resultado, eventos_do_ciclo, job_inexistente, AppError};
+    use super::{
+        aplicar_resultado, deve_reparar_contas_de_novo, eventos_do_ciclo, job_inexistente, AppError,
+    };
+
+    #[test]
+    fn reparo_das_contas_no_maximo_a_cada_10_minutos() {
+        let agora = 50 * 60 * 1000;
+        assert!(deve_reparar_contas_de_novo(None, agora));
+        assert!(!deve_reparar_contas_de_novo(
+            Some(agora - 9 * 60 * 1000),
+            agora
+        ));
+        assert!(deve_reparar_contas_de_novo(
+            Some(agora - 10 * 60 * 1000),
+            agora
+        ));
+    }
     use crate::models::Profile;
     use crate::state::JobRecord;
 

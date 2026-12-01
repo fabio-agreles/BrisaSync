@@ -320,12 +320,10 @@ fn sync_watches<W: Watcher + ?Sized>(
 
 pub fn spawn(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        // Uma vez, antes do primeiro tique: contas OneDrive antigas ganham o
-        // `client_id` do app. Falha aqui só vira log; o app abre do mesmo jeito.
-        let reparadas = crate::commands::reparar_contas_onedrive(&app.state::<AppState>()).await;
-        if reparadas > 0 {
-            eprintln!("onedrive: {reparadas} conta(s) reparada(s)");
-        }
+        // Contas OneDrive antigas ganham o `client_id` do app em tarefa própria:
+        // renovar o token pode levar até 30 s por conta, e o primeiro tique não
+        // deve esperar por isso. Falha só vira log; o app abre do mesmo jeito.
+        crate::monitor::reparar_contas_em_segundo_plano(&app);
 
         let shared = Arc::new(Shared::default());
         let callback_shared = shared.clone();
