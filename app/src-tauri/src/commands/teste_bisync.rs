@@ -912,3 +912,52 @@ async fn ressincronizacao_guarda_a_versao_vencida_da_nuvem() {
         let _ = fs::remove_dir_all(dir);
     }
 }
+
+/// Nome de pasta com `[ ]` não pode virar classe de caracteres no filtro: a
+/// pasta excluída tem que ficar de fora mesmo assim.
+#[tokio::test]
+async fn pasta_excluida_com_colchetes_fica_de_fora() {
+    if !achar_rclone() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "rclone não encontrado no CI"
+        );
+        return;
+    }
+
+    let nuvem = pasta_temporaria("nuvem-col");
+    let local = pasta_temporaria("local-col");
+    let lixeira = pasta_temporaria("lixeira-col");
+    let workdir = pasta_temporaria("work-col");
+
+    escrever(&local, "fica.txt", "fica");
+    escrever(&local, "Fotos [2020]/a.jpg", "excluída");
+
+    let filtros = vec![format!("- /{}/**", super::escapar_glob("Fotos [2020]"))];
+    let params = parametros_do_bisync(
+        &nuvem.to_string_lossy(),
+        &local.to_string_lossy(),
+        true,
+        filtros,
+        &lixeira,
+        &lixeira_da_nuvem_de_teste(&nuvem),
+        "none",
+        false,
+    );
+
+    let rclone = Rclone::new();
+    rclone.ensure().await.expect("daemon do rclone");
+
+    let status = rodar(&rclone, params, &workdir).await;
+    assert_eq!(status["success"], true, "resync falhou: {status}");
+    assert!(nuvem.join("fica.txt").is_file());
+    assert!(
+        !nuvem.join("Fotos [2020]/a.jpg").exists(),
+        "a pasta excluída com colchetes foi sincronizada"
+    );
+
+    rclone.stop().await;
+    for dir in [&nuvem, &local, &lixeira, &workdir] {
+        let _ = fs::remove_dir_all(dir);
+    }
+}

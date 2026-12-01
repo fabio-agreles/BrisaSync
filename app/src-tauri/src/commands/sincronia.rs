@@ -521,6 +521,21 @@ async fn preparar_pastas(state: &AppState, profile: &Profile) -> AppResult<Strin
     Ok(profile.remote())
 }
 
+/// Faz o nome de uma pasta valer como texto no filtro do rclone: `*`, `?`, `[`,
+/// `]`, `{`, `}` e `\` têm sentido de padrão, então ganham uma `\` na frente.
+/// Sem isso, "Fotos [2020]" viraria uma classe de caracteres, não casaria com a
+/// pasta e ela seria sincronizada mesmo excluída.
+pub(crate) fn escapar_glob(nome: &str) -> String {
+    let mut saida = String::with_capacity(nome.len());
+    for c in nome.chars() {
+        if matches!(c, '\\' | '*' | '?' | '[' | ']' | '{' | '}') {
+            saida.push('\\');
+        }
+        saida.push(c);
+    }
+    saida
+}
+
 /// Regras de filtro da rodada: as de ignorar dos Ajustes, as subpastas
 /// excluídas da pasta e, na raiz de um OneDrive, o Cofre Pessoal.
 async fn regras_de_filtro(state: &AppState, profile: &Profile) -> Vec<String> {
@@ -535,7 +550,7 @@ async fn regras_de_filtro(state: &AppState, profile: &Profile) -> Vec<String> {
     for folder in &profile.excluded_folders {
         let clean = folder.trim().trim_matches('/');
         if !clean.is_empty() {
-            filters.push(format!("- /{clean}/**"));
+            filters.push(format!("- /{}/**", escapar_glob(clean)));
         }
     }
     filters.extend(filtro_da_lixeira_da_nuvem(&profile.remote_path));
@@ -845,6 +860,15 @@ pub async fn sync_status(state: State<'_, AppState>) -> AppResult<Snapshot> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn escapar_glob_trata_o_nome_como_texto() {
+        use super::escapar_glob;
+        assert_eq!(escapar_glob("Fotos [2020]"), r"Fotos \[2020\]");
+        assert_eq!(escapar_glob("a{b}*?"), r"a\{b\}\*\?");
+        assert_eq!(escapar_glob("Relatórios 2026"), "Relatórios 2026");
+        assert_eq!(escapar_glob(r"a\b"), r"a\\b");
+    }
+
     use super::{
         canonico_com_ancestral, deve_conferir_lados, filtro_da_lixeira_da_nuvem, lixeira_da_nuvem,
         parametros_do_bisync, pasta_local_disponivel, pasta_local_proibida,
