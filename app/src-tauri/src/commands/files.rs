@@ -302,47 +302,37 @@ pub async fn folder_size(
     })
 }
 
-/// `true` quando já há um arquivo nesse caminho na nuvem. Numa falha de consulta
-/// (sem rede, remoto sem `stat`) devolve `false` para não travar o upload — a
-/// proteção contra sobrescrita é melhor-esforço e vale no caso comum.
-async fn arquivo_remoto_existe(state: &AppState, fs: &str, remote: &str) -> bool {
-    match state
-        .rclone
-        .call(
-            "operations/stat",
-            json!({ "fs": fs, "remote": remote }),
-            Duration::from_secs(30),
-        )
-        .await
-    {
-        Ok(resposta) => resposta
-            .get("item")
-            .map(|item| !item.is_null())
-            .unwrap_or(false),
-        Err(_) => false,
-    }
+/// Lê a resposta de `operations/stat`. O rclone devolve `{"item": null}`
+/// (HTTP 200) para caminho inexistente; isso é "não existe". Já uma falha da
+/// consulta (rede caiu, prazo estourou) não diz nada: tratá-la como ausente
+/// faria o envio sobrescrever sem perguntar e sem cópia, então vira erro e o
+/// usuário tenta de novo. Com `pasta`, só uma pasta conta como existente.
+pub(crate) fn existe_no_stat(resposta: AppResult<Value>, pasta: bool) -> AppResult<bool> {
+    let resposta = resposta.map_err(|_| {
+        AppError::new(crate::idioma::texto(
+            "não foi possível conferir se já existe na nuvem; tente de novo",
+            "couldn't check whether it already exists in the cloud; try again",
+        ))
+    })?;
+    let item = resposta.get("item").filter(|item| !item.is_null());
+    Ok(match item {
+        None => false,
+        Some(item) if pasta => item.get("IsDir").and_then(Value::as_bool).unwrap_or(false),
+        Some(_) => true,
+    })
 }
 
-/// `true` quando já há uma pasta nesse caminho na nuvem. Falha de consulta vale
-/// `false`, como em `arquivo_remoto_existe`: a proteção é melhor-esforço.
-async fn pasta_remota_existe(state: &AppState, fs: &str, remote: &str) -> bool {
-    match state
+/// Consulta o caminho na nuvem com `operations/stat`; ver `existe_no_stat`.
+async fn existe_na_nuvem(state: &AppState, fs: &str, remote: &str, pasta: bool) -> AppResult<bool> {
+    let resposta = state
         .rclone
         .call(
             "operations/stat",
             json!({ "fs": fs, "remote": remote }),
             Duration::from_secs(30),
         )
-        .await
-    {
-        // O rclone devolve `{"item": null}` (HTTP 200) para caminho inexistente.
-        Ok(resposta) => resposta
-            .get("item")
-            .and_then(|item| item.get("IsDir"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        Err(_) => false,
-    }
+        .await;
+    existe_no_stat(resposta, pasta)
 }
 
 /// Pasta de segurança do `sync/copy`: irmã do destino (nunca dentro dele, o
@@ -389,7 +379,7 @@ pub async fn upload_file(
         // arquivos de mesmo nome. Pasta já existente só segue com confirmação, e
         // o que for substituído vai para `{pasta}.anterior-…` (BackupDir).
         let mut corpo = json!({ "srcFs": local_path, "dstFs": dst_fs });
-        if pasta_remota_existe(&state, &format!("{account}:"), &remote_path).await {
+        if existe_na_nuvem(&state, &format!("{account}:"), &remote_path, true).await? {
             if !overwrite.unwrap_or(false) {
                 return Err(AppError::com_codigo(
                     "pasta_existe",
@@ -416,7 +406,7 @@ pub async fn upload_file(
         // sumia sem cópia). Só sobrescreve quando o usuário confirma, e mesmo
         // assim a versão anterior é preservada com sufixo `.anterior-…`.
         let conta_fs = format!("{account}:");
-        if arquivo_remoto_existe(&state, &conta_fs, &remote_path).await {
+        if existe_na_nuvem(&state, &conta_fs, &remote_path, false).await? {
             if !overwrite.unwrap_or(false) {
                 return Err(AppError::com_codigo(
                     "arquivo_existe",
@@ -1152,6 +1142,37 @@ pub async fn empty_trash(state: State<'_, AppState>) -> AppResult<()> {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn stat_que_falhou_nao_vale_como_ausente() {
+        let _guarda = crate::idioma::TRAVA
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::idioma::definir("pt");
+        let arquivo = json!({ "item": { "Name": "a.txt", "IsDir": false } });
+        let pasta = json!({ "item": { "Name": "Docs", "IsDir": true } });
+        let nada = json!({ "item": null });
+        assert!(existe_no_stat(Ok(arquivo.clone()), false).unwrap());
+        assert!(!existe_no_stat(Ok(nada.clone()), false).unwrap());
+        assert!(existe_no_stat(Ok(pasta.clone()), true).unwrap());
+        assert!(!existe_no_stat(Ok(arquivo), true).unwrap());
+        assert!(!existe_no_stat(Ok(nada), true).unwrap());
+        // Rede caiu: não dá para saber; o envio para em vez de sobrescrever.
+        for e_pasta in [false, true] {
+            let erro = existe_no_stat(Err(AppError::new("connection reset")), e_pasta).unwrap_err();
+            assert!(
+                erro.message.contains("não foi possível conferir"),
+                "{}",
+                erro.message
+            );
+        }
+        crate::idioma::definir("en");
+        let erro = existe_no_stat(Err(AppError::new("timeout")), false).unwrap_err();
+        crate::idioma::definir("pt");
+        assert!(erro
+            .message
+            .contains("couldn't check whether it already exists in the cloud"));
+    }
 
     #[test]
     fn conflito_so_se_resolve_sem_rodada_da_pasta() {
