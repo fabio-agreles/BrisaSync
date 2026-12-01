@@ -68,6 +68,20 @@
   </screenshots>
 
   <releases>
+    <release version="1.2.0-beta.4" date="2026-12-01" type="development">
+      <description>
+        <p>Quarta versão de teste (beta): conta OneDrive que não desconecta e um pente-fino contra perda de arquivos.</p>
+        <ul>
+          <li>Contas OneDrive não param mais de sincronizar depois de uma hora; as contas já conectadas são reparadas sozinhas.</li>
+          <li>Resolver um conflito não libera mais exclusões de outros arquivos, e a versão substituída na nuvem fica guardada por 30 dias na pasta .brisasync-lixeira.</li>
+          <li>Uma pasta em disco desconectado não é recriada vazia, e pastas do sistema ou do próprio app não podem ser escolhidas.</li>
+          <li>Enviar uma pasta que já existe na nuvem pede confirmação e guarda os arquivos substituídos.</li>
+          <li>O limite de banda vale para cada sentido, a pausa para a rodada que está começando e os Ajustes só dizem "salvos" depois de salvar.</li>
+          <li>O atualizador alternativo confere a assinatura do pacote e não instala versão mais antiga.</li>
+          <li>O selo de cada pasta mostra "sincronizando" e "primeira sincronização", e os erros de conta dizem onde reconectar.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.2.0-beta.3" date="2026-11-29" type="development">
       <description>
         <p>Terceira versão de teste (beta): app próprio do Dropbox e mais proteções contra perder arquivos.</p>
