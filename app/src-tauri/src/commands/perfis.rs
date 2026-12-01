@@ -80,13 +80,7 @@ pub async fn create_profile(
         return Err(AppError::new("escolha uma pasta local"));
     }
 
-    std::fs::create_dir_all(&input.local_path).map_err(|error| {
-        AppError::new(format!(
-            "não foi possível criar a pasta local {}: {error}",
-            input.local_path
-        ))
-    })?;
-
+    validar_pasta_local_permitida(&state, &input.local_path).await?;
     let remote_path = input.remote_path.trim().trim_matches('/').to_string();
     validar_sem_sobreposicao(
         &state,
@@ -96,6 +90,16 @@ pub async fn create_profile(
         &input.local_path,
     )
     .await?;
+
+    // Só depois das validações: recusar por sobreposição não pode deixar uma
+    // pasta criada para trás.
+    std::fs::create_dir_all(&input.local_path).map_err(|error| {
+        AppError::new(format!(
+            "não foi possível criar a pasta local {}: {error}",
+            input.local_path
+        ))
+    })?;
+
     let profile = Profile {
         id: new_id(),
         account: input.account,
@@ -152,6 +156,7 @@ pub async fn update_profile(
             || stored.remote_path != remote_norm
     };
     if caminhos_mudaram {
+        validar_pasta_local_permitida(&state, &profile.local_path).await?;
         validar_sem_sobreposicao(
             &state,
             Some(profile.id.as_str()),

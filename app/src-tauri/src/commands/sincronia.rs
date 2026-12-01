@@ -2,6 +2,7 @@
 //! início, pausa e parada.
 
 use super::*;
+use std::path::PathBuf;
 
 /// Qual lado está vazio quando o outro não está.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -264,7 +265,7 @@ pub(super) async fn start_profile_inner(
         &filtros,
     );
 
-    if !resync {
+    if deve_conferir_lados(force_resync, resync, profile.last_sync.is_some()) {
         conferir_lados(state, &profile).await?;
     }
     let (bandwidth, conflict_resolve) = opcoes_da_rodada(state).await;
@@ -368,15 +369,104 @@ async fn perfil_pronto_para_rodar(state: &AppState, id: &str) -> AppResult<Profi
     Ok(profile)
 }
 
+/// Decide se a rodada confere os dois lados antes do bisync. Com `--force-resync`
+/// explícito do usuário não há o que conferir; já um resync pendente só dispensa
+/// a conferência se a pasta nunca sincronizou (não há o que perder). Uma pasta
+/// que já sincronizou e está marcada para resync (disco desmontado, por
+/// exemplo) continua sendo conferida.
+pub(crate) fn deve_conferir_lados(force_resync: bool, resync: bool, ja_sincronizou: bool) -> bool {
+    !force_resync && (!resync || ja_sincronizou)
+}
+
+/// A pasta local precisa existir. Se já sincronizou e sumiu (disco externo
+/// desconectado), recriá-la vazia faria a nuvem ser baixada para o lugar errado
+/// ou as exclusões atravessarem para a nuvem; então só criamos na primeira vez.
+pub(crate) fn pasta_local_disponivel(caminho: &Path, ja_sincronizou: bool) -> AppResult<()> {
+    if caminho.is_dir() {
+        return Ok(());
+    }
+    if ja_sincronizou {
+        return Err(AppError::new(crate::idioma::escolhe(
+            format!(
+                "a pasta local {} não existe (disco desconectado?). Nada foi baixado.",
+                caminho.display()
+            ),
+            format!(
+                "the local folder {} does not exist (disk unplugged?). Nothing was downloaded.",
+                caminho.display()
+            ),
+        )));
+    }
+    std::fs::create_dir_all(caminho).map_err(|error| {
+        AppError::new(format!(
+            "não foi possível preparar a pasta local {}: {error}",
+            caminho.display()
+        ))
+    })
+}
+
+/// Pastas que o app não aceita como local: a raiz, a home inteira e qualquer
+/// uma que contenha ou esteja dentro dos dados do próprio app/rclone (a
+/// sincronização misturaria configuração, tokens e lixeira com os arquivos).
+pub(crate) fn pasta_local_proibida(
+    candidata: &Path,
+    protegidas: &[PathBuf],
+    home: Option<&Path>,
+) -> bool {
+    if candidata.parent().is_none() || home.is_some_and(|h| candidata == h) {
+        return true;
+    }
+    protegidas
+        .iter()
+        .any(|p| candidata.starts_with(p) || p.starts_with(candidata))
+}
+
+/// Pastas protegidas em disco: a do app e a `config`/`cache` do rclone.
+pub(crate) async fn pastas_protegidas(state: &AppState) -> Vec<PathBuf> {
+    let mut lista = vec![std::fs::canonicalize(&state.dir).unwrap_or_else(|_| state.dir.clone())];
+    if let Ok(paths) = state
+        .rclone
+        .call("config/paths", json!({}), Duration::from_secs(15))
+        .await
+    {
+        for campo in ["config", "cache"] {
+            let Some(valor) = paths.get(campo).and_then(Value::as_str) else {
+                continue;
+            };
+            let mut caminho = PathBuf::from(valor);
+            // `config` é o arquivo rclone.conf: o que se protege é a pasta dele.
+            if campo == "config" {
+                if let Some(pai) = caminho.parent() {
+                    caminho = pai.to_path_buf();
+                }
+            }
+            lista.push(std::fs::canonicalize(&caminho).unwrap_or(caminho));
+        }
+    }
+    lista
+}
+
+/// Recusa (com mensagem bilíngue) uma pasta local proibida.
+pub(crate) async fn validar_pasta_local_permitida(
+    state: &AppState,
+    local_path: &str,
+) -> AppResult<()> {
+    let candidata = std::fs::canonicalize(local_path).unwrap_or_else(|_| PathBuf::from(local_path));
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = home.map(|h| std::fs::canonicalize(&h).unwrap_or(h));
+    if pasta_local_proibida(&candidata, &pastas_protegidas(state).await, home.as_deref()) {
+        return Err(AppError::new(crate::idioma::texto(
+            "esta pasta não pode ser sincronizada: é a raiz do disco, a sua pasta pessoal inteira ou contém os dados do próprio BrisaSync/rclone. Escolha outra pasta.",
+            "this folder cannot be synced: it is the disk root, your whole home folder or it holds BrisaSync/rclone's own data. Choose another folder.",
+        )));
+    }
+    Ok(())
+}
+
 /// Garante as duas pastas (local e na nuvem) e devolve o caminho do rclone
 /// para a da nuvem.
 async fn preparar_pastas(state: &AppState, profile: &Profile) -> AppResult<String> {
-    std::fs::create_dir_all(&profile.local_path).map_err(|error| {
-        AppError::new(format!(
-            "não foi possível preparar a pasta local {}: {error}",
-            profile.local_path
-        ))
-    })?;
+    pasta_local_disponivel(Path::new(&profile.local_path), profile.last_sync.is_some())?;
 
     if profile.remote_path.is_empty() {
         return Ok(format!("{}:", profile.account));
@@ -716,8 +806,64 @@ pub async fn sync_status(state: State<'_, AppState>) -> AppResult<Snapshot> {
 
 #[cfg(test)]
 mod tests {
-    use super::{filtro_da_lixeira_da_nuvem, lixeira_da_nuvem, parametros_do_bisync};
-    use std::path::Path;
+    use super::{
+        deve_conferir_lados, filtro_da_lixeira_da_nuvem, lixeira_da_nuvem, parametros_do_bisync,
+        pasta_local_disponivel, pasta_local_proibida,
+    };
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn conferencia_dos_lados_segue_a_tabela() {
+        assert!(deve_conferir_lados(false, true, true));
+        assert!(!deve_conferir_lados(true, true, true));
+        assert!(!deve_conferir_lados(false, true, false));
+        assert!(deve_conferir_lados(false, false, false));
+    }
+
+    #[test]
+    fn pasta_sumida_nao_e_recriada_se_ja_sincronizou() {
+        let sumida = std::env::temp_dir().join("brisasync-sumida-xyz");
+        assert!(pasta_local_disponivel(&sumida, true).is_err());
+        assert!(!sumida.exists());
+    }
+
+    #[test]
+    fn pasta_nova_e_criada_quando_nunca_sincronizou() {
+        let nova = std::env::temp_dir().join(format!("brisasync-nova-{}", std::process::id()));
+        assert!(pasta_local_disponivel(&nova, false).is_ok());
+        assert!(nova.is_dir());
+        let _ = std::fs::remove_dir(&nova);
+        // Existente passa nos dois casos.
+        let existente = std::env::temp_dir();
+        assert!(pasta_local_disponivel(&existente, true).is_ok());
+    }
+
+    #[test]
+    fn pastas_proibidas() {
+        let app = PathBuf::from("/home/u/.config/app.brisasync.BrisaSync");
+        let home = Some(Path::new("/home/u"));
+        assert!(pasta_local_proibida(
+            Path::new("/home/u"),
+            std::slice::from_ref(&app),
+            home
+        ));
+        assert!(pasta_local_proibida(
+            Path::new("/home/u/.config"),
+            std::slice::from_ref(&app),
+            None
+        ));
+        assert!(pasta_local_proibida(Path::new("/"), &[], None));
+        assert!(pasta_local_proibida(
+            &app.join("lixeira"),
+            std::slice::from_ref(&app),
+            None
+        ));
+        assert!(!pasta_local_proibida(
+            Path::new("/home/u/Docs"),
+            &[app],
+            home
+        ));
+    }
 
     fn params(resync: bool, confirmar: bool) -> serde_json::Value {
         parametros_do_bisync(
