@@ -318,7 +318,7 @@ pub(super) async fn start_profile_inner(
     );
 
     if deve_conferir_lados(force_resync, resync, profile.last_sync.is_some()) {
-        conferir_lados(state, &profile).await?;
+        conferir_lados(state, &profile, resync).await?;
     }
     let (bandwidth, conflict_resolve) = opcoes_da_rodada(state).await;
     // O limite de banda vai pelo daemon (`core/bwlimit`): o `sync/bisync` ignora
@@ -636,20 +636,54 @@ async fn regras_de_filtro(state: &AppState, profile: &Profile) -> Vec<String> {
     filters
 }
 
+/// Decide se a rodada é barrada por um lado vazio. Sem resync vale a trava de
+/// `risco_de_apagar_tudo`; num resync só o lado local vazio barra (disco
+/// desmontado ou pasta vazia sendo preenchida pela nuvem), nunca a nuvem vazia.
+pub(crate) fn bloqueio_por_lado_vazio(
+    resync: bool,
+    nuvem_vazia: bool,
+    local_vazio: bool,
+) -> Option<LadoVazio> {
+    match risco_de_apagar_tudo(false, nuvem_vazia, local_vazio) {
+        Some(LadoVazio::Nuvem) if resync => None,
+        outro => outro,
+    }
+}
+
 /// Trava de segurança. Uma rodada de bisync propaga exclusões nos dois
 /// sentidos: com a pasta na nuvem vazia (foi para a lixeira do Drive, por
 /// exemplo) e a local cheia, a rodada apagaria os arquivos do computador e só
 /// depois reclamaria com um "bisync aborted" incompreensível. Melhor barrar
 /// antes de começar e dizer o que fazer. Diferença grande, mas sem lado vazio,
 /// só vira aviso na atividade (o `maxDelete` do bisync cuida do resto).
-async fn conferir_lados(state: &AppState, profile: &Profile) -> AppResult<()> {
+///
+/// Num resync a nuvem vazia não barra: o `bisync --resync` nunca apaga, só monta
+/// a união dos dois lados, então um destino novo e vazio apenas recebe os
+/// arquivos locais (trocar o caminho ou a conta de uma pasta que já sincronizou).
+async fn conferir_lados(state: &AppState, profile: &Profile, resync: bool) -> AppResult<()> {
     let Some(remotos) = contar_itens_remotos(state, &profile.account, &profile.remote_path).await
     else {
         return Ok(());
     };
     let locais = contar_itens_locais(Path::new(&profile.local_path));
-    if let Some(lado) = risco_de_apagar_tudo(false, remotos == 0, locais == 0) {
+    if let Some(lado) = bloqueio_por_lado_vazio(resync, remotos == 0, locais == 0) {
         return Err(AppError::new(lado.mensagem()));
+    }
+    if resync && remotos == 0 && locais > 0 {
+        state
+            .push_activity(
+                "info",
+                crate::idioma::texto(
+                    "Pasta vazia na nuvem",
+                    "Cloud folder is empty",
+                ),
+                &crate::idioma::escolhe(
+                    format!("A pasta na nuvem está vazia; os {locais} itens do computador serão enviados."),
+                    format!("The cloud folder is empty; the {locais} items on the computer will be uploaded."),
+                ),
+                Some(&profile.id),
+            )
+            .await;
     }
     if let Some(lado) = risco_parcial_de_apagar(false, remotos, locais) {
         let detalhe = match lado {
@@ -1180,12 +1214,33 @@ mod tests {
     }
 
     use super::{
-        canonico_com_ancestral, deve_conferir_lados, deve_podar_lixeira_da_nuvem, dia_da_lixeira,
-        filtro_da_lixeira_da_nuvem, lixeira_da_nuvem, lixeira_da_nuvem_do_dia, parametros_da_poda,
-        parametros_do_bisync, pasta_local_disponivel, pasta_local_proibida,
-        pastas_vencidas_da_lixeira,
+        bloqueio_por_lado_vazio, canonico_com_ancestral, deve_conferir_lados,
+        deve_podar_lixeira_da_nuvem, dia_da_lixeira, filtro_da_lixeira_da_nuvem, lixeira_da_nuvem,
+        lixeira_da_nuvem_do_dia, parametros_da_poda, parametros_do_bisync, pasta_local_disponivel,
+        pasta_local_proibida, pastas_vencidas_da_lixeira,
     };
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn resync_com_nuvem_vazia_nao_bloqueia() {
+        assert_eq!(bloqueio_por_lado_vazio(true, true, false), None);
+    }
+
+    #[test]
+    fn resync_com_local_vazio_continua_bloqueado() {
+        assert_eq!(
+            bloqueio_por_lado_vazio(true, false, true),
+            Some(super::LadoVazio::Local)
+        );
+    }
+
+    #[test]
+    fn sem_resync_nuvem_vazia_continua_bloqueada() {
+        assert_eq!(
+            bloqueio_por_lado_vazio(false, true, false),
+            Some(super::LadoVazio::Nuvem)
+        );
+    }
 
     #[test]
     fn conferencia_dos_lados_segue_a_tabela() {
