@@ -167,7 +167,7 @@ pub async fn update_profile(
         .await?;
     }
 
-    let (updated, desativou) = {
+    let (updated, desativou, mudou) = {
         let mut profiles = state.profiles.lock().await;
         let stored = profiles
             .iter_mut()
@@ -196,12 +196,14 @@ pub async fn update_profile(
         let updated = stored.clone();
         state.save_profiles(&profiles)?;
         let desativou = estava_ativa && !updated.enabled;
-        (updated, desativou)
+        (updated, desativou, paths_changed)
     };
 
     // Desativar precisa parar o que já está em andamento — mudar `enabled` no
-    // cadastro, por si, não interrompe o bisync em curso.
-    if desativou {
+    // cadastro, por si, não interrompe o bisync em curso. O mesmo vale para
+    // conta, caminhos e pastas excluídas: a rodada em curso é da configuração
+    // antiga.
+    if desativou || mudou {
         stop_profile_jobs(&state, &updated.id).await;
     }
 

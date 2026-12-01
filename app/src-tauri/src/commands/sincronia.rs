@@ -322,6 +322,7 @@ pub(super) async fn start_profile_inner(
             manual,
             filtros,
             escritas_locais: None,
+            alvo: (profile.remote(), profile.local_path.clone()),
         },
     );
 

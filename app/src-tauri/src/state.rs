@@ -28,6 +28,9 @@ pub struct JobRecord {
     /// Caminhos da pasta local que o próprio rclone escreveu ou apagou nesta
     /// rodada (lidos do log ao terminar). `None` = não deu para saber.
     pub escritas_locais: Option<Vec<String>>,
+    /// `(profile.remote(), profile.local_path)` no início da rodada. Se a pasta
+    /// for editada enquanto ela corre, o resultado não vale mais para ela.
+    pub alvo: (String, String),
 }
 
 pub struct AppState {

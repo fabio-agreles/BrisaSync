@@ -2,6 +2,7 @@ use crate::{
     commands::snapshot,
     error::AppError,
     models::now_ms,
+    models::Profile,
     state::{AppState, JobRecord},
     tray::Estado,
 };
@@ -347,6 +348,29 @@ async fn atualizar_perfil(
     {
         caminhos = (profile.remote(), profile.local_path.clone());
         conta = profile.account.clone();
+        aplicar_resultado(profile, record, success, raw_error, error);
+    }
+    if let Err(erro) = state.save_profiles(&profiles) {
+        eprintln!("monitor: não foi possível salvar as pastas: {erro}");
+    }
+    (caminhos, conta)
+}
+
+/// Aplica o resultado de uma rodada à pasta. Se o usuário trocou conta ou
+/// caminhos enquanto a rodada corria, o resultado pertence à configuração
+/// antiga: gravá-lo apagaria o `resync_needed` (e fixaria `filters_applied`)
+/// de uma configuração que nunca sincronizou.
+pub(crate) fn aplicar_resultado(
+    profile: &mut Profile,
+    record: &JobRecord,
+    success: bool,
+    raw_error: &str,
+    error: &str,
+) {
+    if (profile.remote(), profile.local_path.clone()) != record.alvo {
+        return;
+    }
+    {
         if success {
             profile.last_sync = Some(now_ms());
             profile.last_error = None;
@@ -373,10 +397,6 @@ async fn atualizar_perfil(
             }
         }
     }
-    if let Err(erro) = state.save_profiles(&profiles) {
-        eprintln!("monitor: não foi possível salvar as pastas: {erro}");
-    }
-    (caminhos, conta)
 }
 
 async fn reparar_onedrive(app: &AppHandle, state: &AppState, record: &JobRecord, conta: &str) {
@@ -546,7 +566,59 @@ fn set_status(app: &AppHandle, estado: Estado, status: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{job_inexistente, AppError};
+    use super::{aplicar_resultado, job_inexistente, AppError};
+    use crate::models::Profile;
+    use crate::state::JobRecord;
+
+    fn perfil(remote_path: &str) -> Profile {
+        Profile {
+            id: "p1".to_string(),
+            account: "conta".to_string(),
+            remote_path: remote_path.to_string(),
+            local_path: "/tmp/pasta".to_string(),
+            enabled: true,
+            resync_needed: true,
+            last_sync: None,
+            last_error: None,
+            last_bytes: 0,
+            excluded_folders: Vec::new(),
+            sync_interval_min: None,
+            filters_applied: None,
+            deletes_blocked: false,
+        }
+    }
+
+    fn registro(alvo: (&str, &str)) -> JobRecord {
+        JobRecord {
+            profile_id: "p1".to_string(),
+            profile_name: "p".to_string(),
+            started_at: 0,
+            resync: true,
+            done: true,
+            misses: 0,
+            manual: true,
+            filtros: "- x/**".to_string(),
+            escritas_locais: None,
+            alvo: (alvo.0.to_string(), alvo.1.to_string()),
+        }
+    }
+
+    #[test]
+    fn resultado_de_rodada_antiga_nao_apaga_resync() {
+        let mut p = perfil("B");
+        aplicar_resultado(&mut p, &registro(("conta:A", "/tmp/pasta")), true, "", "");
+        assert!(p.resync_needed);
+        assert_eq!(p.filters_applied, None);
+        assert_eq!(p.last_sync, None);
+    }
+
+    #[test]
+    fn resultado_da_rodada_atual_atualiza() {
+        let mut p = perfil("B");
+        aplicar_resultado(&mut p, &registro(("conta:B", "/tmp/pasta")), true, "", "");
+        assert!(!p.resync_needed);
+        assert!(p.last_sync.is_some());
+    }
 
     #[test]
     fn distingue_tarefa_inexistente_de_falha_de_transporte() {
