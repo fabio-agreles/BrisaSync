@@ -291,11 +291,11 @@ impl AppState {
     /// Esvazia o histórico. O arquivo em disco é reescrito para que a limpeza
     /// sobreviva ao fechamento do app.
     pub async fn clear_activity(&self) {
-        self.activity.lock().await.clear();
-        let _ = write_json(
-            &self.dir.join("activity.json"),
-            &Vec::<ActivityEntry>::new(),
-        );
+        // A trava segue segura durante a gravação: soltá-la antes deixava uma
+        // gravação mais antiga terminar depois e desfazer a limpeza no disco.
+        let mut activity = self.activity.lock().await;
+        activity.clear();
+        let _ = write_json(&self.dir.join("activity.json"), &*activity);
     }
 
     /// Mesma atividade de `push_activity`, com a lista de arquivos que mudaram.
@@ -317,7 +317,9 @@ impl AppState {
             files,
         };
 
-        let snapshot = {
+        // Gravar com a trava segura (arquivo pequeno, `std::fs` síncrono) garante
+        // que a ordem no disco é a ordem da memória.
+        {
             let mut activity = self.activity.lock().await;
             // Um erro que se repete (rede caindo por horas) viraria dezenas de
             // linhas idênticas na atividade. Mantém a primeira e ignora as cópias
@@ -336,9 +338,8 @@ impl AppState {
             }
             activity.insert(0, entry);
             activity.truncate(200);
-            activity.clone()
-        };
-        let _ = write_json(&self.dir.join("activity.json"), &snapshot);
+            let _ = write_json(&self.dir.join("activity.json"), &*activity);
+        }
     }
 }
 
@@ -439,11 +440,26 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> (Option<T>, Aviso) {
     }
 }
 
+/// Nome de temporário exclusivo da gravação: `<arquivo>.<pid>-<contador>.tmp`.
+/// Um `.tmp` fixo por arquivo (ou por extensão) fazia gravações simultâneas
+/// pisarem umas nas outras e o `rename` do perdedor falhar com “não encontrado”.
+fn temporario_unico(path: &Path) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CONTADOR: AtomicU64 = AtomicU64::new(0);
+    let mut nome = path.as_os_str().to_owned();
+    nome.push(format!(
+        ".{}-{}.tmp",
+        std::process::id(),
+        CONTADOR.fetch_add(1, Ordering::Relaxed)
+    ));
+    PathBuf::from(nome)
+}
+
 /// Grava de forma atômica, com permissão restrita e guardando a versão anterior.
 pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> std::io::Result<()> {
     let bytes = serde_json::to_vec_pretty(value)
         .map_err(|erro| std::io::Error::new(std::io::ErrorKind::InvalidData, erro))?;
-    let temporary = path.with_extension("json.tmp");
+    let temporary = temporario_unico(path);
     gravar_privado(&temporary, &bytes)?;
     // A versão anterior vira `.bak`: se a próxima leitura encontrar lixo (queda
     // no meio do `rename`, disco cheio), `read_json` ainda tem de onde voltar.
@@ -454,15 +470,24 @@ pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> std::io::Res
             restringir(&backup);
         }
     }
-    std::fs::rename(&temporary, path)
+    renomear_ou_limpar(&temporary, path)
+}
+
+/// `rename` que não deixa o temporário (agora de nome único) para trás se falhar.
+fn renomear_ou_limpar(temporario: &Path, destino: &Path) -> std::io::Result<()> {
+    let resultado = std::fs::rename(temporario, destino);
+    if resultado.is_err() {
+        let _ = std::fs::remove_file(temporario);
+    }
+    resultado
 }
 
 /// Grava texto com a mesma garantia dos JSONs: temporário, `0600` e `rename`.
 /// Usado pelo relatório de diagnóstico, que não é JSON.
 pub fn write_text(path: &Path, texto: &str) -> std::io::Result<()> {
-    let temporary = path.with_extension("txt.tmp");
+    let temporary = temporario_unico(path);
     gravar_privado(&temporary, texto.as_bytes())?;
-    std::fs::rename(&temporary, path)
+    renomear_ou_limpar(&temporary, path)
 }
 
 /// Data/hora local em `AAAA-MM-DD-HHMMSS`, para nome de arquivo.
@@ -529,6 +554,55 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).expect("pasta temporária");
         dir
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn limpar_historico_sobrevive_a_gravacao_concorrente() {
+        let dir = pasta_temporaria("limpar-historico");
+        let state = std::sync::Arc::new(AppState::load(dir.clone()));
+        for rodada in 0..100 {
+            let mut tarefas = Vec::new();
+            for i in 0..4 {
+                let s = state.clone();
+                tarefas.push(tokio::spawn(async move {
+                    s.push_activity("info", &format!("t{rodada}-{i}"), "d", None)
+                        .await;
+                }));
+            }
+            let s = state.clone();
+            tarefas.push(tokio::spawn(async move { s.clear_activity().await }));
+            for tarefa in tarefas {
+                tarefa.await.expect("tarefa");
+            }
+            let (em_disco, _) = read_json::<Vec<ActivityEntry>>(&dir.join("activity.json"));
+            let em_memoria = state.activity.lock().await.clone();
+            assert_eq!(
+                serde_json::to_value(em_disco.unwrap_or_default()).unwrap(),
+                serde_json::to_value(&em_memoria).unwrap(),
+                "rodada {rodada}: disco divergiu da memória"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gravacoes_simultaneas_nao_falham() {
+        let dir = pasta_temporaria("gravacoes-simultaneas");
+        let caminho = dir.join("x.json");
+        let threads: Vec<_> = (0..8)
+            .map(|t| {
+                let caminho = caminho.clone();
+                std::thread::spawn(move || {
+                    for i in 0..50 {
+                        write_json(&caminho, &vec![t, i]).expect("gravação falhou");
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().expect("thread");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
