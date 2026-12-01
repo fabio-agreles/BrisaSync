@@ -92,8 +92,10 @@ os ajustes e o histórico ficam até você desinstalar e apagar as pastas de
 configuração; os arquivos sincronizados ficam na pasta local e no Drive, e apagar
 de um lado apaga do outro, como em qualquer sincronização.
 
-A pasta `.brisasync-lixeira` não é esvaziada automaticamente: apague-a você
-mesmo, no provedor, quando não precisar mais do que ela guarda.
+Na pasta `.brisasync-lixeira` cada arquivo fica numa subpasta com a data em que
+entrou nela; o aplicativo apaga sozinho o que tem mais de 30 dias (como na
+lixeira local). Para liberar espaço antes disso, apague-a você mesmo, no
+provedor.
 
 1. **Desconectar uma conta** (Visão geral → Contas): apaga as credenciais dela
    do `rclone.conf` e o estado do bisync daquelas pastas.
@@ -131,8 +133,9 @@ remote crash reporting or advertising.
 
 **Cloud trash folder:** files replaced or deleted on the cloud side during a
 sync are moved to `.brisasync-lixeira/<folder id>` in your own cloud account
-(never to a server of ours). It is not pruned automatically; delete it yourself
-when you no longer need it.
+(never to a server of ours), in a subfolder named after the day they got there.
+The app removes items older than 30 days automatically (as with the local
+trash); to free space sooner, delete the folder yourself at the provider.
 
 **Data use:** Google user data is used for one purpose only — transferring the
 files of the folders you selected between your Drive and your computer, and

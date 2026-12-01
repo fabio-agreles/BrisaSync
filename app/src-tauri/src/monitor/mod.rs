@@ -321,6 +321,17 @@ async fn concluir_rodada(
         reparar_onedrive(app, state, record, &conta).await;
     }
 
+    // Rodada boa: hora de podar a lixeira da nuvem desta pasta (no máximo uma
+    // vez por dia). Em tarefa própria para não atrasar o monitor.
+    if success && !conta.is_empty() {
+        let app = app.clone();
+        let profile_id = record.profile_id.clone();
+        tauri::async_runtime::spawn(async move {
+            let state = app.state::<AppState>();
+            crate::commands::podar_lixeira_da_nuvem(&state, &conta, &profile_id).await;
+        });
+    }
+
     let detail = detalhe_da_rodada(record, success, &error);
 
     // Verificação automática que não moveu nada não polui a atividade nem

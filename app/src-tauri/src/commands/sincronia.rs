@@ -335,7 +335,7 @@ pub(super) async fn start_profile_inner(
         resync,
         filters,
         &trash_dir,
-        &lixeira_da_nuvem(&profile.account, &profile.id),
+        &lixeira_da_nuvem_do_dia(&profile.account, &profile.id, now_ms()),
         conflict_resolve,
         confirmar_exclusoes && !resync,
     );
@@ -792,6 +792,128 @@ pub(crate) fn lixeira_da_nuvem(account: &str, profile_id: &str) -> String {
     format!("{account}:.brisasync-lixeira/{profile_id}")
 }
 
+/// Subpasta do dia (UTC) dentro da lixeira da nuvem, `AAAA-MM-DD`.
+pub(crate) fn dia_da_lixeira(agora_ms: u64) -> String {
+    let (ano, mes, dia) = crate::login_comum::data_civil((agora_ms / 86_400_000) as i64);
+    format!("{ano:04}-{mes:02}-{dia:02}")
+}
+
+/// `backupDir1` de uma rodada: a lixeira da nuvem separada pelo dia em que o
+/// arquivo entrou nela. A poda de 30 dias não pode usar a data do arquivo (o
+/// filtro `MinAge` do rclone): o rclone preserva a data de modificação ao
+/// mover, e um arquivo antigo apagado hoje sumiria da lixeira na poda seguinte.
+/// O nome da pasta guarda a data de exclusão, como o índice da lixeira local.
+pub(crate) fn lixeira_da_nuvem_do_dia(account: &str, profile_id: &str, agora_ms: u64) -> String {
+    format!(
+        "{}/{}",
+        lixeira_da_nuvem(account, profile_id),
+        dia_da_lixeira(agora_ms)
+    )
+}
+
+/// Dias que a lixeira da nuvem guarda, como a local.
+const DIAS_NA_LIXEIRA_DA_NUVEM: u64 = 30;
+
+/// Pastas de dia da lixeira da nuvem com mais de 30 dias. Só nomes no formato
+/// `AAAA-MM-DD` contam: o que o app não criou fica onde está. Datas ISO com
+/// zeros à esquerda comparam certo como texto.
+pub(crate) fn pastas_vencidas_da_lixeira(nomes: &[String], agora_ms: u64) -> Vec<String> {
+    let limite = dia_da_lixeira(agora_ms.saturating_sub(DIAS_NA_LIXEIRA_DA_NUVEM * 86_400_000));
+    nomes
+        .iter()
+        .filter(|nome| {
+            let b = nome.as_bytes();
+            b.len() == 10
+                && b[4] == b'-'
+                && b[7] == b'-'
+                && b.iter()
+                    .enumerate()
+                    .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+        })
+        .filter(|nome| nome.as_str() < limite.as_str())
+        .cloned()
+        .collect()
+}
+
+/// A poda custa chamadas à nuvem: no máximo uma por dia por pasta.
+pub(crate) fn deve_podar_lixeira_da_nuvem(ultima_ms: Option<u64>, agora_ms: u64) -> bool {
+    ultima_ms.is_none_or(|ultima| agora_ms.saturating_sub(ultima) >= 86_400_000)
+}
+
+/// Pedido de `operations/purge` para uma pasta de dia vencida.
+pub(crate) fn parametros_da_poda(account: &str, profile_id: &str, dia: &str) -> Value {
+    json!({
+        "fs": format!("{account}:"),
+        "remote": format!(".brisasync-lixeira/{profile_id}/{dia}")
+    })
+}
+
+/// Quando cada pasta teve a lixeira da nuvem podada pela última vez. Só em
+/// memória: depois de reabrir o app a primeira rodada boa poda de novo.
+static ULTIMA_PODA_DA_NUVEM: std::sync::LazyLock<std::sync::Mutex<HashMap<String, u64>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Apaga da lixeira da nuvem as pastas de dia com mais de 30 dias, para ela não
+/// crescer até estourar a cota da conta. Melhor-esforço: falha só vira log e
+/// nunca atrapalha uma rodada.
+pub(crate) async fn podar_lixeira_da_nuvem(state: &AppState, account: &str, profile_id: &str) {
+    let agora = now_ms();
+    {
+        let Ok(mut ultimas) = ULTIMA_PODA_DA_NUVEM.lock() else {
+            return;
+        };
+        if !deve_podar_lixeira_da_nuvem(ultimas.get(profile_id).copied(), agora) {
+            return;
+        }
+        // Marca antes de tentar: uma falha também espera o dia seguinte.
+        ultimas.insert(profile_id.to_string(), agora);
+    }
+    let listagem = state
+        .rclone
+        .call(
+            "operations/list",
+            json!({
+                "fs": format!("{account}:"),
+                "remote": format!(".brisasync-lixeira/{profile_id}"),
+                "opt": { "recurse": false, "dirsOnly": true }
+            }),
+            Duration::from_secs(60),
+        )
+        .await;
+    let nomes: Vec<String> = match listagem {
+        Ok(resposta) => resposta
+            .get("list")
+            .and_then(Value::as_array)
+            .map(|itens| {
+                itens
+                    .iter()
+                    .filter_map(|item| item.get("Name").and_then(Value::as_str))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        // Lixeira que ainda não existe: nada a podar.
+        Err(erro) if erro.to_string().contains("directory not found") => return,
+        Err(erro) => {
+            eprintln!("lixeira da nuvem: não foi possível listar {account}: {erro}");
+            return;
+        }
+    };
+    for dia in pastas_vencidas_da_lixeira(&nomes, agora) {
+        if let Err(erro) = state
+            .rclone
+            .call(
+                "operations/purge",
+                parametros_da_poda(account, profile_id, &dia),
+                Duration::from_secs(300),
+            )
+            .await
+        {
+            eprintln!("lixeira da nuvem: não foi possível apagar {account} {dia}: {erro}");
+        }
+    }
+}
+
 /// Só quando a pasta sincronizada é a raiz da conta o `backupDir1` cai dentro do
 /// `path1`, e o rclone recusa essa sobreposição a menos que o filtro a exclua
 /// (de quebra, a lixeira não é sincronizada de volta para o computador). Com
@@ -1031,8 +1153,10 @@ mod tests {
     }
 
     use super::{
-        canonico_com_ancestral, deve_conferir_lados, filtro_da_lixeira_da_nuvem, lixeira_da_nuvem,
+        canonico_com_ancestral, deve_conferir_lados, deve_podar_lixeira_da_nuvem, dia_da_lixeira,
+        filtro_da_lixeira_da_nuvem, lixeira_da_nuvem, lixeira_da_nuvem_do_dia, parametros_da_poda,
         parametros_do_bisync, pasta_local_disponivel, pasta_local_proibida,
+        pastas_vencidas_da_lixeira,
     };
     use std::path::{Path, PathBuf};
 
@@ -1183,5 +1307,53 @@ mod tests {
             Some("- /.brisasync-lixeira/**".into())
         );
         assert_eq!(filtro_da_lixeira_da_nuvem("Docs"), None);
+    }
+
+    /// 2026-11-30 00:00 UTC em milissegundos.
+    const DIA_30_NOV: u64 = 20_787 * 86_400_000;
+
+    #[test]
+    fn lixeira_da_nuvem_separa_por_dia_de_exclusao() {
+        assert_eq!(dia_da_lixeira(DIA_30_NOV + 3_600_000), "2026-11-30");
+        assert_eq!(
+            lixeira_da_nuvem_do_dia("conta", "p1", DIA_30_NOV),
+            "conta:.brisasync-lixeira/p1/2026-11-30"
+        );
+    }
+
+    #[test]
+    fn poda_so_leva_pastas_de_dia_com_mais_de_30_dias() {
+        let nomes = [
+            "2026-10-30", // 31 dias: vai
+            "2026-10-31", // 30 dias: fica
+            "2026-11-29",
+            "2025-01-01",
+            "fotos", // nada que o app não criou
+            "2026-1-01",
+        ]
+        .map(String::from);
+        assert_eq!(
+            pastas_vencidas_da_lixeira(&nomes, DIA_30_NOV),
+            vec!["2026-10-30".to_string(), "2025-01-01".to_string()]
+        );
+    }
+
+    #[test]
+    fn poda_da_lixeira_da_nuvem_no_maximo_uma_vez_por_dia() {
+        let agora = DIA_30_NOV;
+        assert!(deve_podar_lixeira_da_nuvem(None, agora));
+        assert!(!deve_podar_lixeira_da_nuvem(Some(agora - 3_600_000), agora));
+        assert!(deve_podar_lixeira_da_nuvem(Some(agora - 86_400_000), agora));
+    }
+
+    #[test]
+    fn parametros_da_poda_apagam_so_a_pasta_do_dia() {
+        assert_eq!(
+            parametros_da_poda("conta", "p1", "2026-10-01"),
+            serde_json::json!({
+                "fs": "conta:",
+                "remote": ".brisasync-lixeira/p1/2026-10-01"
+            })
+        );
     }
 }

@@ -15,19 +15,25 @@ use std::{
 };
 use tauri::{AppHandle, Emitter, State};
 
-/// Tira o Cofre Pessoal da listagem da raiz de uma conta OneDrive, como os
-/// filtros da sincronização já fazem: a API bloqueia a pasta e ela só confundiria.
+/// Tira da listagem da raiz da conta o que a sincronização já deixa de fora: o
+/// Cofre Pessoal do OneDrive (a API bloqueia a pasta e ela só confundiria) e a
+/// lixeira da nuvem do app (`.brisasync-lixeira`), em qualquer provedor — assim
+/// ela não aparece na aba Arquivos nem na escolha de pastas.
 pub(crate) fn ocultar_cofre(
     entradas: Vec<RemoteEntry>,
     provider: &str,
     caminho: &str,
 ) -> Vec<RemoteEntry> {
-    if provider != "onedrive" || !caminho.trim_matches('/').is_empty() {
+    if !caminho.trim_matches('/').is_empty() {
         return entradas;
     }
     entradas
         .into_iter()
-        .filter(|entrada| !matches!(entrada.name.as_str(), "Cofre Pessoal" | "Personal Vault"))
+        .filter(|entrada| entrada.name != ".brisasync-lixeira")
+        .filter(|entrada| {
+            provider != "onedrive"
+                || !matches!(entrada.name.as_str(), "Cofre Pessoal" | "Personal Vault")
+        })
         .collect()
 }
 
@@ -1240,6 +1246,16 @@ mod tests {
         assert_eq!(nomes(ocultar_cofre(lista(), "onedrive", "")), vec!["Docs"]);
         assert_eq!(ocultar_cofre(lista(), "onedrive", "Docs").len(), 3);
         assert_eq!(ocultar_cofre(lista(), "drive", "").len(), 3);
+    }
+
+    #[test]
+    fn lixeira_da_nuvem_oculta_na_raiz_de_qualquer_conta() {
+        let lista = || vec![entrada(".brisasync-lixeira"), entrada("Docs")];
+        let nomes = |v: Vec<RemoteEntry>| v.into_iter().map(|e| e.name).collect::<Vec<_>>();
+        for provedor in ["drive", "onedrive", "dropbox"] {
+            assert_eq!(nomes(ocultar_cofre(lista(), provedor, "/")), vec!["Docs"]);
+            assert_eq!(ocultar_cofre(lista(), provedor, "Docs").len(), 2);
+        }
     }
 
     fn pasta_temporaria(nome: &str) -> PathBuf {
