@@ -73,15 +73,27 @@ export function Files({
           try {
             await api.uploadFile(account, path, file);
           } catch (cause) {
-            if (errorCode(cause) !== "arquivo_existe") throw cause;
+            const codigo = errorCode(cause);
+            if (codigo !== "arquivo_existe" && codigo !== "pasta_existe") throw cause;
             const nome = file.split(/[\\/]/).pop() ?? file;
-            const substituir = await ask(
-              t(
-                `Já existe "{nome}" nessa pasta da nuvem. Substituir? A versão atual fica guardada com sufixo ".anterior-…".`,
-                { nome },
-              ),
-              { title: t("Arquivo já existe"), kind: "warning" },
-            );
+            // Pasta: o envio mescla e sobrescreve arquivos iguais, então a pergunta
+            // avisa que os substituídos vão para uma pasta "{nome}.anterior-…".
+            const substituir =
+              codigo === "pasta_existe"
+                ? await ask(
+                    t(
+                      `Já existe a pasta "{nome}" na nuvem. Substituir os arquivos iguais? Os substituídos ficam em "{nome}.anterior-…".`,
+                      { nome },
+                    ),
+                    { title: t("Pasta já existe"), kind: "warning" },
+                  )
+                : await ask(
+                    t(
+                      `Já existe "{nome}" nessa pasta da nuvem. Substituir? A versão atual fica guardada com sufixo ".anterior-…".`,
+                      { nome },
+                    ),
+                    { title: t("Arquivo já existe"), kind: "warning" },
+                  );
             if (substituir) {
               await api.uploadFile(account, path, file, true);
             }

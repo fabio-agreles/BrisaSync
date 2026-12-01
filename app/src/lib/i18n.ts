@@ -91,6 +91,9 @@ const EN: Record<string, string> = {
   "Já existe \"{nome}\" nessa pasta da nuvem. Substituir? A versão atual fica guardada com sufixo \".anterior-…\".":
     "A file named \"{nome}\" already exists in that cloud folder. Replace it? The current version is kept with a \".anterior-…\" suffix.",
   "Arquivo já existe": "File already exists",
+  "Já existe a pasta \"{nome}\" na nuvem. Substituir os arquivos iguais? Os substituídos ficam em \"{nome}.anterior-…\".":
+    "A folder named \"{nome}\" already exists in the cloud. Replace the files that match? Replaced files are kept in \"{nome}.anterior-…\".",
+  "Pasta já existe": "Folder already exists",
   // ---- comum -------------------------------------------------------------
   Fechar: "Close",
   Cancelar: "Cancel",

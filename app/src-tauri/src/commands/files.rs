@@ -280,6 +280,35 @@ async fn arquivo_remoto_existe(state: &AppState, fs: &str, remote: &str) -> bool
     }
 }
 
+/// `true` quando já há uma pasta nesse caminho na nuvem. Falha de consulta vale
+/// `false`, como em `arquivo_remoto_existe`: a proteção é melhor-esforço.
+async fn pasta_remota_existe(state: &AppState, fs: &str, remote: &str) -> bool {
+    match state
+        .rclone
+        .call(
+            "operations/stat",
+            json!({ "fs": fs, "remote": remote }),
+            Duration::from_secs(30),
+        )
+        .await
+    {
+        // O rclone devolve `{"item": null}` (HTTP 200) para caminho inexistente.
+        Ok(resposta) => resposta
+            .get("item")
+            .and_then(|item| item.get("IsDir"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        Err(_) => false,
+    }
+}
+
+/// Pasta de segurança do `sync/copy`: irmã do destino (nunca dentro dele, o
+/// rclone recusa `BackupDir` sobreposto) e na mesma conta, para que os arquivos
+/// substituídos sejam movidos em vez de apagados.
+pub(crate) fn backup_do_envio(account: &str, remote_path: &str, agora: u64) -> String {
+    format!("{account}:{remote_path}.anterior-{agora}")
+}
+
 /// Envia um arquivo ou pasta local para a pasta que está aberta na aba Arquivos.
 #[tauri::command]
 pub async fn upload_file(
@@ -313,16 +342,24 @@ pub async fn upload_file(
     state.rclone.ensure().await?;
     if is_dir {
         let dst_fs = remote_fs(&account, &remote_path);
+        // Mesmo cuidado do arquivo: o `sync/copy` sobrescreveria em silêncio os
+        // arquivos de mesmo nome. Pasta já existente só segue com confirmação, e
+        // o que for substituído vai para `{pasta}.anterior-…` (BackupDir).
+        let mut corpo = json!({ "srcFs": local_path, "dstFs": dst_fs });
+        if pasta_remota_existe(&state, &format!("{account}:"), &remote_path).await {
+            if !overwrite.unwrap_or(false) {
+                return Err(AppError::com_codigo(
+                    "pasta_existe",
+                    format!("já existe a pasta \"{name}\" na nuvem"),
+                ));
+            }
+            corpo["_config"] = json!({
+                "BackupDir": backup_do_envio(&account, &remote_path, now_ms())
+            });
+        }
         state
             .rclone
-            .call(
-                "sync/copy",
-                json!({
-                    "srcFs": local_path,
-                    "dstFs": dst_fs
-                }),
-                Duration::from_secs(3600),
-            )
+            .call("sync/copy", corpo, Duration::from_secs(3600))
             .await?;
     } else {
         let parent = source
@@ -1013,6 +1050,14 @@ mod tests {
             is_dir: true,
             modified: None,
         }
+    }
+
+    #[test]
+    fn backup_do_envio_fica_ao_lado_da_pasta_de_destino() {
+        assert_eq!(
+            backup_do_envio("conta", "Fotos/2020", 7),
+            "conta:Fotos/2020.anterior-7"
+        );
     }
 
     #[test]
