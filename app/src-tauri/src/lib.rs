@@ -159,7 +159,14 @@ pub fn run() {
         .run(|app_handle, event| {
             if let tauri::RunEvent::ExitRequested { .. } = event {
                 let state = app_handle.state::<AppState>();
-                tauri::async_runtime::block_on(state.rclone.stop());
+                tauri::async_runtime::block_on(async {
+                    // Com o rclone travado (ou ainda subindo), sair não pode ficar preso.
+                    let _ = tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        state.rclone.stop(),
+                    )
+                    .await;
+                });
             }
         });
 }

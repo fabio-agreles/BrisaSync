@@ -380,6 +380,9 @@ fn gravar_privado(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     }
     let mut arquivo = opcoes.open(path)?;
     arquivo.write_all(bytes)?;
+    // Sem isto, uma queda de energia logo depois do `rename` podia deixar o
+    // arquivo final vazio: o nome já trocado, o conteúdo ainda só no cache.
+    arquivo.sync_all()?;
     drop(arquivo);
     // Um `.tmp` que sobrou de antes mantém o modo antigo: `mode` só vale na criação.
     restringir(path);
@@ -460,7 +463,7 @@ pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> std::io::Res
     let bytes = serde_json::to_vec_pretty(value)
         .map_err(|erro| std::io::Error::new(std::io::ErrorKind::InvalidData, erro))?;
     let temporary = temporario_unico(path);
-    gravar_privado(&temporary, &bytes)?;
+    gravar_temporario(&temporary, &bytes)?;
     // A versão anterior vira `.bak`: se a próxima leitura encontrar lixo (queda
     // no meio do `rename`, disco cheio), `read_json` ainda tem de onde voltar.
     // O `copy` herda o modo do original, que em instalações antigas era 0644.
@@ -473,20 +476,54 @@ pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> std::io::Res
     renomear_ou_limpar(&temporary, path)
 }
 
-/// `rename` que não deixa o temporário (agora de nome único) para trás se falhar.
-fn renomear_ou_limpar(temporario: &Path, destino: &Path) -> std::io::Result<()> {
-    let resultado = std::fs::rename(temporario, destino);
+/// Grava o temporário e o apaga se a gravação falhar no meio (disco cheio, por
+/// exemplo): com nome único, o `.tmp` que sobrasse nunca seria reaproveitado.
+fn gravar_temporario(temporario: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let resultado = gravar_privado(temporario, bytes);
     if resultado.is_err() {
         let _ = std::fs::remove_file(temporario);
     }
     resultado
 }
 
+/// `rename` que não deixa o temporário (agora de nome único) para trás se falhar.
+fn renomear_ou_limpar(temporario: &Path, destino: &Path) -> std::io::Result<()> {
+    let resultado = renomear_com_tentativas(temporario, destino);
+    if resultado.is_err() {
+        let _ = std::fs::remove_file(temporario);
+    }
+    resultado
+}
+
+/// No Windows, trocar um arquivo que outro processo está lendo (antivírus,
+/// indexador) falha com `PermissionDenied` por violação de compartilhamento, mas
+/// só por instantes: tenta de novo algumas vezes antes de desistir, devolvendo
+/// o erro original. Fora do Windows é um `rename` simples.
+fn renomear_com_tentativas(temporario: &Path, destino: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        let mut resultado = std::fs::rename(temporario, destino);
+        for _ in 0..5 {
+            let negado = matches!(&resultado, Err(erro) if erro.kind() == std::io::ErrorKind::PermissionDenied);
+            if !negado {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            resultado = std::fs::rename(temporario, destino);
+        }
+        resultado
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::rename(temporario, destino)
+    }
+}
+
 /// Grava texto com a mesma garantia dos JSONs: temporário, `0600` e `rename`.
 /// Usado pelo relatório de diagnóstico, que não é JSON.
 pub fn write_text(path: &Path, texto: &str) -> std::io::Result<()> {
     let temporary = temporario_unico(path);
-    gravar_privado(&temporary, texto.as_bytes())?;
+    gravar_temporario(&temporary, texto.as_bytes())?;
     renomear_ou_limpar(&temporary, path)
 }
 

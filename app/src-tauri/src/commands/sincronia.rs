@@ -78,8 +78,23 @@ pub(crate) fn risco_parcial_de_apagar(
 /// Conta quantos itens existem no topo da pasta local.
 pub(super) fn contar_itens_locais(dir: &Path) -> usize {
     std::fs::read_dir(dir)
-        .map(|entradas| entradas.count())
+        .map(|entradas| {
+            entradas
+                .filter_map(Result::ok)
+                .filter(|entrada| !e_lixo_do_sistema(&entrada.file_name().to_string_lossy()))
+                .count()
+        })
         .unwrap_or(1)
+}
+
+/// Arquivos que o sistema ou o editor criam sozinhos: não são conteúdo do
+/// usuário, então uma pasta só com eles continua “vazia” para a trava de segurança.
+fn e_lixo_do_sistema(nome: &str) -> bool {
+    matches!(
+        nome,
+        ".DS_Store" | "desktop.ini" | "Thumbs.db" | ".brisasync_check"
+    ) || nome.starts_with(".~")
+        || nome.starts_with("~$")
 }
 
 /// Conta quantos itens existem no topo da pasta remota. `None` quando não deu
@@ -925,6 +940,27 @@ pub async fn sync_status(state: State<'_, AppState>) -> AppResult<Snapshot> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pasta_so_com_lixo_do_sistema_conta_como_vazia() {
+        let pasta = std::env::temp_dir().join(format!("brisa-lixo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&pasta);
+        std::fs::create_dir_all(&pasta).unwrap();
+        for nome in [
+            ".DS_Store",
+            "desktop.ini",
+            "Thumbs.db",
+            ".brisasync_check",
+            ".~lock.a#",
+            "~$doc.docx",
+        ] {
+            std::fs::write(pasta.join(nome), b"").unwrap();
+        }
+        assert_eq!(super::contar_itens_locais(&pasta), 0);
+        std::fs::write(pasta.join("a.txt"), b"x").unwrap();
+        assert_eq!(super::contar_itens_locais(&pasta), 1);
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
     #[test]
     fn formato_bwlimit_por_sentido() {
         use super::formato_bwlimit;
