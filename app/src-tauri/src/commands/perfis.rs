@@ -134,6 +134,14 @@ pub async fn create_profile(
     Ok(profile)
 }
 
+/// Compara os caminhos (remoto já normalizado e local) do cadastro com os
+/// recebidos. O remoto guardado também é normalizado, para que barras nas
+/// pontas não contem como mudança e forcem uma ressincronização à toa.
+pub(crate) fn caminhos_mudaram(guardado: &Profile, novo: &Profile, remote_norm: &str) -> bool {
+    guardado.remote_path.trim().trim_matches('/') != remote_norm
+        || guardado.local_path != novo.local_path
+}
+
 #[tauri::command]
 pub async fn update_profile(
     app: AppHandle,
@@ -145,17 +153,15 @@ pub async fn update_profile(
     // Só revalida sobreposição quando conta/caminhos mudaram: alternar "ativada"
     // ou ajustar o intervalo de uma pasta que já existe não deve esbarrar numa
     // sobreposição herdada de dados antigos.
-    let caminhos_mudaram = {
+    let revalidar = {
         let profiles = state.profiles.lock().await;
         let stored = profiles
             .iter()
             .find(|stored| stored.id == profile.id)
             .ok_or_else(|| AppError::new("pasta não encontrada"))?;
-        stored.account != profile.account
-            || stored.local_path != profile.local_path
-            || stored.remote_path != remote_norm
+        stored.account != profile.account || caminhos_mudaram(stored, &profile, &remote_norm)
     };
-    if caminhos_mudaram {
+    if revalidar {
         validar_pasta_local_permitida(&state, &profile.local_path).await?;
         validar_sem_sobreposicao(
             &state,
@@ -174,15 +180,15 @@ pub async fn update_profile(
             .find(|stored| stored.id == profile.id)
             .ok_or_else(|| AppError::new("pasta não encontrada"))?;
 
-        let paths_changed = stored.remote_path != profile.remote_path
-            || stored.local_path != profile.local_path
+        // Mesma comparação do início: `"Docs"` e `"/Docs/"` são o mesmo lugar.
+        let paths_changed = caminhos_mudaram(stored, &profile, &remote_norm)
             || stored.account != profile.account
             || stored.excluded_folders != profile.excluded_folders;
 
         let estava_ativa = stored.enabled;
 
         stored.account = profile.account;
-        stored.remote_path = profile.remote_path.trim().trim_matches('/').to_string();
+        stored.remote_path = remote_norm.clone();
         stored.local_path = profile.local_path;
         stored.enabled = profile.enabled;
         stored.excluded_folders = profile.excluded_folders;
@@ -227,4 +233,38 @@ pub async fn delete_profile(
     stop_profile_jobs(&state, &id).await;
     let _ = app.emit("sync://changed", ());
     Ok(())
+}
+
+#[cfg(test)]
+mod testes_caminhos {
+    use super::*;
+
+    fn perfil(remote: &str, local: &str) -> Profile {
+        Profile {
+            id: "p".into(),
+            account: "A".into(),
+            remote_path: remote.into(),
+            local_path: local.into(),
+            enabled: true,
+            resync_needed: false,
+            last_sync: None,
+            last_error: None,
+            last_bytes: 0,
+            excluded_folders: vec![],
+            sync_interval_min: None,
+            filters_applied: None,
+            deletes_blocked: false,
+        }
+    }
+
+    #[test]
+    fn barras_nas_pontas_nao_contam_como_mudanca() {
+        let guardado = perfil("Docs", "/home/a");
+        let novo = perfil("/Docs/", "/home/a");
+        assert!(!caminhos_mudaram(&guardado, &novo, "Docs"));
+        let outro = perfil("Fotos", "/home/a");
+        assert!(caminhos_mudaram(&guardado, &outro, "Fotos"));
+        let local = perfil("Docs", "/home/b");
+        assert!(caminhos_mudaram(&guardado, &local, "Docs"));
+    }
 }

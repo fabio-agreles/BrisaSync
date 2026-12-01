@@ -345,7 +345,10 @@ pub(super) async fn start_profile_inner(
     // começaria logo depois de "Todas as tarefas foram paradas". Como ainda não
     // registramos nenhuma tarefa, basta desistir antes de disparar o bisync.
     if state.paused.load(Ordering::SeqCst) {
-        return Err(AppError::new("a sincronização está pausada"));
+        return Err(AppError::new(crate::idioma::texto(
+            "a sincronização está pausada",
+            "sync is paused",
+        )));
     }
 
     let response = state
@@ -406,7 +409,10 @@ pub(super) async fn start_profile_inner(
 /// A pasta existe, está ativa e o app não está pausado.
 async fn perfil_pronto_para_rodar(state: &AppState, id: &str) -> AppResult<Profile> {
     if state.paused.load(Ordering::SeqCst) {
-        return Err(AppError::new("a sincronização está pausada"));
+        return Err(AppError::new(crate::idioma::texto(
+            "a sincronização está pausada",
+            "sync is paused",
+        )));
     }
 
     let profile = state

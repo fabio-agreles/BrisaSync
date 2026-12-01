@@ -527,7 +527,8 @@ pub fn write_text(path: &Path, texto: &str) -> std::io::Result<()> {
     renomear_ou_limpar(&temporary, path)
 }
 
-/// Data/hora local em `AAAA-MM-DD-HHMMSS`, para nome de arquivo.
+/// Data/hora em UTC, `AAAA-MM-DD-HHMMSS-UTC`, para nome de arquivo. O sufixo
+/// avisa o fuso: o `std` não o informa sem dependência nova.
 pub fn agora_legivel() -> String {
     match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
         Ok(tempo) => {
@@ -535,7 +536,7 @@ pub fn agora_legivel() -> String {
             let (dias, resto) = (segundos / 86_400, segundos % 86_400);
             let (ano, mes, dia) = data_de_dias(dias as i64);
             format!(
-                "{ano:04}-{mes:02}-{dia:02}-{:02}{:02}{:02}",
+                "{ano:04}-{mes:02}-{dia:02}-{:02}{:02}{:02}-UTC",
                 resto / 3600,
                 (resto % 3600) / 60,
                 resto % 60
@@ -579,6 +580,11 @@ mod tests {
     use super::{read_json, write_json, AppState, JobRecord};
     use crate::models::{ActivityEntry, Settings};
     use std::path::PathBuf;
+
+    #[test]
+    fn agora_legivel_diz_que_e_utc() {
+        assert!(super::agora_legivel().ends_with("-UTC"));
+    }
 
     fn pasta_temporaria(nome: &str) -> PathBuf {
         let carimbo = std::time::SystemTime::now()

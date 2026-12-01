@@ -56,6 +56,12 @@ fn validar_limites(atual: &Settings, novo: &Settings) -> AppResult<()> {
     Ok(())
 }
 
+/// Trocar o proxy só reinicia o rclone quando nada está em andamento: parar o
+/// processo no meio de uma rodada a interromperia.
+pub(crate) fn reiniciar_por_proxy(mudou: bool, pendentes: usize) -> bool {
+    mudou && pendentes == 0
+}
+
 #[tauri::command]
 pub async fn save_settings(
     app: AppHandle,
@@ -75,7 +81,10 @@ pub async fn save_settings(
     }
     // Cópia atômica para o fechamento da janela, que não pode esperar o Mutex.
     state.guardar_close_quits(settings.close_quits);
-    if state.rclone.set_proxy(&settings.proxy) && state.jobs.lock().await.is_empty() {
+    if reiniciar_por_proxy(
+        state.rclone.set_proxy(&settings.proxy),
+        state.pending_jobs().await.len(),
+    ) {
         state.rclone.stop().await;
     }
     // O idioma vale também para o que nasce no Rust: o menu da bandeja e as
@@ -631,10 +640,18 @@ async fn verificar_assinatura(url: &str, file_name: &str, bytes: &[u8]) -> AppRe
     let chave = PublicKey::from_base64(CHAVE_PUBLICA_ATUALIZACAO)
         .map_err(|erro| AppError::new(format!("chave pública inválida: {erro}")))?;
     // O `.sig` publicado é o texto minisign em base64 (como o updater do Tauri lê).
-    let assinatura_texto = decodificar_assinatura(&assinatura_texto)
-        .map_err(|erro| AppError::new(format!("assinatura ilegível: {erro}")))?;
-    let assinatura = Signature::decode(&assinatura_texto)
-        .map_err(|erro| AppError::new(format!("assinatura ilegível: {erro}")))?;
+    let assinatura_texto = decodificar_assinatura(&assinatura_texto).map_err(|erro| {
+        AppError::new(crate::idioma::escolhe(
+            format!("assinatura ilegível: {erro}"),
+            format!("unreadable signature: {erro}"),
+        ))
+    })?;
+    let assinatura = Signature::decode(&assinatura_texto).map_err(|erro| {
+        AppError::new(crate::idioma::escolhe(
+            format!("assinatura ilegível: {erro}"),
+            format!("unreadable signature: {erro}"),
+        ))
+    })?;
     chave.verify(bytes, &assinatura, false).map_err(|_| {
         AppError::new("a assinatura da atualização não confere; instalação cancelada")
     })?;
@@ -897,6 +914,13 @@ pub fn open_url(url: String) -> AppResult<()> {
 #[cfg(test)]
 mod testes_limites {
     use super::*;
+
+    #[test]
+    fn proxy_so_reinicia_sem_tarefas_pendentes() {
+        assert!(reiniciar_por_proxy(true, 0));
+        assert!(!reiniciar_por_proxy(true, 1));
+        assert!(!reiniciar_por_proxy(false, 0));
+    }
 
     #[test]
     fn limite_antigo_invalido_nao_trava_outros_ajustes() {

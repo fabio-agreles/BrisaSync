@@ -167,22 +167,34 @@ pub(crate) fn friendly_error(error: &str) -> String {
         .to_string();
     }
     if lower.contains("objecthandle is invalid") || lower.contains("invalidresourceid") {
-        return "o OneDrive bloqueou o acesso a uma pasta protegida (como o Cofre Pessoal / Personal Vault). Exclua essa pasta na sincronização seletiva ou sincronize uma subpasta específica.".to_string();
+        return crate::idioma::escolhe(
+            "o OneDrive bloqueou o acesso a uma pasta protegida (como o Cofre Pessoal / Personal Vault). Exclua essa pasta na sincronização seletiva ou sincronize uma subpasta específica.".to_string(),
+            "OneDrive blocked access to a protected folder (such as Personal Vault). Exclude that folder in selective sync or sync a specific subfolder.".to_string(),
+        );
     }
     if lower.contains("drive_id and drive_type") {
-        return "a conta OneDrive foi conectada sem escolher o drive. O BrisaSync tenta completar isso sozinho — se a mensagem voltar, remova a conta em Visão geral → Contas e conecte de novo.".to_string();
+        return crate::idioma::escolhe(
+            "a conta OneDrive foi conectada sem escolher o drive. O BrisaSync tenta completar isso sozinho — se a mensagem voltar, remova a conta em Visão geral → Contas e conecte de novo.".to_string(),
+            "the OneDrive account was connected without choosing a drive. BrisaSync tries to complete this on its own — if the message comes back, remove the account in Overview → Accounts and connect it again.".to_string(),
+        );
     }
     if lower.contains("too many deletes") {
         // Proteção do bisync: ele recusa apagar mais da metade dos arquivos de
         // uma vez para não mascarar uma listagem incompleta. A decisão é do
         // usuário: confirmar as exclusões ou trazer os arquivos de volta.
-        return "a sincronização foi barrada porque apagaria mais da metade dos arquivos de uma vez. Toque no aviso para confirmar as exclusões ou restaurar os arquivos.".to_string();
+        return crate::idioma::escolhe(
+            "a sincronização foi barrada porque apagaria mais da metade dos arquivos de uma vez. Toque no aviso para confirmar as exclusões ou restaurar os arquivos.".to_string(),
+            "sync was blocked because it would delete more than half of the files at once. Tap the notice to confirm the deletions or restore the files.".to_string(),
+        );
     }
     if lower.contains("prior lock file found") || lower.contains("is locked by") {
         // Trava deixada por uma execução interrompida (app fechado no meio). O app
         // remove sozinho na próxima tentativa; a mensagem não deve mandar o usuário
         // “esperar” por algo que não vai destravar sozinho.
-        return "uma execução anterior desta pasta não terminou (o BrisaSync foi fechado no meio?). A trava é removida na próxima sincronização.".to_string();
+        return crate::idioma::escolhe(
+            "uma execução anterior desta pasta não terminou (o BrisaSync foi fechado no meio?). A trava é removida na próxima sincronização.".to_string(),
+            "a previous run of this folder did not finish (was BrisaSync closed midway?). The lock is removed on the next sync.".to_string(),
+        );
     }
     error.to_string()
 }
@@ -290,6 +302,18 @@ mod tests {
         needs_resync, precisa_reparar_onedrive, relativo,
     };
     use crate::models::{FileChange, Snapshot, Transfer};
+
+    #[test]
+    fn erros_amigaveis_em_ingles() {
+        let _guarda = crate::idioma::TRAVA
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::idioma::definir("en");
+        let msg = friendly_error("too many deletes");
+        crate::idioma::definir("pt");
+        assert!(msg.contains("more than half"), "{msg}");
+        assert!(friendly_error("too many deletes").contains("mais da metade"));
+    }
 
     #[test]
     fn friendly_error_explica_autorizacao_expirada_sem_mandar_rodar_rclone() {

@@ -803,7 +803,10 @@ pub(crate) fn aplicar_no_disco(pasta: &Path, passos: &[Passo], lixeira: &Path) -
         match passo {
             Passo::Renomear { de, para } => std::fs::rename(pasta.join(de), pasta.join(para))
                 .map_err(|error| {
-                    AppError::new(format!("não foi possível renomear \"{de}\": {error}"))
+                    AppError::new(crate::idioma::escolhe(
+                        format!("não foi possível renomear \"{de}\": {error}"),
+                        format!("could not rename \"{de}\": {error}"),
+                    ))
                 })?,
             Passo::Descartar(nome) => move_to_backup(&pasta.join(nome), lixeira)?,
         }

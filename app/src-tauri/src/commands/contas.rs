@@ -156,8 +156,9 @@ pub(crate) fn escolher_nome_da_conta(
     let ocupado = |nome: &str| todos.iter().any(|outro| outro == nome);
     if !pedido.is_empty() {
         if ocupado(pedido) {
-            return Err(AppError::new(format!(
-                "já existe uma conta chamada \"{pedido}\""
+            return Err(AppError::new(crate::idioma::escolhe(
+                format!("já existe uma conta chamada \"{pedido}\""),
+                format!("an account named \"{pedido}\" already exists"),
             )));
         }
         return Ok(pedido.to_string());
