@@ -94,6 +94,8 @@ pub struct Snapshot {
     pub errors: u64,
     pub transfers: Vec<Transfer>,
     pub jobs: usize,
+    /// Ids das pastas com rodada em preparação ou em andamento (vazio em pausa).
+    pub running_profiles: Vec<String>,
 }
 
 impl Snapshot {
@@ -109,6 +111,7 @@ impl Snapshot {
             errors: 0,
             transfers: Vec::new(),
             jobs: 0,
+            running_profiles: Vec::new(),
         }
     }
 }

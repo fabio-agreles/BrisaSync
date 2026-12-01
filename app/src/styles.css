@@ -1255,6 +1255,11 @@ a {
   color: var(--danger);
 }
 
+.badge.info {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
 .badge.muted {
   background: var(--surface-3);
   color: var(--muted);

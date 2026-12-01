@@ -178,6 +178,12 @@ pub async fn snapshot(state: &AppState) -> Snapshot {
     // execução, então a lista nunca fica vazia.
     let running_ids = state.running_job_ids().await;
     let running = !running_ids.is_empty() && !paused;
+    // Em pausa nada está andando, mesmo que haja job registrado.
+    let running_profiles = if paused {
+        Vec::new()
+    } else {
+        state.pastas_em_andamento().await
+    };
 
     if !running {
         // Nada em andamento: não há progresso a mostrar, e pular o `core/stats`
@@ -186,6 +192,7 @@ pub async fn snapshot(state: &AppState) -> Snapshot {
             engine_ready: true,
             pause_until,
             jobs: 0,
+            running_profiles,
             ..Snapshot::stopped(paused)
         };
     }
@@ -196,7 +203,12 @@ pub async fn snapshot(state: &AppState) -> Snapshot {
         .await
     {
         Ok(stats) => stats,
-        Err(_) => return Snapshot::stopped(paused),
+        Err(_) => {
+            return Snapshot {
+                running_profiles,
+                ..Snapshot::stopped(paused)
+            }
+        }
     };
 
     let transfers: Vec<Transfer> = stats
@@ -216,6 +228,7 @@ pub async fn snapshot(state: &AppState) -> Snapshot {
         errors: stats.get("errors").and_then(Value::as_u64).unwrap_or(0),
         transfers,
         jobs: running_ids.len(),
+        running_profiles,
     }
 }
 

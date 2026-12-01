@@ -3,6 +3,7 @@ import { Icon } from "../components/Icons";
 import { Modal } from "../components/Modal";
 import { resumoTexto } from "../lib/files";
 import { clock, formatBytes, formatEta, formatSpeed, relativeTime } from "../lib/format";
+import { estadoDaPasta } from "../lib/estadoDaPasta";
 import { useT } from "../lib/i18n";
 import type { Account, AccountUsage, ActivityEntry, Profile, Snapshot } from "../lib/types";
 
@@ -494,13 +495,7 @@ export function Dashboard({
                         whiteSpace: "nowrap",
                       }}
                     >
-                      {profile.lastError ? (
-                        <span className="badge danger">{t("erro")}</span>
-                      ) : profile.resyncNeeded ? (
-                        <span className="badge warn">{t("ressincronizar")}</span>
-                      ) : (
-                        <span className="badge ok">{t("em dia")}</span>
-                      )}
+                      <SeloDaPasta estado={estadoDaPasta(profile, snapshot.runningProfiles)} />
                       <button
                         className="tiny-btn"
                         onClick={() => onSyncProfile(profile.id)}
@@ -576,4 +571,22 @@ export function Dashboard({
       ) : null}
     </div>
   );
+}
+
+function SeloDaPasta({ estado }: { estado: ReturnType<typeof estadoDaPasta> }) {
+  const t = useT();
+  switch (estado) {
+    case "sincronizando":
+      return <span className="badge info">{t("sincronizando")}</span>;
+    case "erro":
+      return <span className="badge danger">{t("erro")}</span>;
+    case "desativada":
+      return <span className="badge muted">{t("desativada")}</span>;
+    case "primeira":
+      return <span className="badge muted">{t("primeira sincronização")}</span>;
+    case "ressincronizar":
+      return <span className="badge warn">{t("precisa ressincronizar")}</span>;
+    default:
+      return <span className="badge ok">{t("em dia")}</span>;
+  }
 }

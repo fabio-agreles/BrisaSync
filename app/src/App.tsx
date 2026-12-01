@@ -547,6 +547,7 @@ export default function App() {
               onUpdate={(profile) => void updateProfile(profile)}
               onDelete={(id) => void deleteProfile(id)}
               onSync={(id, resync, force) => void syncProfile(id, resync, force)}
+              runningProfiles={snapshot.runningProfiles}
               notify={notify}
             />
           ) : null}

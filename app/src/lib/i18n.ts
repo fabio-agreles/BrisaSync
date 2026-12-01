@@ -374,6 +374,8 @@ const EN: Record<string, string> = {
   "{erro} — Ressincronizar {pasta}": "{erro} — Resync {pasta}",
   "desativada": "disabled",
   "precisa ressincronizar": "needs resync",
+  "primeira sincronização": "first sync",
+  "sincronizando": "syncing",
   "em dia · {tempo}": "up to date · {tempo}",
   "Abrir pasta local": "Open local folder",
   "Abrir {caminho}": "Open {caminho}",

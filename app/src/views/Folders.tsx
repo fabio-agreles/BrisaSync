@@ -3,6 +3,7 @@ import { Icon } from "../components/Icons";
 import { Modal } from "../components/Modal";
 import { api, errorMessage } from "../lib/bridge";
 import { joinPath, relativeTime } from "../lib/format";
+import { estadoDaPasta } from "../lib/estadoDaPasta";
 import { useT } from "../lib/i18n";
 import type { Account, Profile, RemoteEntry } from "../lib/types";
 
@@ -22,6 +23,7 @@ export function Folders({
   onDelete,
   onSync,
   notify,
+  runningProfiles,
 }: {
   profiles: Profile[];
   accounts: Account[];
@@ -29,6 +31,8 @@ export function Folders({
   onUpdate: (profile: Profile) => void;
   onDelete: (id: string) => void;
   onSync: (id: string, resync?: boolean, force?: boolean) => void;
+  /** Pastas com rodada em andamento, de `snapshot.runningProfiles`. */
+  runningProfiles?: string[];
   notify: (message: string, kind?: "info" | "ok" | "error") => void;
 }) {
   const t = useT();
@@ -111,7 +115,9 @@ export function Folders({
               </div>
 
               <div className="folder-state">
-                {profile.lastError ? (
+                {estadoDaPasta(profile, runningProfiles) === "sincronizando" ? (
+                  <span className="badge info">{t("sincronizando")}</span>
+                ) : profile.lastError ? (
                   // O erro é um botão: é por ele que se pede a ressincronização
                   // (aceitar o estado atual das duas pastas). Sem isso, um aviso
                   // como "a pasta na nuvem está vazia" não teria saída na tela.
@@ -152,6 +158,8 @@ export function Folders({
                   </button>
                 ) : !profile.enabled ? (
                   <span className="badge muted">{t("desativada")}</span>
+                ) : profile.resyncNeeded && profile.lastSync == null ? (
+                  <span className="badge muted">{t("primeira sincronização")}</span>
                 ) : profile.resyncNeeded ? (
                   <span className="badge warn">{t("precisa ressincronizar")}</span>
                 ) : (

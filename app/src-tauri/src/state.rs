@@ -174,6 +174,26 @@ impl AppState {
         pending
     }
 
+    /// Pastas com uma rodada em andamento: as que estão em preparação
+    /// (`starting`) e as que já têm um job ainda não concluído. A tela usa isso
+    /// para mostrar "sincronizando" na própria pasta, em vez do selo guardado
+    /// no perfil — que, numa pasta nova, ainda diz "precisa ressincronizar"
+    /// justamente porque a primeira rodada é a ressincronização.
+    pub async fn pastas_em_andamento(&self) -> Vec<String> {
+        let mut pastas: Vec<String> = self.starting.lock().await.iter().cloned().collect();
+        pastas.extend(
+            self.jobs
+                .lock()
+                .await
+                .values()
+                .filter(|record| !record.done)
+                .map(|record| record.profile_id.clone()),
+        );
+        pastas.sort_unstable();
+        pastas.dedup();
+        pastas
+    }
+
     pub async fn mark_job_done(&self, job_id: u64) {
         self.concluir_job(job_id, None).await;
     }
@@ -580,6 +600,37 @@ mod tests {
     use super::{read_json, write_json, AppState, JobRecord};
     use crate::models::{ActivityEntry, Settings};
     use std::path::PathBuf;
+
+    #[tokio::test]
+    async fn pastas_em_andamento_juntam_preparo_e_jobs_ativos() {
+        let dir = pasta_temporaria("em-andamento");
+        let state = AppState::load(dir.clone());
+        let registro = |pasta: &str, done: bool| JobRecord {
+            profile_id: pasta.to_string(),
+            profile_name: pasta.to_string(),
+            started_at: 0,
+            resync: false,
+            done,
+            misses: 0,
+            manual: false,
+            filtros: String::new(),
+            escritas_locais: None,
+            alvo: ("c:".to_string(), "/x".to_string()),
+        };
+        assert!(state.pastas_em_andamento().await.is_empty());
+        {
+            let mut jobs = state.jobs.lock().await;
+            jobs.insert(1, registro("b", false));
+            jobs.insert(2, registro("a", false));
+            jobs.insert(3, registro("b", false));
+            jobs.insert(4, registro("concluida", true));
+        }
+        assert!(state.begin_start("c").await);
+        assert!(state.begin_start("a").await);
+        // Ordenadas, sem repetição e sem a rodada que já terminou.
+        assert_eq!(state.pastas_em_andamento().await, vec!["a", "b", "c"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn agora_legivel_diz_que_e_utc() {

@@ -578,6 +578,10 @@ class DemoBackend {
       errors: 0,
       transfers: this.running && !this.paused ? this.transfers.map((item) => ({ ...item })) : [],
       jobs: this.running && !this.paused ? this.transfers.length : 0,
+      runningProfiles:
+        this.running && !this.paused
+          ? this.profiles.filter((profile) => profile.enabled).map((profile) => profile.id)
+          : [],
     };
   }
 }
