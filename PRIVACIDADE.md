@@ -14,6 +14,7 @@ nenhuma.
 | Arquivos e pastas da nuvem **que você escolhe sincronizar** | Copiar de/para a pasta local que você indicou (bisync) | No seu computador e no provedor que você conectou |
 | Nome, e-mail e cota da sua conta (Google, OneDrive, Dropbox ou Nextcloud) | Mostrar o card da conta e o uso de armazenamento | No seu computador |
 | Tokens de acesso (OAuth) | Falar com a API do provedor sem pedir sua senha a cada vez | `~/.config/rclone/rclone.conf` (`%APPDATA%\rclone`), permissão `0600` |
+| Cópia de segurança de arquivos substituídos ou apagados na nuvem durante a sincronização | Não perder um arquivo que o outro lado sobrescreveu ou apagou | Na **sua própria conta** na nuvem, na pasta `.brisasync-lixeira/<id da pasta>`; nada fica em máquinas nossas |
 | Ajustes e histórico de atividade | Manter as preferências e mostrar o que foi sincronizado | `~/.config/app.brisasync.BrisaSync` (`%APPDATA%\app.brisasync.BrisaSync`) |
 
 O aplicativo **não** lê arquivos fora das pastas que você adicionou, **não**
@@ -91,6 +92,9 @@ os ajustes e o histórico ficam até você desinstalar e apagar as pastas de
 configuração; os arquivos sincronizados ficam na pasta local e no Drive, e apagar
 de um lado apaga do outro, como em qualquer sincronização.
 
+A pasta `.brisasync-lixeira` não é esvaziada automaticamente: apague-a você
+mesmo, no provedor, quando não precisar mais do que ela guarda.
+
 1. **Desconectar uma conta** (Visão geral → Contas): apaga as credenciais dela
    do `rclone.conf` e o estado do bisync daquelas pastas.
 2. **Desinstalar** o aplicativo: os arquivos ficam em `~/.config/app.brisasync.BrisaSync`
@@ -124,6 +128,11 @@ the folders you selected.
 Network requests go only to the Google, Microsoft, Dropbox, or your Nextcloud server APIs, and — if you press
 "Check for updates" — to `api.github.com`. There is no telemetry, analytics,
 remote crash reporting or advertising.
+
+**Cloud trash folder:** files replaced or deleted on the cloud side during a
+sync are moved to `.brisasync-lixeira/<folder id>` in your own cloud account
+(never to a server of ours). It is not pruned automatically; delete it yourself
+when you no longer need it.
 
 **Data use:** Google user data is used for one purpose only — transferring the
 files of the folders you selected between your Drive and your computer, and

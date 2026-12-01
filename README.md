@@ -15,6 +15,7 @@ Two-way sync between folders on this computer and **Google Drive**, **OneDrive**
 - **Drag-and-drop cloud browser**: browse remote folders, download individual files, or drag and drop multiple files and folders to upload.
 - **Side-by-side conflict resolution**: compare conflicting versions and pick which one stays, then resume syncing immediately.
 - **Safety brake**: if one side becomes empty while the other is not, sync is blocked instead of wiping the full side.
+- **Folders that can't be synced**: the root (`/` or `C:\`), your whole home folder, the app's own data folder, and rclone's config and cache folders (or any folder containing or inside them) are refused as the local folder. If a local folder that had already synced disappears (for example an unplugged disk), the app reports it and downloads nothing.
 - **Proxy support**: set an `http://` or `https://` proxy in Settings → Sync → Network, or leave it empty to use the system one (`HTTP_PROXY`). It applies to syncing, cloud change checks, sign-in, and updates; the diagnostics report hides its password.
 - **Desktop integration**: system tray with live speed and progress, autostart, native notifications, bandwidth limits, ignore rules, light/dark theme, built-in updater, and a secret-free diagnostics report.
 - **Portuguese and English**, switched in Settings → General → Language (no restart), with zero telemetry: nothing leaves your computer except direct traffic to your cloud provider.

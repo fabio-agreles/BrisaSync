@@ -15,6 +15,7 @@ Sincronização bidirecional entre pastas deste computador e **Google Drive**, *
 - **Navegador de arquivos com arrastar e soltar**: explore pastas remotas, baixe itens avulsos ou arraste múltiplos arquivos e pastas para enviar.
 - **Conflitos lado a lado**: compare versões conflitantes, escolha qual fica e retome a sincronização imediatamente.
 - **Trava de segurança**: se um dos lados ficar vazio e o outro não, a sincronização é barrada em vez de apagar o lado cheio.
+- **Pastas que não podem ser sincronizadas**: a raiz (`/` ou `C:\`), a pasta pessoal inteira, a pasta de dados do app e as pastas de configuração e cache do rclone (ou qualquer pasta que contenha ou esteja dentro delas) são recusadas como pasta local. Se uma pasta local que já tinha sincronizado desaparecer (por exemplo, um disco desconectado), o app avisa e não baixa nada.
 - **Proxy**: defina um proxy `http://` ou `https://` em Ajustes → Sincronização → Rede, ou deixe vazio para usar o do sistema (`HTTP_PROXY`). Vale para a sincronização, a checagem da nuvem, o login e as atualizações; o relatório de diagnóstico esconde a senha.
 - **Integração com o sistema**: bandeja com velocidade e progresso ao vivo, iniciar com o sistema, notificações nativas, limites de banda, regras de ignorar, tema claro/escuro, atualizador integrado e relatório de diagnóstico sem segredos.
 - **Português e inglês**, trocados em Ajustes → Geral → Idioma (sem reiniciar), sem telemetria: nada sai do computador além do tráfego direto para o provedor escolhido.
