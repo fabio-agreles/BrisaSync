@@ -145,6 +145,32 @@ fn endereco_local(url: &str) -> bool {
         || resto.starts_with("[::1]")
 }
 
+/// Nome da conta nova. Nome digitado que já existe (de qualquer tipo) é
+/// recusado; sem nome, gera "{base} {n}" pulando os que já estão em uso.
+pub(crate) fn escolher_nome_da_conta(
+    base: &str,
+    pedido: &str,
+    do_provedor: usize,
+    todos: &[String],
+) -> Result<String, AppError> {
+    let ocupado = |nome: &str| todos.iter().any(|outro| outro == nome);
+    if !pedido.is_empty() {
+        if ocupado(pedido) {
+            return Err(AppError::new(format!(
+                "já existe uma conta chamada \"{pedido}\""
+            )));
+        }
+        return Ok(pedido.to_string());
+    }
+    let mut index = do_provedor + 1;
+    let mut candidato = format!("{base} {index}");
+    while ocupado(&candidato) {
+        index += 1;
+        candidato = format!("{base} {index}");
+    }
+    Ok(candidato)
+}
+
 #[tauri::command]
 pub async fn connect_account(
     app: AppHandle,
@@ -164,30 +190,16 @@ pub async fn connect_account(
 
     state.rclone.ensure().await?;
 
-    let existing = list_accounts_inner(&state).await?;
-    let requested = name.trim();
-    let account_name = if requested.is_empty() {
-        let base = provider_label(&provider);
-        let mut index = existing
-            .iter()
-            .filter(|account| account.provider == provider)
-            .count()
-            + 1;
-        let mut candidate = format!("{base} {index}");
-        while existing.iter().any(|account| account.name == candidate) {
-            index += 1;
-            candidate = format!("{base} {index}");
-        }
-        candidate
-    } else {
-        requested.to_string()
-    };
-
-    if existing.iter().any(|account| account.name == account_name) {
-        return Err(AppError::new(format!(
-            "já existe uma conta chamada \"{account_name}\""
-        )));
-    }
+    // A colisão de nome vale contra TODOS os remotes do rclone.conf (inclusive
+    // s3, crypt…): `config/create` com nome repetido sobrescreveria o remote.
+    let dump = dump_da_configuracao(&state).await?;
+    let todos: Vec<String> = dump.keys().cloned().collect();
+    let do_provedor = contas_do_dump(dump)
+        .iter()
+        .filter(|account| account.provider == provider)
+        .count();
+    let account_name =
+        escolher_nome_da_conta(provider_label(&provider), name.trim(), do_provedor, &todos)?;
 
     // Contas Google podem ser autorizadas por um projeto OAuth do próprio
     // usuário: a cota de requisições passa a ser só dele, sem a fila mundial do
@@ -355,6 +367,7 @@ pub async fn delete_account(
     // são do app e não podem ser apagados por aqui.
     state.rclone.ensure().await?;
     let dump = dump_da_configuracao(&state).await?;
+    let todas: Vec<String> = dump.keys().cloned().collect();
     if !contas_do_dump(dump).iter().any(|item| item.name == account) {
         return Err(AppError::new(crate::idioma::texto(
             "esta conexão não é de um provedor do BrisaSync e não pode ser removida por aqui.",
@@ -393,7 +406,7 @@ pub async fn delete_account(
         )
         .await?;
 
-    limpar_cache_da_conta(&state, &account).await;
+    limpar_cache_da_conta(&state, &account, &todas).await;
 
     state
         .push_activity(
@@ -409,7 +422,7 @@ pub async fn delete_account(
 
 /// O bisync guarda as listas em `<cache>/bisync/<remote>_<caminho>..<pasta>`. Sem
 /// isso, reconectar a mesma conta herdaria listas antigas e pediria resync.
-pub(super) async fn limpar_cache_da_conta(state: &AppState, account: &str) {
+pub(super) async fn limpar_cache_da_conta(state: &AppState, account: &str, todas: &[String]) {
     let Ok(paths) = state
         .rclone
         .call("config/paths", json!({}), Duration::from_secs(5))
@@ -423,18 +436,14 @@ pub(super) async fn limpar_cache_da_conta(state: &AppState, account: &str) {
     let Ok(entries) = std::fs::read_dir(Path::new(cache).join("bisync")) else {
         return;
     };
-    // Nomes de todos os remotes, inclusive os que o app não lista: um remote
+    // `todas` vem do dump já lido (inclui remotes não suportados): um remote
     // `Drive_2` não pode perder o cache por causa da conta `Drive`.
-    let todas: Vec<String> = dump_da_configuracao(state)
-        .await
-        .map(|dump| dump.into_keys().collect())
-        .unwrap_or_default();
     let arquivos: Vec<String> = entries
         .flatten()
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .collect();
     let pasta = Path::new(cache).join("bisync");
-    for nome in listagens_da_conta(&arquivos, account, &todas) {
+    for nome in listagens_da_conta(&arquivos, account, todas) {
         let _ = std::fs::remove_file(pasta.join(nome));
     }
 }
@@ -915,8 +924,30 @@ pub(super) fn resposta_para(opcao: &Value) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{endereco_local, listagens_da_conta, normalizar_url_nextcloud, precisa_reparo};
+    use super::{
+        endereco_local, escolher_nome_da_conta, listagens_da_conta, normalizar_url_nextcloud,
+        precisa_reparo,
+    };
     use serde_json::json;
+
+    #[test]
+    fn nome_digitado_igual_a_remote_de_outro_tipo_e_recusado() {
+        let todos = vec!["Nuvem".to_string(), "Drive".to_string()];
+        assert!(escolher_nome_da_conta("Google Drive", "Nuvem", 1, &todos).is_err());
+        assert_eq!(
+            escolher_nome_da_conta("Google Drive", "Novo", 1, &todos).unwrap(),
+            "Novo"
+        );
+    }
+
+    #[test]
+    fn nome_automatico_pula_remote_de_outro_tipo() {
+        let todos = vec!["Google Drive 1".to_string(), "Google Drive 2".to_string()];
+        assert_eq!(
+            escolher_nome_da_conta("Google Drive", "", 0, &todos).unwrap(),
+            "Google Drive 3"
+        );
+    }
 
     #[test]
     fn limpeza_nao_apaga_conta_de_nome_parecido() {
