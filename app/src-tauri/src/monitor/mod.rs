@@ -70,9 +70,14 @@ async fn tick(app: &AppHandle) {
         if !resultado.finished {
             continue;
         }
-        state
+        // Se a tarefa foi parada enquanto o monitor a lia (pasta editada ou
+        // desativada), o resultado é da configuração antiga: descarta.
+        if !state
             .concluir_job(job_id, escritas_locais(&resultado.log))
-            .await;
+            .await
+        {
+            continue;
+        }
         concluir_rodada(app, &state, &record, resultado, notify_enabled, auto_retry).await;
     }
 
@@ -284,7 +289,13 @@ async fn concluir_rodada(
     let raw_error = clean_error(&error);
     let error = friendly_error(&raw_error);
 
-    let (caminhos, conta) = atualizar_perfil(state, record, success, &raw_error, &error).await;
+    // Rodada de configuração antiga: nada dela (atividade, aviso, nova
+    // tentativa) pode recair sobre a pasta editada.
+    let Some((caminhos, conta)) =
+        atualizar_perfil(state, record, success, &raw_error, &error).await
+    else {
+        return;
+    };
 
     // Conta OneDrive conectada sem `drive_id`: completa a configuração e deixa
     // a próxima execução ressincronizar, em vez de falhar para sempre.
@@ -338,7 +349,7 @@ async fn atualizar_perfil(
     success: bool,
     raw_error: &str,
     error: &str,
-) -> ((String, String), String) {
+) -> Option<((String, String), String)> {
     let mut caminhos = (String::new(), String::new());
     let mut conta = String::new();
     let mut profiles = state.profiles.lock().await;
@@ -348,12 +359,14 @@ async fn atualizar_perfil(
     {
         caminhos = (profile.remote(), profile.local_path.clone());
         conta = profile.account.clone();
-        aplicar_resultado(profile, record, success, raw_error, error);
+        if !aplicar_resultado(profile, record, success, raw_error, error) {
+            return None;
+        }
     }
     if let Err(erro) = state.save_profiles(&profiles) {
         eprintln!("monitor: não foi possível salvar as pastas: {erro}");
     }
-    (caminhos, conta)
+    Some((caminhos, conta))
 }
 
 /// Aplica o resultado de uma rodada à pasta. Se o usuário trocou conta ou
@@ -366,9 +379,9 @@ pub(crate) fn aplicar_resultado(
     success: bool,
     raw_error: &str,
     error: &str,
-) {
+) -> bool {
     if (profile.remote(), profile.local_path.clone()) != record.alvo {
-        return;
+        return false;
     }
     {
         if success {
@@ -397,6 +410,7 @@ pub(crate) fn aplicar_resultado(
             }
         }
     }
+    true
 }
 
 async fn reparar_onedrive(app: &AppHandle, state: &AppState, record: &JobRecord, conta: &str) {
@@ -606,16 +620,41 @@ mod tests {
     #[test]
     fn resultado_de_rodada_antiga_nao_apaga_resync() {
         let mut p = perfil("B");
-        aplicar_resultado(&mut p, &registro(("conta:A", "/tmp/pasta")), true, "", "");
+        assert!(!aplicar_resultado(
+            &mut p,
+            &registro(("conta:A", "/tmp/pasta")),
+            true,
+            "",
+            ""
+        ));
         assert!(p.resync_needed);
         assert_eq!(p.filters_applied, None);
         assert_eq!(p.last_sync, None);
     }
 
     #[test]
+    fn falha_de_rodada_antiga_nao_grava_erro_na_pasta_nova() {
+        let mut p = perfil("B");
+        assert!(!aplicar_resultado(
+            &mut p,
+            &registro(("conta:A", "/tmp/pasta")),
+            false,
+            "boom",
+            "boom"
+        ));
+        assert_eq!(p.last_error, None);
+    }
+
+    #[test]
     fn resultado_da_rodada_atual_atualiza() {
         let mut p = perfil("B");
-        aplicar_resultado(&mut p, &registro(("conta:B", "/tmp/pasta")), true, "", "");
+        assert!(aplicar_resultado(
+            &mut p,
+            &registro(("conta:B", "/tmp/pasta")),
+            true,
+            "",
+            ""
+        ));
         assert!(!p.resync_needed);
         assert!(p.last_sync.is_some());
     }

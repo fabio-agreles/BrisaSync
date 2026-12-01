@@ -180,10 +180,19 @@ impl AppState {
 
     /// Marca a tarefa como concluída junto com o que ela escreveu na pasta
     /// local, de uma vez: quem vê `done` já encontra as escritas.
-    pub async fn concluir_job(&self, job_id: u64, escritas_locais: Option<Vec<String>>) {
-        if let Some(record) = self.jobs.lock().await.get_mut(&job_id) {
-            record.done = true;
-            record.escritas_locais = escritas_locais;
+    ///
+    /// Devolve `true` só se esta chamada foi quem concluiu a tarefa. `false`
+    /// quer dizer que ela já estava concluída (parada por `stop_profile_jobs`
+    /// porque a pasta foi editada ou desativada) ou que sumiu: o resultado
+    /// não vale mais e quem chamou não deve aplicá-lo.
+    pub async fn concluir_job(&self, job_id: u64, escritas_locais: Option<Vec<String>>) -> bool {
+        match self.jobs.lock().await.get_mut(&job_id) {
+            Some(record) if !record.done => {
+                record.done = true;
+                record.escritas_locais = escritas_locais;
+                true
+            }
+            _ => false,
         }
     }
 
@@ -505,7 +514,7 @@ fn data_de_dias(dias: i64) -> (i64, u32, u32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{read_json, write_json, AppState};
+    use super::{read_json, write_json, AppState, JobRecord};
     use crate::models::{ActivityEntry, Settings};
     use std::path::PathBuf;
 
@@ -520,6 +529,35 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).expect("pasta temporária");
         dir
+    }
+
+    #[tokio::test]
+    async fn concluir_job_so_vale_para_tarefa_ainda_ativa() {
+        let dir = pasta_temporaria("concluir-job");
+        let state = AppState::load(dir.clone());
+        let registro = |id: &str| JobRecord {
+            profile_id: id.to_string(),
+            profile_name: id.to_string(),
+            started_at: 0,
+            resync: false,
+            done: false,
+            misses: 0,
+            manual: false,
+            filtros: String::new(),
+            escritas_locais: None,
+            alvo: ("c:".to_string(), "/x".to_string()),
+        };
+        state.jobs.lock().await.insert(1, registro("a"));
+        state.jobs.lock().await.insert(2, registro("b"));
+
+        // Parada (como `stop_profile_jobs` faz): o resultado tardio é ignorado.
+        state.mark_job_done(1).await;
+        assert!(!state.concluir_job(1, Some(vec!["x".into()])).await);
+        assert_eq!(state.jobs.lock().await[&1].escritas_locais, None);
+        // Conclusão normal do monitor continua valendo.
+        assert!(state.concluir_job(2, None).await);
+        assert!(!state.concluir_job(99, None).await);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
