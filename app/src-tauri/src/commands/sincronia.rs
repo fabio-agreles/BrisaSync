@@ -90,10 +90,11 @@ pub(super) fn contar_itens_locais(dir: &Path) -> usize {
 /// Arquivos que o sistema ou o editor criam sozinhos: não são conteúdo do
 /// usuário, então uma pasta só com eles continua “vazia” para a trava de segurança.
 fn e_lixo_do_sistema(nome: &str) -> bool {
-    matches!(
-        nome,
-        ".DS_Store" | "desktop.ini" | "Thumbs.db" | ".brisasync_check"
-    ) || nome.starts_with(".~")
+    // Sem diferenciar maiúsculas: no Windows aparece `Desktop.ini`, `THUMBS.DB` etc.
+    [".DS_Store", "desktop.ini", "Thumbs.db", ".brisasync_check"]
+        .iter()
+        .any(|lixo| nome.eq_ignore_ascii_case(lixo))
+        || nome.starts_with(".~")
         || nome.starts_with("~$")
 }
 
@@ -949,6 +950,8 @@ mod tests {
             ".DS_Store",
             "desktop.ini",
             "Thumbs.db",
+            "Desktop.ini",
+            "THUMBS.DB",
             ".brisasync_check",
             ".~lock.a#",
             "~$doc.docx",

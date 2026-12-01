@@ -763,6 +763,8 @@ pub(crate) fn pasta_privada_de_download() -> std::io::Result<PathBuf> {
     getrandom::fill(&mut sorteio).map_err(|erro| std::io::Error::other(erro.to_string()))?;
     let sufixo: String = sorteio.iter().map(|byte| format!("{byte:02x}")).collect();
     let pasta = std::env::temp_dir().join(format!("brisasync-update-{sufixo}"));
+    // `mut` só é preciso no Unix (onde ajusta o modo); evita aviso no Windows.
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut construtor = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
