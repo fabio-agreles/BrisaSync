@@ -663,16 +663,42 @@ async fn conferir_lados(state: &AppState, profile: &Profile) -> AppResult<()> {
     Ok(())
 }
 
+/// Monta o `--bwlimit` do rclone (`subida:descida`). Um sentido sem limite vira
+/// `off`: passar só um número aplicaria o mesmo limite aos dois sentidos.
+pub(crate) fn formato_bwlimit(up: &str, down: &str) -> Option<String> {
+    match (up.trim(), down.trim()) {
+        ("", "") => None,
+        ("", down) => Some(format!("off:{down}")),
+        (up, "") => Some(format!("{up}:off")),
+        (up, down) => Some(format!("{up}:{down}")),
+    }
+}
+
+/// Aceita vazio (sem limite) ou número com decimal opcional e no máximo um
+/// sufixo de unidade (`B K M G T P`). Sem regex, para não pesar o binário.
+pub(crate) fn bwlimit_valido(valor: &str) -> bool {
+    let v = valor.trim();
+    if v.is_empty() {
+        return true;
+    }
+    let numero = match v.chars().last() {
+        Some(c) if "BKMGTPbkmgtp".contains(c) => &v[..v.len() - 1],
+        _ => v,
+    };
+    let mut partes = numero.splitn(2, '.');
+    let inteira = partes.next().unwrap_or("");
+    let fracao = partes.next();
+    let so_digitos = |x: &str| x.chars().all(|c| c.is_ascii_digit());
+    so_digitos(inteira)
+        && fracao.is_none_or(so_digitos)
+        && (!inteira.is_empty() || fracao.is_some_and(|f| !f.is_empty()))
+}
+
 /// Limite de banda (`subida:descida`) e política de conflito dos Ajustes, no
 /// formato do bisync.
 async fn opcoes_da_rodada(state: &AppState) -> (Option<String>, &'static str) {
     let settings = state.settings.lock().await;
-    let bw = match (settings.bandwidth_up.trim(), settings.bandwidth_down.trim()) {
-        ("", "") => None,
-        ("", down) => Some(down.to_string()),
-        (up, "") => Some(up.to_string()),
-        (up, down) => Some(format!("{up}:{down}")),
-    };
+    let bw = formato_bwlimit(&settings.bandwidth_up, &settings.bandwidth_down);
     let resolve = match settings.conflict_policy.as_str() {
         "newer" => "newer",
         "remote" => "path1",
@@ -899,6 +925,24 @@ pub async fn sync_status(state: State<'_, AppState>) -> AppResult<Snapshot> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn formato_bwlimit_por_sentido() {
+        use super::formato_bwlimit;
+        assert_eq!(formato_bwlimit("", ""), None);
+        assert_eq!(formato_bwlimit("", "500k"), Some("off:500k".into()));
+        assert_eq!(formato_bwlimit("1M", ""), Some("1M:off".into()));
+        assert_eq!(formato_bwlimit("1M", "500k"), Some("1M:500k".into()));
+    }
+
+    #[test]
+    fn bwlimit_valido_aceita_so_numero_com_unidade() {
+        use super::bwlimit_valido;
+        assert!(bwlimit_valido("") && bwlimit_valido("1.5M") && bwlimit_valido("800k"));
+        assert!(bwlimit_valido("100") && bwlimit_valido(".5k"));
+        assert!(!bwlimit_valido("abc") && !bwlimit_valido("5MM") && !bwlimit_valido("-1M"));
+        assert!(!bwlimit_valido("M") && !bwlimit_valido(".") && !bwlimit_valido("1.2.3"));
+    }
+
     #[tokio::test]
     async fn pausa_durante_a_preparacao_para_o_job() {
         use crate::state::{AppState, JobRecord};

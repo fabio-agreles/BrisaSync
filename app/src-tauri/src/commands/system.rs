@@ -42,6 +42,16 @@ pub async fn save_settings(
     state: State<'_, AppState>,
     settings: Settings,
 ) -> AppResult<Settings> {
+    // O limite de banda é sempre conferido: o campo é livre e um valor ruim só
+    // falharia depois, dentro do rclone.
+    for valor in [&settings.bandwidth_up, &settings.bandwidth_down] {
+        if !super::sincronia::bwlimit_valido(valor) {
+            return Err(AppError::new(crate::idioma::texto(
+                "limite de banda inválido: use números como 5M ou 800k",
+                "invalid bandwidth limit: use numbers like 5M or 800k",
+            )));
+        }
+    }
     {
         let mut stored = state.settings.lock().await;
         // Só quando o proxy mudou: um valor antigo inválido não pode impedir

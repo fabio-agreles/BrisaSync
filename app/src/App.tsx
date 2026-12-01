@@ -259,13 +259,24 @@ export default function App() {
     syncAllRef.current = syncAll;
   }, [syncAll]);
 
+  // Só o que o backend devolveu vira estado: se salvar falhar, a tela continua
+  // com o que de fato está gravado. O efeito colateral fica fora do updater do
+  // `setSettings` (que o React pode repetir) para o save sair uma vez só.
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
   const updateSettings = useCallback(
-    (patch: Partial<Settings>) => {
-      setSettings((current) => {
-        const next = { ...current, ...patch };
-        void api.saveSettings(next).catch((cause) => notify(errorMessage(cause), "error"));
-        return next;
-      });
+    async (patch: Partial<Settings>): Promise<boolean> => {
+      const next = { ...settingsRef.current, ...patch };
+      try {
+        const saved = await api.saveSettings(next);
+        const merged = { ...next, ...saved };
+        settingsRef.current = merged;
+        setSettings(merged);
+        return true;
+      } catch (cause) {
+        notify(errorMessage(cause), "error");
+        return false;
+      }
     },
     [notify],
   );
@@ -273,7 +284,7 @@ export default function App() {
   const changeTheme = useCallback(
     (next: ThemePreference) => {
       setThemePreference(next);
-      updateSettings({ theme: next });
+      void updateSettings({ theme: next });
     },
     [updateSettings],
   );
