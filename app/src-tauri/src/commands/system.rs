@@ -8,6 +8,7 @@ use crate::{
     state::AppState,
 };
 use serde_json::Value;
+use std::path::PathBuf;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
@@ -597,7 +598,7 @@ const CHAVE_PUBLICA_ATUALIZACAO: &str = "RWSkOn2zvPsJYgaoW+YJISdbSbcz32y7Z6VBDZY
 /// a chave pública embutida. Qualquer falha — assinatura ausente, ilegível ou que
 /// não confere — cancela a instalação, para o caminho alternativo não rodar um
 /// instalador sem verificação.
-async fn verificar_assinatura(url: &str, bytes: &[u8]) -> AppResult<()> {
+async fn verificar_assinatura(url: &str, file_name: &str, bytes: &[u8]) -> AppResult<()> {
     use minisign_verify::{PublicKey, Signature};
 
     let sig_url = format!("{url}.sig");
@@ -634,12 +635,62 @@ async fn verificar_assinatura(url: &str, bytes: &[u8]) -> AppResult<()> {
     chave.verify(bytes, &assinatura, false).map_err(|_| {
         AppError::new("a assinatura da atualização não confere; instalação cancelada")
     })?;
+    // A assinatura vale para os bytes, mas não diz sozinha qual pacote é: sem esta
+    // conferência, um pacote antigo (com assinatura válida) poderia ser trocado
+    // pelo pedido. O comentário confiável é coberto pela assinatura.
+    if !comentario_confere(assinatura.trusted_comment(), file_name) {
+        return Err(AppError::new(
+            "a assinatura não é deste pacote; instalação cancelada",
+        ));
+    }
     Ok(())
 }
 
+/// O comentário confiável gerado pelo Tauri traz `timestamp:<n>` e `file:<nome>`
+/// separados por espaço ou tab. O `file:` precisa ser igual ao pacote pedido.
+pub(crate) fn comentario_confere(comentario_confiavel: &str, file_name: &str) -> bool {
+    !file_name.is_empty()
+        && comentario_confiavel
+            .split_whitespace()
+            .filter_map(|parte| parte.strip_prefix("file:"))
+            .any(|nome| nome == file_name)
+}
+
+/// Só aceita o caminho de releases do próprio repositório, por https. A URL é
+/// interpretada (e normalizada, resolvendo `..`) antes de olhar o caminho. O
+/// redirecionamento para `objects.githubusercontent.com` é seguido pelo próprio
+/// cliente, então só o endereço inicial precisa ser validado.
 fn url_de_atualizacao_valida(url: &str) -> bool {
-    url.starts_with("https://github.com/fabio-agreles/BrisaSync/")
-        || url.starts_with("https://objects.githubusercontent.com/")
+    let Ok(url) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    url.scheme() == "https"
+        && url.host_str() == Some("github.com")
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && url
+            .path()
+            .starts_with("/fabio-agreles/BrisaSync/releases/download/")
+}
+
+/// Cria uma pasta nova e privada (0700 no Unix) para o pacote baixado. Um nome
+/// previsível em `/tmp` deixaria outro usuário da máquina criar ou trocar o
+/// arquivo antes de ele ser aberto; aqui o nome é aleatório e `create_dir` falha
+/// se já existir.
+pub(crate) fn pasta_privada_de_download() -> std::io::Result<PathBuf> {
+    let mut sorteio = [0u8; 16];
+    getrandom::fill(&mut sorteio).map_err(|erro| std::io::Error::other(erro.to_string()))?;
+    let sufixo: String = sorteio.iter().map(|byte| format!("{byte:02x}")).collect();
+    let pasta = std::env::temp_dir().join(format!("brisasync-update-{sufixo}"));
+    let mut construtor = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        construtor.mode(0o700);
+    }
+    construtor.create(&pasta)?;
+    Ok(pasta)
 }
 
 /// Baixa o pacote da nova versão e inicia a instalação (ou abre o instalador).
@@ -648,7 +699,11 @@ pub async fn install_update(app: AppHandle, url: String, file_name: String) -> A
     if !url_de_atualizacao_valida(&url) {
         return Err(AppError::new("endereço de atualização não permitido"));
     }
-    if file_name.is_empty() || file_name.contains(['/', '\\']) {
+    if file_name.is_empty()
+        || file_name == "."
+        || file_name == ".."
+        || file_name.contains(['/', '\\'])
+    {
         return Err(AppError::new("nome de arquivo inválido"));
     }
 
@@ -698,11 +753,27 @@ pub async fn install_update(app: AppHandle, url: String, file_name: String) -> A
     // quando o manifesto não respondeu): antes de gravar e abrir o pacote, exigir
     // a mesma assinatura minisign que o updater confere no caminho normal. Sem
     // assinatura válida nada é gravado nem executado.
-    verificar_assinatura(&url, bytes.as_ref()).await?;
+    verificar_assinatura(&url, &file_name, bytes.as_ref()).await?;
 
-    let dest = std::env::temp_dir().join(&file_name);
-    std::fs::write(&dest, &bytes)
-        .map_err(|erro| AppError::new(format!("não foi possível salvar o instalador: {erro}")))?;
+    let pasta = pasta_privada_de_download().map_err(|erro| {
+        AppError::new(format!(
+            "não foi possível criar a pasta do instalador: {erro}"
+        ))
+    })?;
+    let dest = pasta.join(&file_name);
+    {
+        use std::io::Write as _;
+        let erro_ao_salvar = |erro: std::io::Error| {
+            AppError::new(format!("não foi possível salvar o instalador: {erro}"))
+        };
+        // `create_new`: nunca reaproveita nem segue um arquivo que já exista.
+        let mut arquivo = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&dest)
+            .map_err(erro_ao_salvar)?;
+        arquivo.write_all(&bytes).map_err(erro_ao_salvar)?;
+    }
 
     #[cfg(unix)]
     if file_name.ends_with(".AppImage") {
@@ -761,5 +832,80 @@ mod testes_limites {
         assert!(validar_limites(&atual, &novo).is_err());
         novo.bandwidth_down = "".into();
         assert!(validar_limites(&atual, &novo).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod testes_atualizador {
+    use super::*;
+
+    #[test]
+    fn url_de_atualizacao_e_estrita() {
+        assert!(url_de_atualizacao_valida(
+            "https://github.com/fabio-agreles/BrisaSync/releases/download/v1.2.0/a.deb"
+        ));
+        assert!(url_de_atualizacao_valida(
+            "https://github.com/fabio-agreles/BrisaSync/releases/download/v1.2.0/a.deb.sig"
+        ));
+        // `..` é normalizado pelo parser antes da checagem do caminho.
+        assert!(!url_de_atualizacao_valida(
+            "https://github.com/fabio-agreles/BrisaSync/../../outro/x/releases/download/a.deb"
+        ));
+        assert!(!url_de_atualizacao_valida(
+            "https://github.com/fabio-agreles/BrisaSync/releases/download/../../../../outro/a.deb"
+        ));
+        assert!(!url_de_atualizacao_valida(
+            "https://objects.githubusercontent.com/x"
+        ));
+        assert!(!url_de_atualizacao_valida(
+            "http://github.com/fabio-agreles/BrisaSync/releases/download/v1/a.deb"
+        ));
+        // Host enganoso (usuário@host) e subdomínio.
+        assert!(!url_de_atualizacao_valida(
+            "https://github.com@evil.com/fabio-agreles/BrisaSync/releases/download/v1/a.deb"
+        ));
+        assert!(!url_de_atualizacao_valida(
+            "https://evil.github.com/fabio-agreles/BrisaSync/releases/download/v1/a.deb"
+        ));
+        assert!(!url_de_atualizacao_valida("lixo"));
+    }
+
+    #[test]
+    fn comentario_confere_amarra_o_nome_do_pacote() {
+        assert!(comentario_confere(
+            "timestamp:1 file:BrisaSync_1.2.0_amd64.deb",
+            "BrisaSync_1.2.0_amd64.deb"
+        ));
+        assert!(comentario_confere(
+            "timestamp:1\tfile:BrisaSync_1.2.0_amd64.deb",
+            "BrisaSync_1.2.0_amd64.deb"
+        ));
+        assert!(!comentario_confere(
+            "timestamp:1 file:BrisaSync_1.1.0_amd64.deb",
+            "BrisaSync_1.2.0_amd64.deb"
+        ));
+        assert!(!comentario_confere(
+            "timestamp:1 file:BrisaSync_1.2.0_amd64.deb.old",
+            "BrisaSync_1.2.0_amd64.deb"
+        ));
+        assert!(!comentario_confere("timestamp:1", "a.deb"));
+        assert!(!comentario_confere("", ""));
+    }
+
+    #[test]
+    fn pasta_privada_e_unica_e_so_do_dono() {
+        let (a, b) = (
+            pasta_privada_de_download().unwrap(),
+            pasta_privada_de_download().unwrap(),
+        );
+        assert_ne!(a, b);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let modo = std::fs::metadata(&a).unwrap().permissions().mode() & 0o777;
+            assert_eq!(modo, 0o700);
+        }
+        let _ = std::fs::remove_dir(&a);
+        let _ = std::fs::remove_dir(&b);
     }
 }
