@@ -204,23 +204,15 @@ enum LadoDoConflito {
 /// laço; o limite só protege contra árvores absurdamente fundas.
 const PROFUNDIDADE_MAXIMA: usize = 64;
 
-/// Diz se a entrada é um link que a varredura não deve seguir. No Windows, as
-/// junções NTFS são pontos de reanálise que `is_symlink()` não reporta; sem
-/// checar o atributo, uma junção para um ancestral viraria um laço até o limite
-/// de profundidade.
+/// Diz se a entrada é um link que a varredura não deve seguir. No Windows o
+/// `std` já reporta como `is_symlink()` todo ponto de reanálise com o bit
+/// "name surrogate" — links simbólicos e junções NTFS incluídos —, então uma
+/// junção para um ancestral não vira laço. Checar o atributo de reanálise
+/// inteiro daria falso positivo: os marcadores do OneDrive (arquivos sob
+/// demanda), Dropbox, Google Drive e iCloud também são pontos de reanálise,
+/// mas sem esse bit, e os conflitos dentro dessas pastas sumiriam da varredura.
 fn e_link(entry: &std::fs::DirEntry) -> bool {
-    if entry.file_type().map(|t| t.is_symlink()).unwrap_or(false) {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        if let Ok(meta) = std::fs::symlink_metadata(entry.path()) {
-            return meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0;
-        }
-    }
-    false
+    entry.file_type().map(|t| t.is_symlink()).unwrap_or(false)
 }
 
 pub(super) fn collect_conflict_files(
