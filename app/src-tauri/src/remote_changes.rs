@@ -13,7 +13,7 @@
 //! pelos pais (com cache das pastas). Quando não dá para saber — item apagado
 //! de vez, erro de API, Nextcloud —, vale a conta inteira, como antes.
 
-use crate::{commands::dump_da_configuracao, oauth, state::AppState};
+use crate::{commands::dump_da_configuracao, state::AppState};
 use reqwest::StatusCode;
 use serde_json::Value;
 use std::{
@@ -241,14 +241,37 @@ fn texto(valor: &Value, campo: &str) -> Option<String> {
         .map(ToString::to_string)
 }
 
+/// Quantas vezes seguidas a busca de pastas pode falhar antes de o token andar
+/// mesmo assim: cada falha já manda sincronizar a conta inteira, então segurar
+/// o token para sempre só repetiria o disparo.
+const MAX_FALHAS_DE_BUSCA: u32 = 3;
+
+/// Client OAuth para renovar o token do Drive. Sem `client_id` próprio o token
+/// foi emitido para o client do rclone e o do app não consegue renová-lo.
+pub(crate) fn client_para_renovar(config: &Value) -> Option<(String, String)> {
+    let campo = |nome: &str| {
+        config
+            .get(nome)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    };
+    Some((campo("client_id")?, campo("client_secret")?))
+}
+
+/// Endereço da página de mudanças do Drive; inclui os drives compartilhados.
+pub(crate) fn url_de_mudancas_do_drive(page_token: &str) -> String {
+    format!(
+        "https://www.googleapis.com/drive/v3/changes?pageToken={page_token}&pageSize=100&supportsAllDrives=true&includeItemsFromAllDrives=true&fields=newStartPageToken,nextPageToken,changes(fileId,removed,file(name,parents))"
+    )
+}
+
 /// Dados para falar com o provedor de uma conta.
 struct Conta<'a> {
     client: &'a reqwest::Client,
     nome: &'a str,
     provider: &'a str,
     config: &'a Value,
-    id_do_app: &'a str,
-    segredo_do_app: &'a str,
 }
 
 #[derive(Default)]
@@ -260,6 +283,13 @@ pub struct RemoteWatcher {
     refreshed_tokens: HashMap<String, String>,
     /// Pastas já vistas de cada conta (Drive e OneDrive), para montar caminhos.
     arvores: HashMap<String, Arvore>,
+    /// Buscas de pasta que falharam em seguida, por conta (Drive e OneDrive).
+    falhas_de_busca: HashMap<String, u32>,
+    /// Última chamada de `localizar` precisou desistir de achar o caminho.
+    busca_falhou: bool,
+    /// Endereço do Drive no lugar do Google (só os testes usam).
+    #[cfg(test)]
+    base_do_drive: Option<String>,
     last_check: Option<Instant>,
 }
 
@@ -293,8 +323,6 @@ impl RemoteWatcher {
             return changed;
         };
 
-        let (id_do_app, segredo_do_app) = oauth::do_build().unwrap_or_default();
-
         for account in active_accounts {
             let Some(config) = dump.get(account) else {
                 continue;
@@ -320,8 +348,6 @@ impl RemoteWatcher {
                 nome: account,
                 provider,
                 config,
-                id_do_app: &id_do_app,
-                segredo_do_app: &segredo_do_app,
             };
 
             let alcance = match provider {
@@ -364,13 +390,7 @@ impl RemoteWatcher {
         let mut resp = montar(&token).send().await.ok()?;
         if resp.status() == StatusCode::UNAUTHORIZED {
             let novo = self
-                .refresh_for_account(
-                    conta.nome,
-                    conta.provider,
-                    conta.config,
-                    conta.id_do_app,
-                    conta.segredo_do_app,
-                )
+                .refresh_for_account(conta.nome, conta.provider, conta.config)
                 .await?;
             resp = montar(&novo).send().await.ok()?;
         }
@@ -385,24 +405,16 @@ impl RemoteWatcher {
         account: &str,
         provider: &str,
         config: &Value,
-        id_do_app: &str,
-        segredo_do_app: &str,
     ) -> Option<String> {
         let raw = config.get("token").and_then(Value::as_str)?;
         let token: Value = serde_json::from_str(raw).ok()?;
         let novo = match provider {
             "drive" => {
-                let client_id = config
-                    .get("client_id")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(id_do_app);
-                let client_secret = config
-                    .get("client_secret")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(segredo_do_app);
-                crate::login_google::renovar_token(&token, client_id, client_secret).await
+                // Sem client próprio, o token é do client do rclone: renovar com
+                // o do app falharia. O próximo `config dump` traz o que o
+                // rclone renovou.
+                let (client_id, client_secret) = client_para_renovar(config)?;
+                crate::login_google::renovar_token(&token, &client_id, &client_secret).await
             }
             "onedrive" => {
                 let client_id = config.get("client_id").and_then(Value::as_str);
@@ -425,7 +437,7 @@ impl RemoteWatcher {
             let body = self
                 .pedir(
                     conta,
-                    "https://www.googleapis.com/drive/v3/changes/startPageToken",
+                    "https://www.googleapis.com/drive/v3/changes/startPageToken?supportsAllDrives=true",
                     None,
                 )
                 .await?;
@@ -434,16 +446,17 @@ impl RemoteWatcher {
             return None;
         };
 
+        // O token novo só vale depois que `localizar` entregar o resultado:
+        // gravá-lo antes perderia os eventos se a busca das pastas falhasse.
+        let mut novo_token = None;
         let mut paginas = Vec::new();
         for _ in 0..MAX_PAGINAS {
-            let url = format!(
-                "https://www.googleapis.com/drive/v3/changes?pageToken={token}&pageSize=100&fields=newStartPageToken,nextPageToken,changes(fileId,removed,file(name,parents))"
-            );
+            let url = self.url_do_drive(&url_de_mudancas_do_drive(&token));
             let body = self.pedir(conta, &url, None).await?;
             let pagina = pagina_do_drive(&body);
             let proxima = pagina.continua.clone();
             if let Some(proximo) = pagina.fim.clone().or_else(|| proxima.clone()) {
-                self.tokens.insert(conta.nome.to_string(), proximo);
+                novo_token = Some(proximo);
             }
             paginas.push(pagina);
             match proxima {
@@ -452,25 +465,63 @@ impl RemoteWatcher {
             }
         }
 
-        let arquivo = |id: &str| {
-            format!("https://www.googleapis.com/drive/v3/files/{id}?fields=id,name,parents")
-        };
-        self.localizar(
-            conta,
-            paginas,
-            "https://www.googleapis.com/drive/v3/files/root?fields=id",
-            arquivo,
-            |body| {
-                let pai = body
-                    .get("parents")
-                    .and_then(Value::as_array)
-                    .and_then(|pais| pais.first())
-                    .and_then(Value::as_str)
-                    .map(ToString::to_string);
-                Some((texto(body, "name")?, pai))
-            },
-        )
-        .await
+        let base = self.url_do_drive("https://www.googleapis.com/drive/v3");
+        let arquivo =
+            |id: &str| format!("{base}/files/{id}?supportsAllDrives=true&fields=id,name,parents");
+        let alcance = self
+            .localizar(
+                conta,
+                paginas,
+                &format!("{base}/files/root?fields=id"),
+                arquivo,
+                |body| {
+                    let pai = body
+                        .get("parents")
+                        .and_then(Value::as_array)
+                        .and_then(|pais| pais.first())
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string);
+                    Some((texto(body, "name")?, pai))
+                },
+            )
+            .await;
+        self.concluir(conta, alcance, novo_token)
+    }
+
+    /// Só no teste o Drive pode ficar em outro endereço.
+    fn url_do_drive(&self, url: &str) -> String {
+        #[cfg(test)]
+        if let Some(base) = &self.base_do_drive {
+            return url.replacen("https://www.googleapis.com/drive/v3", base, 1);
+        }
+        url.to_string()
+    }
+
+    /// Grava o token novo depois de `localizar`. Se a busca de pastas falhou, o
+    /// token fica onde estava para os mesmos eventos virem de novo (e a conta
+    /// inteira já foi marcada); só depois de `MAX_FALHAS_DE_BUSCA` falhas
+    /// seguidas ele anda, para não repetir o disparo para sempre.
+    fn concluir(
+        &mut self,
+        conta: &Conta<'_>,
+        alcance: Option<Alcance>,
+        novo_token: Option<String>,
+    ) -> Option<Alcance> {
+        let falhou = std::mem::take(&mut self.busca_falhou);
+        let falhas = self
+            .falhas_de_busca
+            .entry(conta.nome.to_string())
+            .or_default();
+        *falhas = if falhou { *falhas + 1 } else { 0 };
+        if !falhou || *falhas >= MAX_FALHAS_DE_BUSCA {
+            if falhou {
+                *falhas = 0;
+            }
+            if let Some(token) = novo_token {
+                self.tokens.insert(conta.nome.to_string(), token);
+            }
+        }
+        alcance
     }
 
     async fn check_onedrive(&mut self, conta: &Conta<'_>) -> Option<Alcance> {
@@ -487,13 +538,15 @@ impl RemoteWatcher {
             return None;
         };
 
+        // Mesmo cuidado do Drive: o link novo só vale depois de `localizar`.
+        let mut novo_link = None;
         let mut paginas = Vec::new();
         for _ in 0..MAX_PAGINAS {
             let body = self.pedir(conta, &link, None).await?;
             let pagina = pagina_do_onedrive(&body);
             let proxima = pagina.continua.clone();
             if let Some(proximo) = pagina.fim.clone().or_else(|| proxima.clone()) {
-                self.tokens.insert(conta.nome.to_string(), proximo);
+                novo_link = Some(proximo);
             }
             paginas.push(pagina);
             match proxima {
@@ -507,17 +560,19 @@ impl RemoteWatcher {
                 "https://graph.microsoft.com/v1.0/me/drive/items/{id}?$select=id,name,parentReference"
             )
         };
-        self.localizar(
-            conta,
-            paginas,
-            "https://graph.microsoft.com/v1.0/me/drive/root?$select=id",
-            item,
-            |body| {
-                let pai = body.get("parentReference").and_then(|p| texto(p, "id"));
-                Some((texto(body, "name")?, pai))
-            },
-        )
-        .await
+        let alcance = self
+            .localizar(
+                conta,
+                paginas,
+                "https://graph.microsoft.com/v1.0/me/drive/root?$select=id",
+                item,
+                |body| {
+                    let pai = body.get("parentReference").and_then(|p| texto(p, "id"));
+                    Some((texto(body, "name")?, pai))
+                },
+            )
+            .await;
+        self.concluir(conta, alcance, novo_link)
     }
 
     /// Transforma páginas de itens (por ID) em caminhos, buscando as pastas
@@ -546,6 +601,7 @@ impl RemoteWatcher {
                 .await
                 .and_then(|body| texto(&body, "id"))
             else {
+                self.busca_falhou = true;
                 return Some(Alcance::Conta);
             };
             self.arvores.entry(conta.nome.to_string()).or_default().raiz = Some(raiz);
@@ -579,6 +635,7 @@ impl RemoteWatcher {
                     Passo::Falta(id) => {
                         buscas += 1;
                         if buscas > MAX_BUSCAS_DE_PAIS {
+                            self.busca_falhou = true;
                             return Some(Alcance::Conta);
                         }
                         let Some((nome, pai)) = self
@@ -586,6 +643,7 @@ impl RemoteWatcher {
                             .await
                             .and_then(|body| ler_item(&body))
                         else {
+                            self.busca_falhou = true;
                             return Some(Alcance::Conta);
                         };
                         self.arvores
@@ -625,7 +683,6 @@ impl RemoteWatcher {
                 )
                 .await?;
             if let Some(proximo) = texto(&body, "cursor") {
-                self.tokens.insert(conta.nome.to_string(), proximo.clone());
                 cursor = proximo;
             }
             let caminhos = caminhos_do_dropbox(&body);
@@ -640,6 +697,9 @@ impl RemoteWatcher {
                 break;
             }
         }
+        // O cursor só anda depois de todas as páginas lidas: se uma falhar no
+        // meio, as anteriores voltam na próxima rodada em vez de se perderem.
+        self.tokens.insert(conta.nome.to_string(), cursor);
         alcance
     }
 
@@ -908,8 +968,6 @@ mod tests {
             nome: "pessoal",
             provider: "drive",
             config: &config,
-            id_do_app: "",
-            segredo_do_app: "",
         };
         let pagina = |id: &str, nome: &str, pai: &str| Pagina {
             itens: vec![ItemMudado {
@@ -982,6 +1040,75 @@ mod tests {
             .localizar(&conta, vec![Pagina::default()], &url_raiz, url_item, ler)
             .await;
         assert_eq!(vazio, None);
+    }
+
+    #[test]
+    fn client_para_renovar_exige_client_proprio() {
+        assert_eq!(client_para_renovar(&json!({})), None);
+        assert_eq!(
+            client_para_renovar(&json!({ "client_id": "", "client_secret": "s" })),
+            None
+        );
+        assert_eq!(
+            client_para_renovar(&json!({ "client_id": "i", "client_secret": "s" })),
+            Some(("i".to_string(), "s".to_string()))
+        );
+    }
+
+    #[test]
+    fn url_de_mudancas_do_drive_enxerga_drives_compartilhados() {
+        let url = url_de_mudancas_do_drive("7");
+        assert!(url.contains("pageToken=7"));
+        assert!(url.contains("supportsAllDrives=true"));
+        assert!(url.contains("includeItemsFromAllDrives=true"));
+    }
+
+    #[tokio::test]
+    async fn token_so_avanca_depois_de_localizar() {
+        let changes = r#"{"newStartPageToken":"9","changes":[{"fileId":"N","file":{"name":"nota.txt","parents":["P"]}}]}"#;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let config = json!({ "type": "drive", "token": r#"{"access_token":"t"}"# });
+
+        // `files/<id>` falha: o evento não pode ser dado como visto.
+        let (base, _) = provedor_de_mentira(vec![("/changes", changes)]).await;
+        let conta = Conta {
+            client: &client,
+            nome: "pessoal",
+            provider: "drive",
+            config: &config,
+        };
+        let mut watcher = RemoteWatcher {
+            base_do_drive: Some(base),
+            ..RemoteWatcher::default()
+        };
+        watcher.tokens.insert("pessoal".into(), "5".into());
+        let alcance = watcher.check_drive(&conta).await;
+        assert_eq!(alcance, Some(Alcance::Conta));
+        assert_eq!(watcher.tokens["pessoal"], "5");
+        // Falha que não passa: depois de algumas tentativas o token anda, para
+        // não disparar para sempre (a conta inteira já foi sincronizada).
+        watcher.check_drive(&conta).await;
+        watcher.check_drive(&conta).await;
+        assert_eq!(watcher.tokens["pessoal"], "9");
+
+        // Tudo responde: o token avança.
+        let (base, _) = provedor_de_mentira(vec![
+            ("/changes", changes),
+            ("/files/root", r#"{"id":"R"}"#),
+            ("/files/P", r#"{"id":"P","name":"Docs","parents":["R"]}"#),
+        ])
+        .await;
+        let mut watcher = RemoteWatcher {
+            base_do_drive: Some(base),
+            ..RemoteWatcher::default()
+        };
+        watcher.tokens.insert("pessoal".into(), "5".into());
+        let alcance = watcher.check_drive(&conta).await;
+        assert_eq!(
+            alcance,
+            Some(Alcance::Caminhos(vec!["Docs/nota.txt".to_string()]))
+        );
+        assert_eq!(watcher.tokens["pessoal"], "9");
     }
 
     #[test]
