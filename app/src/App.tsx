@@ -260,23 +260,32 @@ export default function App() {
   }, [syncAll]);
 
   // Só o que o backend devolveu vira estado: se salvar falhar, a tela continua
-  // com o que de fato está gravado. O efeito colateral fica fora do updater do
-  // `setSettings` (que o React pode repetir) para o save sair uma vez só.
+  // com o que de fato está gravado. O save fica fora do updater do
+  // `setSettings` (que o React pode repetir) e os saves entram numa fila: cada
+  // um parte do resultado do anterior, senão dois toques seguidos mandariam
+  // objetos inteiros e o segundo desfaria o primeiro.
   const settingsRef = useRef(settings);
-  settingsRef.current = settings;
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+  const filaSalvar = useRef<Promise<unknown>>(Promise.resolve());
   const updateSettings = useCallback(
-    async (patch: Partial<Settings>): Promise<boolean> => {
-      const next = { ...settingsRef.current, ...patch };
-      try {
-        const saved = await api.saveSettings(next);
-        const merged = { ...next, ...saved };
-        settingsRef.current = merged;
-        setSettings(merged);
-        return true;
-      } catch (cause) {
-        notify(errorMessage(cause), "error");
-        return false;
-      }
+    (patch: Partial<Settings>): Promise<boolean> => {
+      const tarefa = filaSalvar.current.then(async () => {
+        const next = { ...settingsRef.current, ...patch };
+        try {
+          const saved = await api.saveSettings(next);
+          const merged = { ...next, ...saved };
+          settingsRef.current = merged;
+          setSettings(merged);
+          return true;
+        } catch (cause) {
+          notify(errorMessage(cause), "error");
+          return false;
+        }
+      });
+      filaSalvar.current = tarefa;
+      return tarefa;
     },
     [notify],
   );

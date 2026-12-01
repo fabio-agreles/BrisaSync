@@ -53,4 +53,27 @@ describe("limites de banda", () => {
     await waitFor(() => expect(salvar).toHaveBeenCalledTimes(1));
     expect(salvar).toHaveBeenCalledWith(expect.objectContaining({ bandwidthUp: "1M" }));
   });
+
+  it("dois ajustes seguidos são salvos em ordem e sem perder o primeiro", async () => {
+    const salvar = vi.spyOn(demoBackend, "saveSettings");
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /Ajustes/ }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Sincronização" }));
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Limite de envio" }), {
+      target: { value: "1M" },
+    });
+    fireEvent.change(screen.getByRole("textbox", { name: "Limite de download" }), {
+      target: { value: "2M" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Salvar limites" }));
+    // Segundo toque antes de o primeiro terminar.
+    fireEvent.click(screen.getByRole("button", { name: "Mais recente" }));
+
+    await waitFor(() => expect(salvar).toHaveBeenCalledTimes(2));
+    const [primeira, segunda] = salvar.mock.calls.map((c) => c[0]);
+    expect(primeira.bandwidthUp).toBe("1M");
+    expect(segunda.bandwidthUp).toBe("1M");
+    expect(segunda.conflictPolicy).toBe("newer");
+  });
 });

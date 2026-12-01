@@ -36,24 +36,34 @@ pub async fn get_settings(state: State<'_, AppState>) -> AppResult<Settings> {
     Ok(state.settings.lock().await.clone())
 }
 
-#[tauri::command]
-pub async fn save_settings(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    settings: Settings,
-) -> AppResult<Settings> {
-    // O limite de banda é sempre conferido: o campo é livre e um valor ruim só
-    // falharia depois, dentro do rclone.
-    for valor in [&settings.bandwidth_up, &settings.bandwidth_down] {
-        if !super::sincronia::bwlimit_valido(valor) {
+/// Recusa um limite de banda inválido, mas só quando o campo mudou: versões
+/// antigas aceitavam texto livre, e um valor velho já gravado não pode
+/// impedir de salvar tema, idioma etc.
+fn validar_limites(atual: &Settings, novo: &Settings) -> AppResult<()> {
+    let campos = [
+        (&atual.bandwidth_up, &novo.bandwidth_up),
+        (&atual.bandwidth_down, &novo.bandwidth_down),
+    ];
+    for (antigo, valor) in campos {
+        if antigo.trim() != valor.trim() && !super::sincronia::bwlimit_valido(valor) {
             return Err(AppError::new(crate::idioma::texto(
                 "limite de banda inválido: use números como 5M ou 800k",
                 "invalid bandwidth limit: use numbers like 5M or 800k",
             )));
         }
     }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn save_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings: Settings,
+) -> AppResult<Settings> {
     {
         let mut stored = state.settings.lock().await;
+        validar_limites(&stored, &settings)?;
         // Só quando o proxy mudou: um valor antigo inválido não pode impedir
         // de salvar os outros ajustes.
         if stored.proxy.trim() != settings.proxy.trim() {
@@ -729,4 +739,27 @@ pub fn open_url(url: String) -> AppResult<()> {
     abrir_endereco(&url)
         .map_err(|erro| AppError::new(format!("não foi possível abrir {url}: {erro}")))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod testes_limites {
+    use super::*;
+
+    #[test]
+    fn limite_antigo_invalido_nao_trava_outros_ajustes() {
+        let atual = Settings {
+            bandwidth_up: "5 MB/s".into(),
+            ..Default::default()
+        };
+        let mut novo = atual.clone();
+        novo.auto_retry = !novo.auto_retry;
+        assert!(validar_limites(&atual, &novo).is_ok());
+        novo.bandwidth_up = "abc".into();
+        assert!(validar_limites(&atual, &novo).is_err());
+        novo.bandwidth_up = "5M".into();
+        novo.bandwidth_down = "x y".into();
+        assert!(validar_limites(&atual, &novo).is_err());
+        novo.bandwidth_down = "".into();
+        assert!(validar_limites(&atual, &novo).is_ok());
+    }
 }
