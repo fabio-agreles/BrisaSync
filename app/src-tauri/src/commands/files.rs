@@ -536,6 +536,20 @@ pub async fn scan_conflicts(state: State<'_, AppState>) -> AppResult<Vec<Conflic
 /// BrisaSync, nunca é apagada; a escolhida volta ao nome original. Os mesmos
 /// passos são repetidos na nuvem e, em seguida, uma rodada normal (sem
 /// `force`) confirma a pasta.
+/// Resolver um conflito mexe na pasta local e espelha na nuvem; com um bisync
+/// da mesma pasta em preparação ou rodando, os dois brigariam pelos mesmos
+/// arquivos. `reservou` diz se a resolução conseguiu a reserva de início da
+/// pasta (ninguém está preparando uma rodada); `job_pendente`, se há rodada.
+pub(crate) fn conflito_pode_ser_resolvido(reservou: bool, job_pendente: bool) -> AppResult<()> {
+    if reservou && !job_pendente {
+        return Ok(());
+    }
+    Err(AppError::new(crate::idioma::texto(
+        "aguarde a sincronização desta pasta terminar e tente de novo",
+        "wait for this folder's sync to finish and try again",
+    )))
+}
+
 #[tauri::command]
 pub async fn resolve_conflict(
     app: AppHandle,
@@ -581,7 +595,50 @@ pub async fn resolve_conflict(
             })?
     };
 
-    let target = folder.join(&base_name);
+    // Reserva a pasta como se fosse iniciar uma rodada: enquanto a resolução
+    // mexe no disco e na nuvem, nenhum bisync dela começa (e, se já há um, a
+    // resolução espera). A reserva é liberada antes da rodada do fim.
+    let reservou = state.begin_start(&profile_id).await;
+    let job_pendente = state.perfil_tem_job_pendente(&profile_id).await;
+    if let Err(erro) = conflito_pode_ser_resolvido(reservou, job_pendente) {
+        if reservou {
+            state.end_start(&profile_id).await;
+        }
+        return Err(erro);
+    }
+    let resultado = resolver_com_a_pasta_reservada(
+        &state,
+        &action,
+        &base_name,
+        &folder,
+        (&profile_id, &raiz, &remote),
+        (path1, path2),
+    )
+    .await;
+    state.end_start(&profile_id).await;
+    resultado?;
+
+    // Rodada normal, sem `force`: o `force` só sai do botão "Confirmar
+    // exclusões".
+    state.reset_attempts(&profile_id).await;
+    let _ = start_profile(&state, &profile_id, false).await;
+    let _ = app.emit("sync://changed", ());
+    let _ = app.emit("sync://snapshot", snapshot(&state).await);
+
+    Ok(scan_conflicts_inner(&state).await)
+}
+
+/// O trabalho de `resolve_conflict` no disco e na nuvem, com a pasta já
+/// reservada (sem rodada dela começando no meio).
+async fn resolver_com_a_pasta_reservada(
+    state: &AppState,
+    action: &str,
+    base_name: &str,
+    folder: &Path,
+    (profile_id, raiz, remote): (&str, &Path, &str),
+    (path1, path2): (Option<String>, Option<String>),
+) -> AppResult<()> {
+    let target = folder.join(base_name);
     if target.exists() {
         return Err(AppError::new(format!(
             "já existe \"{base_name}\" nesta pasta; mova ou renomeie antes de resolver"
@@ -598,7 +655,7 @@ pub async fn resolve_conflict(
             .ok_or_else(|| AppError::new("a versão escolhida não está mais disponível"))?;
         let path = std::fs::canonicalize(raw)
             .map_err(|_| AppError::new("a versão escolhida não está mais disponível"))?;
-        if path.parent() != Some(folder.as_path()) {
+        if path.parent() != Some(folder) {
             return Err(AppError::new(
                 "a versão escolhida não está na pasta esperada",
             ));
@@ -635,7 +692,7 @@ pub async fn resolve_conflict(
     };
     // A vencedora precisa existir; a perdedora pode já ter sumido (o usuário
     // apagou à mão) e então simplesmente não há o que descartar.
-    let (nome1, nome2, variantes) = match action.as_str() {
+    let (nome1, nome2, variantes) = match action {
         "remote" => (
             nome(&verify(&path1, LadoDoConflito::Nuvem)?),
             verify(&path2, LadoDoConflito::Local)
@@ -657,26 +714,26 @@ pub async fn resolve_conflict(
                 nome(&remote),
                 nome(&local),
                 (
-                    nome(&unique_path(&folder, &variant_name(&base_name, "nuvem"))?),
-                    nome(&unique_path(&folder, &variant_name(&base_name, "local"))?),
+                    nome(&unique_path(folder, &variant_name(base_name, "nuvem"))?),
+                    nome(&unique_path(folder, &variant_name(base_name, "local"))?),
                 ),
             )
         }
     };
     let passos = plano_de_resolucao(
-        &action,
-        &base_name,
+        action,
+        base_name,
         &nome1,
         &nome2,
         (&variantes.0, &variantes.1),
     )?;
-    aplicar_no_disco(&folder, &passos, &backup_dir)?;
+    aplicar_no_disco(folder, &passos, &backup_dir)?;
 
     state
         .push_activity(
             "conflict",
             crate::idioma::texto("Conflito resolvido", "Conflict resolved"),
-            &format!("{base_name} · {}", action_label(&action)),
+            &format!("{base_name} · {}", action_label(action)),
             None,
         )
         .await;
@@ -691,8 +748,8 @@ pub async fn resolve_conflict(
     // de cada lado mesmo quando os dois mudaram igual, e numa pasta de poucos
     // arquivos as duas cópias passam dos 50%. Mesmo assim a resolução já está
     // nos dois lados, e confirmar só acerta as listagens.
-    if let Some(pasta_rel) = pasta_relativa(&raiz, &folder) {
-        if let Err(erro) = espelhar_na_nuvem(&state, &remote, &pasta_rel, &passos).await {
+    if let Some(pasta_rel) = pasta_relativa(raiz, folder) {
+        if let Err(erro) = espelhar_na_nuvem(state, remote, &pasta_rel, &passos).await {
             state
                 .push_activity(
                     "info",
@@ -710,20 +767,13 @@ pub async fn resolve_conflict(
                             erro.message
                         ),
                     ),
-                    Some(&profile_id),
+                    Some(profile_id),
                 )
                 .await;
         }
     }
 
-    // Rodada normal, sem `force`: o `force` só sai do botão "Confirmar
-    // exclusões".
-    state.reset_attempts(&profile_id).await;
-    let _ = start_profile(&state, &profile_id, false).await;
-    let _ = app.emit("sync://changed", ());
-    let _ = app.emit("sync://snapshot", snapshot(&state).await);
-
-    Ok(scan_conflicts_inner(&state).await)
+    Ok(())
 }
 
 /// Um passo da resolução de conflito, com nomes de arquivo dentro da pasta do
@@ -1102,6 +1152,26 @@ pub async fn empty_trash(state: State<'_, AppState>) -> AppResult<()> {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn conflito_so_se_resolve_sem_rodada_da_pasta() {
+        let _guarda = crate::idioma::TRAVA
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::idioma::definir("pt");
+        assert!(conflito_pode_ser_resolvido(true, false).is_ok());
+        let erro = conflito_pode_ser_resolvido(false, false).unwrap_err();
+        assert!(erro
+            .message
+            .contains("aguarde a sincronização desta pasta terminar"));
+        assert!(conflito_pode_ser_resolvido(true, true).is_err());
+        crate::idioma::definir("en");
+        let erro = conflito_pode_ser_resolvido(true, true).unwrap_err();
+        crate::idioma::definir("pt");
+        assert!(erro
+            .message
+            .contains("wait for this folder's sync to finish"));
+    }
 
     fn entrada(nome: &str) -> RemoteEntry {
         RemoteEntry {
