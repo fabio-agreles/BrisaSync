@@ -630,6 +630,9 @@ async fn verificar_assinatura(url: &str, file_name: &str, bytes: &[u8]) -> AppRe
 
     let chave = PublicKey::from_base64(CHAVE_PUBLICA_ATUALIZACAO)
         .map_err(|erro| AppError::new(format!("chave pública inválida: {erro}")))?;
+    // O `.sig` publicado é o texto minisign em base64 (como o updater do Tauri lê).
+    let assinatura_texto = decodificar_assinatura(&assinatura_texto)
+        .map_err(|erro| AppError::new(format!("assinatura ilegível: {erro}")))?;
     let assinatura = Signature::decode(&assinatura_texto)
         .map_err(|erro| AppError::new(format!("assinatura ilegível: {erro}")))?;
     chave.verify(bytes, &assinatura, false).map_err(|_| {
@@ -638,12 +641,87 @@ async fn verificar_assinatura(url: &str, file_name: &str, bytes: &[u8]) -> AppRe
     // A assinatura vale para os bytes, mas não diz sozinha qual pacote é: sem esta
     // conferência, um pacote antigo (com assinatura válida) poderia ser trocado
     // pelo pedido. O comentário confiável é coberto pela assinatura.
-    if !comentario_confere(assinatura.trusted_comment(), file_name) {
-        return Err(AppError::new(
+    let comentario = assinatura.trusted_comment();
+    if !comentario_confere(comentario, file_name) {
+        return Err(AppError::new(crate::idioma::texto(
             "a assinatura não é deste pacote; instalação cancelada",
-        ));
+            "the signature is not for this package; installation cancelled",
+        )));
+    }
+    // Sem isto, url e file_name (vindos do front) poderiam apontar para uma versão
+    // antiga com assinatura válida (rebaixamento). O `version:` assinado precisa
+    // ser mais novo que o instalado, como o `verify_signed_version` do Tauri.
+    if !versao_do_comentario_e_nova(comentario, env!("CARGO_PKG_VERSION")) {
+        return Err(AppError::new(crate::idioma::texto(
+            "a versão assinada não é mais nova que a instalada; instalação cancelada",
+            "the signed version is not newer than the installed one; installation cancelled",
+        )));
     }
     Ok(())
+}
+
+/// Valor do token `<chave>` (p.ex. `file:`) no comentário confiável, que separa
+/// os campos por espaço ou tab.
+fn campo_do_comentario<'a>(comentario: &'a str, chave: &str) -> Option<&'a str> {
+    comentario
+        .split_whitespace()
+        .find_map(|parte| parte.strip_prefix(chave))
+}
+
+/// O `version:` assinado existe e é mais novo que `instalada`.
+pub(crate) fn versao_do_comentario_e_nova(comentario: &str, instalada: &str) -> bool {
+    campo_do_comentario(comentario, "version:")
+        .is_some_and(|versao| !versao.is_empty() && versao_mais_nova(instalada, versao))
+}
+
+/// Texto da assinatura a partir do corpo do `.sig`: o publicado é base64 do
+/// texto minisign; o texto puro (`untrusted comment:`) também é aceito.
+pub(crate) fn decodificar_assinatura(corpo: &str) -> Result<String, String> {
+    let corpo = corpo.trim();
+    if corpo.starts_with("untrusted comment:") {
+        return Ok(corpo.to_string());
+    }
+    let bytes = base64_padrao(corpo)?;
+    String::from_utf8(bytes).map_err(|_| "texto da assinatura inválido".to_string())
+}
+
+/// Base64 padrão (com `=`), ignorando espaços e quebras de linha. Feito à mão
+/// porque o projeto não tem dependência de base64 para o alfabeto padrão.
+fn base64_padrao(entrada: &str) -> Result<Vec<u8>, String> {
+    let limpo: Vec<u8> = entrada
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if limpo.is_empty() || !limpo.len().is_multiple_of(4) {
+        return Err("base64 inválido".into());
+    }
+    let valor = |b: u8| -> Result<u32, String> {
+        match b {
+            b'A'..=b'Z' => Ok(u32::from(b - b'A')),
+            b'a'..=b'z' => Ok(u32::from(b - b'a') + 26),
+            b'0'..=b'9' => Ok(u32::from(b - b'0') + 52),
+            b'+' => Ok(62),
+            b'/' => Ok(63),
+            _ => Err("base64 inválido".to_string()),
+        }
+    };
+    let blocos = limpo.len() / 4;
+    let mut saida = Vec::with_capacity(blocos * 3);
+    for (i, bloco) in limpo.chunks(4).enumerate() {
+        let ultimo = i + 1 == blocos;
+        let pads = bloco.iter().rev().take_while(|&&b| b == b'=').count();
+        if pads > 2 || (pads > 0 && !ultimo) {
+            return Err("base64 inválido".into());
+        }
+        let mut acumulado = 0u32;
+        for &b in &bloco[..4 - pads] {
+            acumulado = (acumulado << 6) | valor(b)?;
+        }
+        acumulado <<= 6 * pads as u32;
+        let tres = acumulado.to_be_bytes();
+        saida.extend_from_slice(&tres[1..4 - pads]);
+    }
+    Ok(saida)
 }
 
 /// O comentário confiável gerado pelo Tauri traz `timestamp:<n>` e `file:<nome>`
@@ -665,6 +743,8 @@ fn url_de_atualizacao_valida(url: &str) -> bool {
         return false;
     };
     url.scheme() == "https"
+        && url.query().is_none()
+        && url.fragment().is_none()
         && url.host_str() == Some("github.com")
         && url.username().is_empty()
         && url.password().is_none()
@@ -907,5 +987,77 @@ mod testes_atualizador {
         }
         let _ = std::fs::remove_dir(&a);
         let _ = std::fs::remove_dir(&b);
+    }
+
+    /// Corpo exato do `.sig` publicado na v1.2.0-beta.3 (base64 do texto minisign).
+    const SIG_REAL: &str =
+        "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTa09uMnp2UHNKWXA0VlR5Ym1nZFRzQ2RzSklGWkN5OXlhcXhlR05pRm5kQjNVQ1BMdWYyd0dsNFFSRTlMZXFUd3NmUi9XWkd3ZElYdysveVlKdE51aTdtSm1SK1gxZXdvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1OTkzMTc4CWZpbGU6QnJpc2FTeW5jXzEuMi4wLWJldGEuM19hbWQ2NC5BcHBJbWFnZQl2ZXJzaW9uOjEuMi4wLWJldGEuMwpsMTNIZ1FjVXE1dURCWHJ4UnQ4eHdYb2ZnejFWaG9OQjFYMHR2dCtXRmVtNnVaRnh6WVlONzBiRXIwY3RxdWVwaFJIVUF0a1grZ2R4YWRnNDZPeHZBZz09Cg==";
+
+    #[test]
+    fn assinatura_publicada_em_base64_e_decodificada() {
+        let texto = decodificar_assinatura(SIG_REAL).unwrap();
+        assert!(texto.starts_with("untrusted comment:"));
+        let assinatura = minisign_verify::Signature::decode(&texto).unwrap();
+        let comentario = assinatura.trusted_comment();
+        assert!(comentario_confere(
+            comentario,
+            "BrisaSync_1.2.0-beta.3_amd64.AppImage"
+        ));
+        assert!(!comentario_confere(
+            comentario,
+            "BrisaSync_1.2.0-beta.2_amd64.AppImage"
+        ));
+        assert!(versao_do_comentario_e_nova(comentario, "1.2.0-beta.2"));
+        assert!(!versao_do_comentario_e_nova(comentario, "1.2.0-beta.3"));
+    }
+
+    #[test]
+    fn decodificar_assinatura_tolera_espacos_texto_puro_e_rejeita_lixo() {
+        let com_quebras = format!("{}\n  {}\r\n", &SIG_REAL[..10], &SIG_REAL[10..]);
+        assert_eq!(
+            decodificar_assinatura(&com_quebras).unwrap(),
+            decodificar_assinatura(SIG_REAL).unwrap()
+        );
+        assert_eq!(decodificar_assinatura("YQ==").unwrap(), "a");
+        assert_eq!(decodificar_assinatura("YWI=").unwrap(), "ab");
+        assert_eq!(decodificar_assinatura("YWJj").unwrap(), "abc");
+        assert_eq!(decodificar_assinatura("YWJj\n").unwrap(), "abc");
+        assert_eq!(
+            decodificar_assinatura("untrusted comment: x\nAAA").unwrap(),
+            "untrusted comment: x\nAAA"
+        );
+        assert!(decodificar_assinatura("@@@@").is_err());
+        assert!(decodificar_assinatura("YWJ").is_err());
+        assert!(decodificar_assinatura("YQ=a").is_err());
+        assert!(decodificar_assinatura("/w==").is_err()); // bytes que não são UTF-8
+    }
+
+    #[test]
+    fn versao_assinada_precisa_ser_mais_nova_que_a_instalada() {
+        assert!(versao_do_comentario_e_nova(
+            "timestamp:1\tfile:a\tversion:1.3.0",
+            "1.2.0"
+        ));
+        assert!(!versao_do_comentario_e_nova(
+            "timestamp:1 file:a version:1.2.0",
+            "1.2.0"
+        ));
+        assert!(!versao_do_comentario_e_nova(
+            "timestamp:1 file:a version:1.1.0",
+            "1.2.0"
+        ));
+        assert!(!versao_do_comentario_e_nova("timestamp:1 file:a", "1.2.0"));
+        assert!(!versao_do_comentario_e_nova(
+            "timestamp:1 file:a version:",
+            "1.2.0"
+        ));
+    }
+
+    #[test]
+    fn url_com_consulta_ou_fragmento_e_recusada() {
+        let base = "https://github.com/fabio-agreles/BrisaSync/releases/download/v1/a.deb";
+        assert!(url_de_atualizacao_valida(base));
+        assert!(!url_de_atualizacao_valida(&format!("{base}?x=1")));
+        assert!(!url_de_atualizacao_valida(&format!("{base}#frag")));
     }
 }
