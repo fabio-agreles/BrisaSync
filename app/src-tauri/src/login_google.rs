@@ -130,62 +130,62 @@ async fn esperar_codigo(ouvinte: TcpListener, estado: &str) -> AppResult<String>
 
             let campos = campos_da_consulta(&consulta);
 
-            if let Some(erro) = campo(&campos, "error") {
-                let recusou = erro == "access_denied";
-                responder(
-                    &mut fluxo,
-                    200,
-                    &pagina_de_erro(
-                        if recusou {
-                            "Autorização cancelada"
-                        } else {
-                            "O Google recusou a autorização"
-                        },
-                        if recusou {
-                            "Authorization cancelled"
-                        } else {
-                            "Google refused the authorization"
-                        },
-                    ),
-                )
-                .await;
-                return Err(if recusou {
-                    falha(
-                        "a autorização foi cancelada no navegador — nada foi alterado.",
-                        "the authorization was cancelled in the browser — nothing was changed.",
+            // O `state` vem antes de tudo: pedido que não é desta tentativa (outra
+            // aba, um script local, o `error=` forjado) não derruba a autorização.
+            let codigo = match classificar_retorno(&campos, estado) {
+                Retorno::Ignorar => {
+                    responder(
+                        &mut fluxo,
+                        400,
+                        &pagina_de_erro("Tentativa antiga", "Outdated attempt"),
                     )
-                } else {
-                    falha(
-                        &format!("o Google recusou a autorização ({erro})."),
-                        &format!("Google refused the authorization ({erro})."),
+                    .await;
+                    continue;
+                }
+                Retorno::Codigo(codigo) => codigo,
+                Retorno::Recusa(erro) if erro == "missing_code" => {
+                    responder(
+                        &mut fluxo,
+                        400,
+                        &pagina_de_erro("Faltou o código", "The code is missing"),
                     )
-                });
-            }
-
-            if campo(&campos, "state").as_deref() != Some(estado) {
-                responder(
-                    &mut fluxo,
-                    400,
-                    &pagina_de_erro("Tentativa antiga", "Outdated attempt"),
-                )
-                .await;
-                return Err(falha(
-                    "a resposta do Google não confere com esta tentativa de conexão — tente de novo.",
-                    "Google's answer does not match this connection attempt — try again.",
-                ));
-            }
-
-            let Some(codigo) = campo(&campos, "code") else {
-                responder(
-                    &mut fluxo,
-                    400,
-                    &pagina_de_erro("Faltou o código", "The code is missing"),
-                )
-                .await;
-                return Err(falha(
-                    "o Google respondeu sem o código de autorização — tente de novo.",
-                    "Google answered without the authorization code — try again.",
-                ));
+                    .await;
+                    return Err(falha(
+                        "o Google respondeu sem o código de autorização — tente de novo.",
+                        "Google answered without the authorization code — try again.",
+                    ));
+                }
+                Retorno::Recusa(erro) => {
+                    let recusou = erro == "access_denied";
+                    responder(
+                        &mut fluxo,
+                        200,
+                        &pagina_de_erro(
+                            if recusou {
+                                "Autorização cancelada"
+                            } else {
+                                "O Google recusou a autorização"
+                            },
+                            if recusou {
+                                "Authorization cancelled"
+                            } else {
+                                "Google refused the authorization"
+                            },
+                        ),
+                    )
+                    .await;
+                    return Err(if recusou {
+                        falha(
+                            "a autorização foi cancelada no navegador — nada foi alterado.",
+                            "the authorization was cancelled in the browser — nothing was changed.",
+                        )
+                    } else {
+                        falha(
+                            &format!("o Google recusou a autorização ({erro})."),
+                            &format!("Google refused the authorization ({erro})."),
+                        )
+                    });
+                }
             };
 
             responder(&mut fluxo, 200, &pagina_de_sucesso()).await;
@@ -585,27 +585,69 @@ mod testes {
         assert_eq!(espera.await.unwrap().unwrap(), "4/0Ab x");
     }
 
+    /// Pedido com `state` alheio é respondido com 400 e a espera continua: o
+    /// retorno verdadeiro que vem depois ainda é aceito.
     #[tokio::test]
-    async fn retorno_com_state_errado_e_recusado() {
+    async fn retorno_com_state_errado_e_ignorado() {
         let _trava = TRAVA.lock().unwrap_or_else(|erro| erro.into_inner());
         crate::idioma::definir("pt");
         let ouvinte = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let porta = ouvinte.local_addr().unwrap().port();
         let espera = tokio::spawn(async move { esperar_codigo(ouvinte, "estado-1").await });
 
+        for alvo in ["/?state=outro&code=abc", "/?error=access_denied"] {
+            let mut intruso = tokio::net::TcpStream::connect(("127.0.0.1", porta))
+                .await
+                .unwrap();
+            intruso
+                .write_all(format!("GET {alvo} HTTP/1.1\r\nHost: local\r\n\r\n").as_bytes())
+                .await
+                .unwrap();
+            let mut resposta = Vec::new();
+            intruso.read_to_end(&mut resposta).await.unwrap();
+            assert!(String::from_utf8_lossy(&resposta).contains("400"));
+        }
+        assert!(!espera.is_finished());
+
         let mut navegador = tokio::net::TcpStream::connect(("127.0.0.1", porta))
             .await
             .unwrap();
         navegador
-            .write_all(b"GET /?state=outro&code=abc HTTP/1.1\r\nHost: local\r\n\r\n")
+            .write_all(b"GET /?state=estado-1&code=bom HTTP/1.1\r\nHost: local\r\n\r\n")
             .await
             .unwrap();
         let mut resposta = Vec::new();
         navegador.read_to_end(&mut resposta).await.unwrap();
-        assert!(String::from_utf8_lossy(&resposta).contains("400"));
+        assert_eq!(espera.await.unwrap().unwrap(), "bom");
+    }
 
-        let erro = espera.await.unwrap().unwrap_err().to_string();
-        assert!(erro.contains("não confere"));
+    /// Uma conexão que não envia nada (pré-conexão do navegador) não pode
+    /// bloquear o retorno de verdade.
+    #[tokio::test]
+    async fn conexao_ociosa_nao_bloqueia_o_retorno() {
+        let _trava = TRAVA.lock().unwrap_or_else(|erro| erro.into_inner());
+        crate::idioma::definir("pt");
+        let ouvinte = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let porta = ouvinte.local_addr().unwrap().port();
+        let espera = tokio::spawn(async move { esperar_codigo(ouvinte, "estado-1").await });
+
+        let _ociosa = tokio::net::TcpStream::connect(("127.0.0.1", porta))
+            .await
+            .unwrap();
+        let mut navegador = tokio::net::TcpStream::connect(("127.0.0.1", porta))
+            .await
+            .unwrap();
+        navegador
+            .write_all(b"GET /?state=estado-1&code=x HTTP/1.1\r\nHost: local\r\n\r\n")
+            .await
+            .unwrap();
+
+        let codigo = tokio::time::timeout(Duration::from_secs(7), espera)
+            .await
+            .expect("a conexão ociosa travou o laço")
+            .unwrap()
+            .unwrap();
+        assert_eq!(codigo, "x");
     }
 
     /// Servidor de mentira no lugar do Google: responde ao POST do token com o

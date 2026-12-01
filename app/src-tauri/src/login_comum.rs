@@ -56,8 +56,20 @@ pub(crate) fn motivo(erro: &reqwest::Error) -> String {
     texto
 }
 
+/// Quanto tempo uma única conexão pode ficar calada. O navegador abre conexões
+/// "de reserva" que nunca enviam nada; sem este prazo, uma delas travaria o laço
+/// e o retorno de verdade ficaria esperando atrás dela.
+const PRAZO_DO_PEDIDO: Duration = Duration::from_secs(5);
+
 /// Lê o pedido HTTP até a linha em branco (o bastante para a primeira linha).
+/// Devolve `None` se a conexão falhar ou não terminar o pedido a tempo.
 pub(crate) async fn ler_pedido(fluxo: &mut tokio::net::TcpStream) -> Option<String> {
+    tokio::time::timeout(PRAZO_DO_PEDIDO, ler_pedido_sem_prazo(fluxo))
+        .await
+        .ok()?
+}
+
+async fn ler_pedido_sem_prazo(fluxo: &mut tokio::net::TcpStream) -> Option<String> {
     let mut buffer = Vec::with_capacity(1024);
     let mut pedaco = [0u8; 1024];
     loop {
@@ -71,6 +83,32 @@ pub(crate) async fn ler_pedido(fluxo: &mut tokio::net::TcpStream) -> Option<Stri
         }
     }
     Some(String::from_utf8_lossy(&buffer).to_string())
+}
+
+/// O que um pedido ao laço local significa para a tentativa em andamento.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Retorno {
+    Codigo(String),
+    /// O provedor (ou a pessoa) recusou; o texto é o `error` recebido.
+    Recusa(String),
+    /// Não é desta tentativa: responde 400 e continua esperando.
+    Ignorar,
+}
+
+/// Qualquer programa local pode bater na porta; só quem traz o `state` sorteado
+/// para esta tentativa tem voz. Por isso o `state` é conferido antes do `error`:
+/// um `?error=x` forjado não pode cancelar a autorização.
+pub(crate) fn classificar_retorno(campos: &[(String, String)], estado: &str) -> Retorno {
+    if campo(campos, "state").as_deref() != Some(estado) {
+        return Retorno::Ignorar;
+    }
+    if let Some(erro) = campo(campos, "error") {
+        return Retorno::Recusa(erro);
+    }
+    match campo(campos, "code") {
+        Some(codigo) => Retorno::Codigo(codigo),
+        None => Retorno::Recusa("missing_code".to_string()),
+    }
 }
 
 /// Devolve a consulta (`?code=…&state=…`) da primeira linha do pedido.
@@ -352,6 +390,34 @@ fn base64url_sem_padding(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    fn par(nome: &str, valor: &str) -> (String, String) {
+        (nome.to_string(), valor.to_string())
+    }
+
+    #[test]
+    fn classificar_retorno_confere_o_state_antes_do_erro() {
+        assert_eq!(
+            classificar_retorno(&[par("error", "x")], "ok"),
+            Retorno::Ignorar
+        );
+        assert_eq!(
+            classificar_retorno(&[par("state", "ok"), par("error", "access_denied")], "ok"),
+            Retorno::Recusa("access_denied".into())
+        );
+        assert_eq!(
+            classificar_retorno(&[par("state", "errado"), par("code", "1")], "ok"),
+            Retorno::Ignorar
+        );
+        assert_eq!(
+            classificar_retorno(&[par("state", "ok"), par("code", "abc")], "ok"),
+            Retorno::Codigo("abc".into())
+        );
+        assert_eq!(
+            classificar_retorno(&[par("state", "ok")], "ok"),
+            Retorno::Recusa("missing_code".into())
+        );
+    }
 
     /// Vetor do apêndice B da RFC 7636.
     #[test]
