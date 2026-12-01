@@ -52,6 +52,8 @@ export type Snapshot = {
   errors: number;
   transfers: Transfer[];
   jobs: number;
+  /** Pastas com rodada em preparo ou em andamento (vazio em pausa). */
+  runningProfiles?: string[];
 };
 
 export type EngineStatus = {

@@ -28,6 +28,9 @@ pub struct JobRecord {
     /// Caminhos da pasta local que o próprio rclone escreveu ou apagou nesta
     /// rodada (lidos do log ao terminar). `None` = não deu para saber.
     pub escritas_locais: Option<Vec<String>>,
+    /// `(profile.remote(), profile.local_path)` no início da rodada. Se a pasta
+    /// for editada enquanto ela corre, o resultado não vale mais para ela.
+    pub alvo: (String, String),
 }
 
 pub struct AppState {
@@ -171,16 +174,45 @@ impl AppState {
         pending
     }
 
+    /// Pastas com uma rodada em andamento: as que estão em preparação
+    /// (`starting`) e as que já têm um job ainda não concluído. A tela usa isso
+    /// para mostrar "sincronizando" na própria pasta, em vez do selo guardado
+    /// no perfil — que, numa pasta nova, ainda diz "precisa ressincronizar"
+    /// justamente porque a primeira rodada é a ressincronização.
+    pub async fn pastas_em_andamento(&self) -> Vec<String> {
+        let mut pastas: Vec<String> = self.starting.lock().await.iter().cloned().collect();
+        pastas.extend(
+            self.jobs
+                .lock()
+                .await
+                .values()
+                .filter(|record| !record.done)
+                .map(|record| record.profile_id.clone()),
+        );
+        pastas.sort_unstable();
+        pastas.dedup();
+        pastas
+    }
+
     pub async fn mark_job_done(&self, job_id: u64) {
         self.concluir_job(job_id, None).await;
     }
 
     /// Marca a tarefa como concluída junto com o que ela escreveu na pasta
     /// local, de uma vez: quem vê `done` já encontra as escritas.
-    pub async fn concluir_job(&self, job_id: u64, escritas_locais: Option<Vec<String>>) {
-        if let Some(record) = self.jobs.lock().await.get_mut(&job_id) {
-            record.done = true;
-            record.escritas_locais = escritas_locais;
+    ///
+    /// Devolve `true` só se esta chamada foi quem concluiu a tarefa. `false`
+    /// quer dizer que ela já estava concluída (parada por `stop_profile_jobs`
+    /// porque a pasta foi editada ou desativada) ou que sumiu: o resultado
+    /// não vale mais e quem chamou não deve aplicá-lo.
+    pub async fn concluir_job(&self, job_id: u64, escritas_locais: Option<Vec<String>>) -> bool {
+        match self.jobs.lock().await.get_mut(&job_id) {
+            Some(record) if !record.done => {
+                record.done = true;
+                record.escritas_locais = escritas_locais;
+                true
+            }
+            _ => false,
         }
     }
 
@@ -279,11 +311,11 @@ impl AppState {
     /// Esvazia o histórico. O arquivo em disco é reescrito para que a limpeza
     /// sobreviva ao fechamento do app.
     pub async fn clear_activity(&self) {
-        self.activity.lock().await.clear();
-        let _ = write_json(
-            &self.dir.join("activity.json"),
-            &Vec::<ActivityEntry>::new(),
-        );
+        // A trava segue segura durante a gravação: soltá-la antes deixava uma
+        // gravação mais antiga terminar depois e desfazer a limpeza no disco.
+        let mut activity = self.activity.lock().await;
+        activity.clear();
+        let _ = write_json(&self.dir.join("activity.json"), &*activity);
     }
 
     /// Mesma atividade de `push_activity`, com a lista de arquivos que mudaram.
@@ -305,7 +337,9 @@ impl AppState {
             files,
         };
 
-        let snapshot = {
+        // Gravar com a trava segura (arquivo pequeno, `std::fs` síncrono) garante
+        // que a ordem no disco é a ordem da memória.
+        {
             let mut activity = self.activity.lock().await;
             // Um erro que se repete (rede caindo por horas) viraria dezenas de
             // linhas idênticas na atividade. Mantém a primeira e ignora as cópias
@@ -324,9 +358,8 @@ impl AppState {
             }
             activity.insert(0, entry);
             activity.truncate(200);
-            activity.clone()
-        };
-        let _ = write_json(&self.dir.join("activity.json"), &snapshot);
+            let _ = write_json(&self.dir.join("activity.json"), &*activity);
+        }
     }
 }
 
@@ -367,6 +400,9 @@ fn gravar_privado(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     }
     let mut arquivo = opcoes.open(path)?;
     arquivo.write_all(bytes)?;
+    // Sem isto, uma queda de energia logo depois do `rename` podia deixar o
+    // arquivo final vazio: o nome já trocado, o conteúdo ainda só no cache.
+    arquivo.sync_all()?;
     drop(arquivo);
     // Um `.tmp` que sobrou de antes mantém o modo antigo: `mode` só vale na criação.
     restringir(path);
@@ -427,12 +463,27 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> (Option<T>, Aviso) {
     }
 }
 
+/// Nome de temporário exclusivo da gravação: `<arquivo>.<pid>-<contador>.tmp`.
+/// Um `.tmp` fixo por arquivo (ou por extensão) fazia gravações simultâneas
+/// pisarem umas nas outras e o `rename` do perdedor falhar com “não encontrado”.
+fn temporario_unico(path: &Path) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CONTADOR: AtomicU64 = AtomicU64::new(0);
+    let mut nome = path.as_os_str().to_owned();
+    nome.push(format!(
+        ".{}-{}.tmp",
+        std::process::id(),
+        CONTADOR.fetch_add(1, Ordering::Relaxed)
+    ));
+    PathBuf::from(nome)
+}
+
 /// Grava de forma atômica, com permissão restrita e guardando a versão anterior.
 pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> std::io::Result<()> {
     let bytes = serde_json::to_vec_pretty(value)
         .map_err(|erro| std::io::Error::new(std::io::ErrorKind::InvalidData, erro))?;
-    let temporary = path.with_extension("json.tmp");
-    gravar_privado(&temporary, &bytes)?;
+    let temporary = temporario_unico(path);
+    gravar_temporario(&temporary, &bytes)?;
     // A versão anterior vira `.bak`: se a próxima leitura encontrar lixo (queda
     // no meio do `rename`, disco cheio), `read_json` ainda tem de onde voltar.
     // O `copy` herda o modo do original, que em instalações antigas era 0644.
@@ -442,18 +493,62 @@ pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> std::io::Res
             restringir(&backup);
         }
     }
-    std::fs::rename(&temporary, path)
+    renomear_ou_limpar(&temporary, path)
+}
+
+/// Grava o temporário e o apaga se a gravação falhar no meio (disco cheio, por
+/// exemplo): com nome único, o `.tmp` que sobrasse nunca seria reaproveitado.
+fn gravar_temporario(temporario: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let resultado = gravar_privado(temporario, bytes);
+    if resultado.is_err() {
+        let _ = std::fs::remove_file(temporario);
+    }
+    resultado
+}
+
+/// `rename` que não deixa o temporário (agora de nome único) para trás se falhar.
+fn renomear_ou_limpar(temporario: &Path, destino: &Path) -> std::io::Result<()> {
+    let resultado = renomear_com_tentativas(temporario, destino);
+    if resultado.is_err() {
+        let _ = std::fs::remove_file(temporario);
+    }
+    resultado
+}
+
+/// No Windows, trocar um arquivo que outro processo está lendo (antivírus,
+/// indexador) falha com `PermissionDenied` por violação de compartilhamento, mas
+/// só por instantes: tenta de novo algumas vezes antes de desistir, devolvendo
+/// o erro original. Fora do Windows é um `rename` simples.
+fn renomear_com_tentativas(temporario: &Path, destino: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        let mut resultado = std::fs::rename(temporario, destino);
+        for _ in 0..5 {
+            let negado = matches!(&resultado, Err(erro) if erro.kind() == std::io::ErrorKind::PermissionDenied);
+            if !negado {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            resultado = std::fs::rename(temporario, destino);
+        }
+        resultado
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::rename(temporario, destino)
+    }
 }
 
 /// Grava texto com a mesma garantia dos JSONs: temporário, `0600` e `rename`.
 /// Usado pelo relatório de diagnóstico, que não é JSON.
 pub fn write_text(path: &Path, texto: &str) -> std::io::Result<()> {
-    let temporary = path.with_extension("txt.tmp");
-    gravar_privado(&temporary, texto.as_bytes())?;
-    std::fs::rename(&temporary, path)
+    let temporary = temporario_unico(path);
+    gravar_temporario(&temporary, texto.as_bytes())?;
+    renomear_ou_limpar(&temporary, path)
 }
 
-/// Data/hora local em `AAAA-MM-DD-HHMMSS`, para nome de arquivo.
+/// Data/hora em UTC, `AAAA-MM-DD-HHMMSS-UTC`, para nome de arquivo. O sufixo
+/// avisa o fuso: o `std` não o informa sem dependência nova.
 pub fn agora_legivel() -> String {
     match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
         Ok(tempo) => {
@@ -461,7 +556,7 @@ pub fn agora_legivel() -> String {
             let (dias, resto) = (segundos / 86_400, segundos % 86_400);
             let (ano, mes, dia) = data_de_dias(dias as i64);
             format!(
-                "{ano:04}-{mes:02}-{dia:02}-{:02}{:02}{:02}",
+                "{ano:04}-{mes:02}-{dia:02}-{:02}{:02}{:02}-UTC",
                 resto / 3600,
                 (resto % 3600) / 60,
                 resto % 60
@@ -502,9 +597,45 @@ fn data_de_dias(dias: i64) -> (i64, u32, u32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{read_json, write_json, AppState};
+    use super::{read_json, write_json, AppState, JobRecord};
     use crate::models::{ActivityEntry, Settings};
     use std::path::PathBuf;
+
+    #[tokio::test]
+    async fn pastas_em_andamento_juntam_preparo_e_jobs_ativos() {
+        let dir = pasta_temporaria("em-andamento");
+        let state = AppState::load(dir.clone());
+        let registro = |pasta: &str, done: bool| JobRecord {
+            profile_id: pasta.to_string(),
+            profile_name: pasta.to_string(),
+            started_at: 0,
+            resync: false,
+            done,
+            misses: 0,
+            manual: false,
+            filtros: String::new(),
+            escritas_locais: None,
+            alvo: ("c:".to_string(), "/x".to_string()),
+        };
+        assert!(state.pastas_em_andamento().await.is_empty());
+        {
+            let mut jobs = state.jobs.lock().await;
+            jobs.insert(1, registro("b", false));
+            jobs.insert(2, registro("a", false));
+            jobs.insert(3, registro("b", false));
+            jobs.insert(4, registro("concluida", true));
+        }
+        assert!(state.begin_start("c").await);
+        assert!(state.begin_start("a").await);
+        // Ordenadas, sem repetição e sem a rodada que já terminou.
+        assert_eq!(state.pastas_em_andamento().await, vec!["a", "b", "c"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn agora_legivel_diz_que_e_utc() {
+        assert!(super::agora_legivel().ends_with("-UTC"));
+    }
 
     fn pasta_temporaria(nome: &str) -> PathBuf {
         let carimbo = std::time::SystemTime::now()
@@ -517,6 +648,84 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).expect("pasta temporária");
         dir
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn limpar_historico_sobrevive_a_gravacao_concorrente() {
+        let dir = pasta_temporaria("limpar-historico");
+        let state = std::sync::Arc::new(AppState::load(dir.clone()));
+        for rodada in 0..100 {
+            let mut tarefas = Vec::new();
+            for i in 0..4 {
+                let s = state.clone();
+                tarefas.push(tokio::spawn(async move {
+                    s.push_activity("info", &format!("t{rodada}-{i}"), "d", None)
+                        .await;
+                }));
+            }
+            let s = state.clone();
+            tarefas.push(tokio::spawn(async move { s.clear_activity().await }));
+            for tarefa in tarefas {
+                tarefa.await.expect("tarefa");
+            }
+            let (em_disco, _) = read_json::<Vec<ActivityEntry>>(&dir.join("activity.json"));
+            let em_memoria = state.activity.lock().await.clone();
+            assert_eq!(
+                serde_json::to_value(em_disco.unwrap_or_default()).unwrap(),
+                serde_json::to_value(&em_memoria).unwrap(),
+                "rodada {rodada}: disco divergiu da memória"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gravacoes_simultaneas_nao_falham() {
+        let dir = pasta_temporaria("gravacoes-simultaneas");
+        let caminho = dir.join("x.json");
+        let threads: Vec<_> = (0..8)
+            .map(|t| {
+                let caminho = caminho.clone();
+                std::thread::spawn(move || {
+                    for i in 0..50 {
+                        write_json(&caminho, &vec![t, i]).expect("gravação falhou");
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().expect("thread");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn concluir_job_so_vale_para_tarefa_ainda_ativa() {
+        let dir = pasta_temporaria("concluir-job");
+        let state = AppState::load(dir.clone());
+        let registro = |id: &str| JobRecord {
+            profile_id: id.to_string(),
+            profile_name: id.to_string(),
+            started_at: 0,
+            resync: false,
+            done: false,
+            misses: 0,
+            manual: false,
+            filtros: String::new(),
+            escritas_locais: None,
+            alvo: ("c:".to_string(), "/x".to_string()),
+        };
+        state.jobs.lock().await.insert(1, registro("a"));
+        state.jobs.lock().await.insert(2, registro("b"));
+
+        // Parada (como `stop_profile_jobs` faz): o resultado tardio é ignorado.
+        state.mark_job_done(1).await;
+        assert!(!state.concluir_job(1, Some(vec!["x".into()])).await);
+        assert_eq!(state.jobs.lock().await[&1].escritas_locais, None);
+        // Conclusão normal do monitor continua valendo.
+        assert!(state.concluir_job(2, None).await);
+        assert!(!state.concluir_job(99, None).await);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

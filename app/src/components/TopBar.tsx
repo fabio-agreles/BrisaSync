@@ -1,10 +1,10 @@
 import { Icon } from "./Icons";
-import type { Snapshot } from "../lib/types";
+import type { Profile, Snapshot } from "../lib/types";
 import { useT } from "../lib/i18n";
 
 type Tr = (texto: string, valores?: Record<string, string | number>) => string;
 
-function statusOf(snapshot: Snapshot, tr: Tr) {
+function statusOf(snapshot: Snapshot, profiles: Profile[], tr: Tr) {
   if (snapshot.paused) return { tone: "warn", label: tr("Pausado") };
   if (snapshot.running) {
     const count = snapshot.jobs;
@@ -16,6 +16,10 @@ function statusOf(snapshot: Snapshot, tr: Tr) {
           : tr("Sincronizando {n} tarefas", { n: count }),
     };
   }
+  // "Tudo em dia" com uma pasta falhando enganava: o selo concorda com a lista.
+  if (profiles.some((profile) => profile.enabled && profile.lastError)) {
+    return { tone: "error", label: tr("Uma pasta com erro") };
+  }
   return { tone: "ok", label: tr("Tudo em dia") };
 }
 
@@ -23,6 +27,7 @@ export function TopBar({
   title,
   subtitle,
   snapshot,
+  profiles,
   theme,
   onToggleTheme,
   onOpenPalette,
@@ -31,13 +36,14 @@ export function TopBar({
   title: string;
   subtitle: string;
   snapshot: Snapshot;
+  profiles: Profile[];
   theme: "light" | "dark";
   onToggleTheme: () => void;
   onOpenPalette: () => void;
   onStatusClick: () => void;
 }) {
   const t = useT();
-  const status = statusOf(snapshot, t);
+  const status = statusOf(snapshot, profiles, t);
 
   return (
     <header className="topbar">

@@ -11,7 +11,7 @@ export function AbaSincronizacao({
   notify,
 }: {
   settings: SettingsModel;
-  onUpdate: (patch: Partial<SettingsModel>) => void;
+  onUpdate: (patch: Partial<SettingsModel>) => Promise<boolean> | void;
   notify: (message: string, kind?: "info" | "ok" | "error") => void;
 }) {
   const t = useT();
@@ -197,8 +197,13 @@ export function AbaSincronizacao({
             <button
               className="btn sm ghost"
               onClick={() => {
-                onUpdate({ bandwidthUp: up.trim(), bandwidthDown: down.trim() });
-                notify(t("Limites salvos."), "ok");
+                // Só confirma depois que o backend aceitou: ele recusa limite
+                // inválido e o erro já aparece como aviso.
+                void Promise.resolve(
+                  onUpdate({ bandwidthUp: up.trim(), bandwidthDown: down.trim() }),
+                ).then((salvou) => {
+                  if (salvou) notify(t("Limites salvos."), "ok");
+                });
               }}
             >
               {t("Salvar limites")}

@@ -13,6 +13,7 @@ const EMPTY_SNAPSHOT: Snapshot = {
   errors: 0,
   transfers: [],
   jobs: 0,
+  runningProfiles: [],
 };
 
 type NotifyFn = (message: string, kind?: "info" | "ok" | "error") => void;

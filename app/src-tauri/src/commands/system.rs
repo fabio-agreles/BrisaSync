@@ -8,6 +8,7 @@ use crate::{
     state::AppState,
 };
 use serde_json::Value;
+use std::path::PathBuf;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
@@ -36,6 +37,31 @@ pub async fn get_settings(state: State<'_, AppState>) -> AppResult<Settings> {
     Ok(state.settings.lock().await.clone())
 }
 
+/// Recusa um limite de banda inválido, mas só quando o campo mudou: versões
+/// antigas aceitavam texto livre, e um valor velho já gravado não pode
+/// impedir de salvar tema, idioma etc.
+fn validar_limites(atual: &Settings, novo: &Settings) -> AppResult<()> {
+    let campos = [
+        (&atual.bandwidth_up, &novo.bandwidth_up),
+        (&atual.bandwidth_down, &novo.bandwidth_down),
+    ];
+    for (antigo, valor) in campos {
+        if antigo.trim() != valor.trim() && !super::sincronia::bwlimit_valido(valor) {
+            return Err(AppError::new(crate::idioma::texto(
+                "limite de banda inválido: use números como 5M ou 800k",
+                "invalid bandwidth limit: use numbers like 5M or 800k",
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Trocar o proxy só reinicia o rclone quando nada está em andamento: parar o
+/// processo no meio de uma rodada a interromperia.
+pub(crate) fn reiniciar_por_proxy(mudou: bool, pendentes: usize) -> bool {
+    mudou && pendentes == 0
+}
+
 #[tauri::command]
 pub async fn save_settings(
     app: AppHandle,
@@ -44,6 +70,7 @@ pub async fn save_settings(
 ) -> AppResult<Settings> {
     {
         let mut stored = state.settings.lock().await;
+        validar_limites(&stored, &settings)?;
         // Só quando o proxy mudou: um valor antigo inválido não pode impedir
         // de salvar os outros ajustes.
         if stored.proxy.trim() != settings.proxy.trim() {
@@ -54,7 +81,10 @@ pub async fn save_settings(
     }
     // Cópia atômica para o fechamento da janela, que não pode esperar o Mutex.
     state.guardar_close_quits(settings.close_quits);
-    if state.rclone.set_proxy(&settings.proxy) && state.jobs.lock().await.is_empty() {
+    if reiniciar_por_proxy(
+        state.rclone.set_proxy(&settings.proxy),
+        state.pending_jobs().await.len(),
+    ) {
         state.rclone.stop().await;
     }
     // O idioma vale também para o que nasce no Rust: o menu da bandeja e as
@@ -577,7 +607,7 @@ const CHAVE_PUBLICA_ATUALIZACAO: &str = "RWSkOn2zvPsJYgaoW+YJISdbSbcz32y7Z6VBDZY
 /// a chave pública embutida. Qualquer falha — assinatura ausente, ilegível ou que
 /// não confere — cancela a instalação, para o caminho alternativo não rodar um
 /// instalador sem verificação.
-async fn verificar_assinatura(url: &str, bytes: &[u8]) -> AppResult<()> {
+async fn verificar_assinatura(url: &str, file_name: &str, bytes: &[u8]) -> AppResult<()> {
     use minisign_verify::{PublicKey, Signature};
 
     let sig_url = format!("{url}.sig");
@@ -609,17 +639,157 @@ async fn verificar_assinatura(url: &str, bytes: &[u8]) -> AppResult<()> {
 
     let chave = PublicKey::from_base64(CHAVE_PUBLICA_ATUALIZACAO)
         .map_err(|erro| AppError::new(format!("chave pública inválida: {erro}")))?;
-    let assinatura = Signature::decode(&assinatura_texto)
-        .map_err(|erro| AppError::new(format!("assinatura ilegível: {erro}")))?;
+    // O `.sig` publicado é o texto minisign em base64 (como o updater do Tauri lê).
+    let assinatura_texto = decodificar_assinatura(&assinatura_texto).map_err(|erro| {
+        AppError::new(crate::idioma::escolhe(
+            format!("assinatura ilegível: {erro}"),
+            format!("unreadable signature: {erro}"),
+        ))
+    })?;
+    let assinatura = Signature::decode(&assinatura_texto).map_err(|erro| {
+        AppError::new(crate::idioma::escolhe(
+            format!("assinatura ilegível: {erro}"),
+            format!("unreadable signature: {erro}"),
+        ))
+    })?;
     chave.verify(bytes, &assinatura, false).map_err(|_| {
         AppError::new("a assinatura da atualização não confere; instalação cancelada")
     })?;
+    // A assinatura vale para os bytes, mas não diz sozinha qual pacote é: sem esta
+    // conferência, um pacote antigo (com assinatura válida) poderia ser trocado
+    // pelo pedido. O comentário confiável é coberto pela assinatura.
+    let comentario = assinatura.trusted_comment();
+    if !comentario_confere(comentario, file_name) {
+        return Err(AppError::new(crate::idioma::texto(
+            "a assinatura não é deste pacote; instalação cancelada",
+            "the signature is not for this package; installation cancelled",
+        )));
+    }
+    // Sem isto, url e file_name (vindos do front) poderiam apontar para uma versão
+    // antiga com assinatura válida (rebaixamento). O `version:` assinado precisa
+    // ser mais novo que o instalado, como o `verify_signed_version` do Tauri.
+    if !versao_do_comentario_e_nova(comentario, env!("CARGO_PKG_VERSION")) {
+        return Err(AppError::new(crate::idioma::texto(
+            "a versão assinada não é mais nova que a instalada; instalação cancelada",
+            "the signed version is not newer than the installed one; installation cancelled",
+        )));
+    }
     Ok(())
 }
 
+/// Valor do token `<chave>` (p.ex. `file:`) no comentário confiável, que separa
+/// os campos por espaço ou tab.
+fn campo_do_comentario<'a>(comentario: &'a str, chave: &str) -> Option<&'a str> {
+    comentario
+        .split_whitespace()
+        .find_map(|parte| parte.strip_prefix(chave))
+}
+
+/// O `version:` assinado existe e é mais novo que `instalada`.
+pub(crate) fn versao_do_comentario_e_nova(comentario: &str, instalada: &str) -> bool {
+    campo_do_comentario(comentario, "version:")
+        .is_some_and(|versao| !versao.is_empty() && versao_mais_nova(instalada, versao))
+}
+
+/// Texto da assinatura a partir do corpo do `.sig`: o publicado é base64 do
+/// texto minisign; o texto puro (`untrusted comment:`) também é aceito.
+pub(crate) fn decodificar_assinatura(corpo: &str) -> Result<String, String> {
+    let corpo = corpo.trim();
+    if corpo.starts_with("untrusted comment:") {
+        return Ok(corpo.to_string());
+    }
+    let bytes = base64_padrao(corpo)?;
+    String::from_utf8(bytes).map_err(|_| "texto da assinatura inválido".to_string())
+}
+
+/// Base64 padrão (com `=`), ignorando espaços e quebras de linha. Feito à mão
+/// porque o projeto não tem dependência de base64 para o alfabeto padrão.
+fn base64_padrao(entrada: &str) -> Result<Vec<u8>, String> {
+    let limpo: Vec<u8> = entrada
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if limpo.is_empty() || !limpo.len().is_multiple_of(4) {
+        return Err("base64 inválido".into());
+    }
+    let valor = |b: u8| -> Result<u32, String> {
+        match b {
+            b'A'..=b'Z' => Ok(u32::from(b - b'A')),
+            b'a'..=b'z' => Ok(u32::from(b - b'a') + 26),
+            b'0'..=b'9' => Ok(u32::from(b - b'0') + 52),
+            b'+' => Ok(62),
+            b'/' => Ok(63),
+            _ => Err("base64 inválido".to_string()),
+        }
+    };
+    let blocos = limpo.len() / 4;
+    let mut saida = Vec::with_capacity(blocos * 3);
+    for (i, bloco) in limpo.chunks(4).enumerate() {
+        let ultimo = i + 1 == blocos;
+        let pads = bloco.iter().rev().take_while(|&&b| b == b'=').count();
+        if pads > 2 || (pads > 0 && !ultimo) {
+            return Err("base64 inválido".into());
+        }
+        let mut acumulado = 0u32;
+        for &b in &bloco[..4 - pads] {
+            acumulado = (acumulado << 6) | valor(b)?;
+        }
+        acumulado <<= 6 * pads as u32;
+        let tres = acumulado.to_be_bytes();
+        saida.extend_from_slice(&tres[1..4 - pads]);
+    }
+    Ok(saida)
+}
+
+/// O comentário confiável gerado pelo Tauri traz `timestamp:<n>` e `file:<nome>`
+/// separados por espaço ou tab. O `file:` precisa ser igual ao pacote pedido.
+pub(crate) fn comentario_confere(comentario_confiavel: &str, file_name: &str) -> bool {
+    !file_name.is_empty()
+        && comentario_confiavel
+            .split_whitespace()
+            .filter_map(|parte| parte.strip_prefix("file:"))
+            .any(|nome| nome == file_name)
+}
+
+/// Só aceita o caminho de releases do próprio repositório, por https. A URL é
+/// interpretada (e normalizada, resolvendo `..`) antes de olhar o caminho. O
+/// redirecionamento para `objects.githubusercontent.com` é seguido pelo próprio
+/// cliente, então só o endereço inicial precisa ser validado.
 fn url_de_atualizacao_valida(url: &str) -> bool {
-    url.starts_with("https://github.com/fabio-agreles/BrisaSync/")
-        || url.starts_with("https://objects.githubusercontent.com/")
+    let Ok(url) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    url.scheme() == "https"
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && url.host_str() == Some("github.com")
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && url
+            .path()
+            .starts_with("/fabio-agreles/BrisaSync/releases/download/")
+}
+
+/// Cria uma pasta nova e privada (0700 no Unix) para o pacote baixado. Um nome
+/// previsível em `/tmp` deixaria outro usuário da máquina criar ou trocar o
+/// arquivo antes de ele ser aberto; aqui o nome é aleatório e `create_dir` falha
+/// se já existir.
+pub(crate) fn pasta_privada_de_download() -> std::io::Result<PathBuf> {
+    let mut sorteio = [0u8; 16];
+    getrandom::fill(&mut sorteio).map_err(|erro| std::io::Error::other(erro.to_string()))?;
+    let sufixo: String = sorteio.iter().map(|byte| format!("{byte:02x}")).collect();
+    let pasta = std::env::temp_dir().join(format!("brisasync-update-{sufixo}"));
+    // `mut` só é preciso no Unix (onde ajusta o modo); evita aviso no Windows.
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut construtor = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        construtor.mode(0o700);
+    }
+    construtor.create(&pasta)?;
+    Ok(pasta)
 }
 
 /// Baixa o pacote da nova versão e inicia a instalação (ou abre o instalador).
@@ -628,7 +798,11 @@ pub async fn install_update(app: AppHandle, url: String, file_name: String) -> A
     if !url_de_atualizacao_valida(&url) {
         return Err(AppError::new("endereço de atualização não permitido"));
     }
-    if file_name.is_empty() || file_name.contains(['/', '\\']) {
+    if file_name.is_empty()
+        || file_name == "."
+        || file_name == ".."
+        || file_name.contains(['/', '\\'])
+    {
         return Err(AppError::new("nome de arquivo inválido"));
     }
 
@@ -678,11 +852,27 @@ pub async fn install_update(app: AppHandle, url: String, file_name: String) -> A
     // quando o manifesto não respondeu): antes de gravar e abrir o pacote, exigir
     // a mesma assinatura minisign que o updater confere no caminho normal. Sem
     // assinatura válida nada é gravado nem executado.
-    verificar_assinatura(&url, bytes.as_ref()).await?;
+    verificar_assinatura(&url, &file_name, bytes.as_ref()).await?;
 
-    let dest = std::env::temp_dir().join(&file_name);
-    std::fs::write(&dest, &bytes)
-        .map_err(|erro| AppError::new(format!("não foi possível salvar o instalador: {erro}")))?;
+    let pasta = pasta_privada_de_download().map_err(|erro| {
+        AppError::new(format!(
+            "não foi possível criar a pasta do instalador: {erro}"
+        ))
+    })?;
+    let dest = pasta.join(&file_name);
+    {
+        use std::io::Write as _;
+        let erro_ao_salvar = |erro: std::io::Error| {
+            AppError::new(format!("não foi possível salvar o instalador: {erro}"))
+        };
+        // `create_new`: nunca reaproveita nem segue um arquivo que já exista.
+        let mut arquivo = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&dest)
+            .map_err(erro_ao_salvar)?;
+        arquivo.write_all(&bytes).map_err(erro_ao_salvar)?;
+    }
 
     #[cfg(unix)]
     if file_name.ends_with(".AppImage") {
@@ -719,4 +909,181 @@ pub fn open_url(url: String) -> AppResult<()> {
     abrir_endereco(&url)
         .map_err(|erro| AppError::new(format!("não foi possível abrir {url}: {erro}")))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod testes_limites {
+    use super::*;
+
+    #[test]
+    fn proxy_so_reinicia_sem_tarefas_pendentes() {
+        assert!(reiniciar_por_proxy(true, 0));
+        assert!(!reiniciar_por_proxy(true, 1));
+        assert!(!reiniciar_por_proxy(false, 0));
+    }
+
+    #[test]
+    fn limite_antigo_invalido_nao_trava_outros_ajustes() {
+        let atual = Settings {
+            bandwidth_up: "5 MB/s".into(),
+            ..Default::default()
+        };
+        let mut novo = atual.clone();
+        novo.auto_retry = !novo.auto_retry;
+        assert!(validar_limites(&atual, &novo).is_ok());
+        novo.bandwidth_up = "abc".into();
+        assert!(validar_limites(&atual, &novo).is_err());
+        novo.bandwidth_up = "5M".into();
+        novo.bandwidth_down = "x y".into();
+        assert!(validar_limites(&atual, &novo).is_err());
+        novo.bandwidth_down = "".into();
+        assert!(validar_limites(&atual, &novo).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod testes_atualizador {
+    use super::*;
+
+    #[test]
+    fn url_de_atualizacao_e_estrita() {
+        assert!(url_de_atualizacao_valida(
+            "https://github.com/fabio-agreles/BrisaSync/releases/download/v1.2.0/a.deb"
+        ));
+        assert!(url_de_atualizacao_valida(
+            "https://github.com/fabio-agreles/BrisaSync/releases/download/v1.2.0/a.deb.sig"
+        ));
+        // `..` é normalizado pelo parser antes da checagem do caminho.
+        assert!(!url_de_atualizacao_valida(
+            "https://github.com/fabio-agreles/BrisaSync/../../outro/x/releases/download/a.deb"
+        ));
+        assert!(!url_de_atualizacao_valida(
+            "https://github.com/fabio-agreles/BrisaSync/releases/download/../../../../outro/a.deb"
+        ));
+        assert!(!url_de_atualizacao_valida(
+            "https://objects.githubusercontent.com/x"
+        ));
+        assert!(!url_de_atualizacao_valida(
+            "http://github.com/fabio-agreles/BrisaSync/releases/download/v1/a.deb"
+        ));
+        // Host enganoso (usuário@host) e subdomínio.
+        assert!(!url_de_atualizacao_valida(
+            "https://github.com@evil.com/fabio-agreles/BrisaSync/releases/download/v1/a.deb"
+        ));
+        assert!(!url_de_atualizacao_valida(
+            "https://evil.github.com/fabio-agreles/BrisaSync/releases/download/v1/a.deb"
+        ));
+        assert!(!url_de_atualizacao_valida("lixo"));
+    }
+
+    #[test]
+    fn comentario_confere_amarra_o_nome_do_pacote() {
+        assert!(comentario_confere(
+            "timestamp:1 file:BrisaSync_1.2.0_amd64.deb",
+            "BrisaSync_1.2.0_amd64.deb"
+        ));
+        assert!(comentario_confere(
+            "timestamp:1\tfile:BrisaSync_1.2.0_amd64.deb",
+            "BrisaSync_1.2.0_amd64.deb"
+        ));
+        assert!(!comentario_confere(
+            "timestamp:1 file:BrisaSync_1.1.0_amd64.deb",
+            "BrisaSync_1.2.0_amd64.deb"
+        ));
+        assert!(!comentario_confere(
+            "timestamp:1 file:BrisaSync_1.2.0_amd64.deb.old",
+            "BrisaSync_1.2.0_amd64.deb"
+        ));
+        assert!(!comentario_confere("timestamp:1", "a.deb"));
+        assert!(!comentario_confere("", ""));
+    }
+
+    #[test]
+    fn pasta_privada_e_unica_e_so_do_dono() {
+        let (a, b) = (
+            pasta_privada_de_download().unwrap(),
+            pasta_privada_de_download().unwrap(),
+        );
+        assert_ne!(a, b);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let modo = std::fs::metadata(&a).unwrap().permissions().mode() & 0o777;
+            assert_eq!(modo, 0o700);
+        }
+        let _ = std::fs::remove_dir(&a);
+        let _ = std::fs::remove_dir(&b);
+    }
+
+    /// Corpo exato do `.sig` publicado na v1.2.0-beta.3 (base64 do texto minisign).
+    const SIG_REAL: &str =
+        "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTa09uMnp2UHNKWXA0VlR5Ym1nZFRzQ2RzSklGWkN5OXlhcXhlR05pRm5kQjNVQ1BMdWYyd0dsNFFSRTlMZXFUd3NmUi9XWkd3ZElYdysveVlKdE51aTdtSm1SK1gxZXdvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1OTkzMTc4CWZpbGU6QnJpc2FTeW5jXzEuMi4wLWJldGEuM19hbWQ2NC5BcHBJbWFnZQl2ZXJzaW9uOjEuMi4wLWJldGEuMwpsMTNIZ1FjVXE1dURCWHJ4UnQ4eHdYb2ZnejFWaG9OQjFYMHR2dCtXRmVtNnVaRnh6WVlONzBiRXIwY3RxdWVwaFJIVUF0a1grZ2R4YWRnNDZPeHZBZz09Cg==";
+
+    #[test]
+    fn assinatura_publicada_em_base64_e_decodificada() {
+        let texto = decodificar_assinatura(SIG_REAL).unwrap();
+        assert!(texto.starts_with("untrusted comment:"));
+        let assinatura = minisign_verify::Signature::decode(&texto).unwrap();
+        let comentario = assinatura.trusted_comment();
+        assert!(comentario_confere(
+            comentario,
+            "BrisaSync_1.2.0-beta.3_amd64.AppImage"
+        ));
+        assert!(!comentario_confere(
+            comentario,
+            "BrisaSync_1.2.0-beta.2_amd64.AppImage"
+        ));
+        assert!(versao_do_comentario_e_nova(comentario, "1.2.0-beta.2"));
+        assert!(!versao_do_comentario_e_nova(comentario, "1.2.0-beta.3"));
+    }
+
+    #[test]
+    fn decodificar_assinatura_tolera_espacos_texto_puro_e_rejeita_lixo() {
+        let com_quebras = format!("{}\n  {}\r\n", &SIG_REAL[..10], &SIG_REAL[10..]);
+        assert_eq!(
+            decodificar_assinatura(&com_quebras).unwrap(),
+            decodificar_assinatura(SIG_REAL).unwrap()
+        );
+        assert_eq!(decodificar_assinatura("YQ==").unwrap(), "a");
+        assert_eq!(decodificar_assinatura("YWI=").unwrap(), "ab");
+        assert_eq!(decodificar_assinatura("YWJj").unwrap(), "abc");
+        assert_eq!(decodificar_assinatura("YWJj\n").unwrap(), "abc");
+        assert_eq!(
+            decodificar_assinatura("untrusted comment: x\nAAA").unwrap(),
+            "untrusted comment: x\nAAA"
+        );
+        assert!(decodificar_assinatura("@@@@").is_err());
+        assert!(decodificar_assinatura("YWJ").is_err());
+        assert!(decodificar_assinatura("YQ=a").is_err());
+        assert!(decodificar_assinatura("/w==").is_err()); // bytes que não são UTF-8
+    }
+
+    #[test]
+    fn versao_assinada_precisa_ser_mais_nova_que_a_instalada() {
+        assert!(versao_do_comentario_e_nova(
+            "timestamp:1\tfile:a\tversion:1.3.0",
+            "1.2.0"
+        ));
+        assert!(!versao_do_comentario_e_nova(
+            "timestamp:1 file:a version:1.2.0",
+            "1.2.0"
+        ));
+        assert!(!versao_do_comentario_e_nova(
+            "timestamp:1 file:a version:1.1.0",
+            "1.2.0"
+        ));
+        assert!(!versao_do_comentario_e_nova("timestamp:1 file:a", "1.2.0"));
+        assert!(!versao_do_comentario_e_nova(
+            "timestamp:1 file:a version:",
+            "1.2.0"
+        ));
+    }
+
+    #[test]
+    fn url_com_consulta_ou_fragmento_e_recusada() {
+        let base = "https://github.com/fabio-agreles/BrisaSync/releases/download/v1/a.deb";
+        assert!(url_de_atualizacao_valida(base));
+        assert!(!url_de_atualizacao_valida(&format!("{base}?x=1")));
+        assert!(!url_de_atualizacao_valida(&format!("{base}#frag")));
+    }
 }

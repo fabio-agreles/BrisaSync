@@ -91,6 +91,9 @@ const EN: Record<string, string> = {
   "Já existe \"{nome}\" nessa pasta da nuvem. Substituir? A versão atual fica guardada com sufixo \".anterior-…\".":
     "A file named \"{nome}\" already exists in that cloud folder. Replace it? The current version is kept with a \".anterior-…\" suffix.",
   "Arquivo já existe": "File already exists",
+  "Já existe a pasta \"{nome}\" na nuvem. Substituir os arquivos iguais? Os substituídos ficam em \"{nome}.anterior-…\".":
+    "A folder named \"{nome}\" already exists in the cloud. Replace the files that match? Replaced files are kept in \"{nome}.anterior-…\".",
+  "Pasta já existe": "Folder already exists",
   // ---- comum -------------------------------------------------------------
   Fechar: "Close",
   Cancelar: "Cancel",
@@ -163,6 +166,7 @@ const EN: Record<string, string> = {
     "Simulated data, no rclone and no real accounts.",
   "sincronização simples": "simple syncing",
   "Tudo em dia": "All up to date",
+  "Uma pasta com erro": "A folder has an error",
   Pausado: "Paused",
   "Sincronizando 1 tarefa": "Syncing 1 job",
   "Sincronizando {n} tarefas": "Syncing {n} jobs",
@@ -370,6 +374,8 @@ const EN: Record<string, string> = {
   "{erro} — Ressincronizar {pasta}": "{erro} — Resync {pasta}",
   "desativada": "disabled",
   "precisa ressincronizar": "needs resync",
+  "primeira sincronização": "first sync",
+  "sincronizando": "syncing",
   "em dia · {tempo}": "up to date · {tempo}",
   "Abrir pasta local": "Open local folder",
   "Abrir {caminho}": "Open {caminho}",

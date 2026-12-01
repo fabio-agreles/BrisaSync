@@ -6,7 +6,9 @@
 //! `src-tauri/resources/` (baixada por `scripts/fetch-rclone.sh`) ou o PATH.
 //! Sem rclone o teste é pulado localmente, mas falha no CI (`CI` definido).
 
-use super::files::{collect_conflict_files, ConflictSlot};
+use super::files::{
+    aplicar_no_disco, collect_conflict_files, espelhar_na_nuvem, plano_de_resolucao, ConflictSlot,
+};
 use super::parametros_do_bisync;
 use crate::rclone::Rclone;
 use serde_json::{json, Value};
@@ -23,6 +25,12 @@ fn pasta_temporaria(nome: &str) -> PathBuf {
     ));
     fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+/// Pasta que faz o papel da lixeira da nuvem (`backupDir1`): como a "nuvem" dos
+/// testes é uma pasta local, a lixeira também é, ao lado dela e fora do `path1`.
+fn lixeira_da_nuvem_de_teste(nuvem: &Path) -> String {
+    format!("{}-lixeira-da-nuvem", nuvem.to_string_lossy())
 }
 
 fn achar_rclone() -> bool {
@@ -105,6 +113,7 @@ async fn bisync_real_aplica_filtros_conflitos_e_lixeira() {
             resync,
             filtros.clone(),
             &lixeira,
+            &lixeira_da_nuvem_de_teste(&nuvem),
             "none",
             false,
         )
@@ -208,6 +217,7 @@ async fn filtros_novos_nao_apagam_o_que_ja_estava_sincronizado() {
             resync,
             filtros,
             &lixeira,
+            &lixeira_da_nuvem_de_teste(&nuvem),
             "none",
             false,
         )
@@ -290,6 +300,7 @@ async fn exclusoes_barradas_so_passam_com_confirmacao() {
             resync,
             vec![],
             &lixeira,
+            &lixeira_da_nuvem_de_teste(&nuvem),
             "none",
             confirmar,
         )
@@ -363,6 +374,7 @@ async fn ressincronizacao_mantem_a_versao_mais_nova() {
             true,
             vec![],
             &lixeira,
+            &lixeira_da_nuvem_de_teste(&nuvem),
             "none",
             false,
         )
@@ -437,6 +449,7 @@ async fn eventos_do_bisync_real_sao_reconhecidos_pelo_log() {
             resync,
             vec![],
             &lixeira,
+            &lixeira_da_nuvem_de_teste(&nuvem),
             "none",
             false,
         )
@@ -507,12 +520,46 @@ async fn eventos_do_bisync_real_sao_reconhecidos_pelo_log() {
     }
 }
 
-/// Resolver um conflito apaga as cópias `..path1`/`..path2`. Numa pasta
-/// pequena isso passa do `maxDelete` e a rodada seguinte parava com "too many
-/// deletes"; por isso `resolve_conflict` sincroniza com `force`. O resultado
-/// na nuvem tem de ser a versão escolhida, sem as cópias.
+/// Prepara um conflito de verdade em `nota.txt`: as duas cópias
+/// `..path1`/`..path2` ficam nos dois lados, como depois de uma rodada real.
+async fn conflito_em_nota(
+    rclone: &Rclone,
+    nuvem: &Path,
+    local: &Path,
+    lixeira: &Path,
+    workdir: &Path,
+) {
+    let params = |resync: bool| {
+        parametros_do_bisync(
+            &nuvem.to_string_lossy(),
+            &local.to_string_lossy(),
+            resync,
+            vec![],
+            lixeira,
+            &lixeira_da_nuvem_de_teste(nuvem),
+            "none",
+            false,
+        )
+    };
+    let status = rodar(rclone, params(true), workdir).await;
+    assert_eq!(status["success"], true, "resync falhou: {status}");
+
+    escrever(nuvem, "nota.txt", "versão da nuvem");
+    escrever(local, "nota.txt", "versão do computador");
+    let _ = rodar(rclone, params(false), workdir).await;
+    for lado in [nuvem, local] {
+        assert!(lado.join("nota.txt..path1").is_file(), "{:?}", walk(lado));
+        assert!(lado.join("nota.txt..path2").is_file(), "{:?}", walk(lado));
+    }
+}
+
+/// Resolver um conflito apaga as cópias `..path1`/`..path2`. Em vez de liberar
+/// a trava com `force`, `resolve_conflict` repete na nuvem os mesmos passos
+/// que fez no disco; a rodada seguinte é normal e só confirma o que já está
+/// igual. (Os arquivos extras mantêm as duas cópias abaixo dos 50% do
+/// `maxDelete`; a pasta mínima está em `resolver_conflito_em_pasta_minima_*`.)
 #[tokio::test]
-async fn resolver_conflito_em_pasta_pequena_chega_a_nuvem() {
+async fn resolver_conflito_sem_force_chega_a_nuvem() {
     if !achar_rclone() {
         assert!(
             std::env::var_os("CI").is_none(),
@@ -525,52 +572,389 @@ async fn resolver_conflito_em_pasta_pequena_chega_a_nuvem() {
     let local = pasta_temporaria("local-cf");
     let lixeira = pasta_temporaria("lixeira-cf");
     let workdir = pasta_temporaria("work-cf");
+    let estado_dir = pasta_temporaria("estado-cf");
+    let state = crate::state::AppState::load(estado_dir.clone());
+    state.rclone.ensure().await.expect("daemon do rclone");
 
     escrever(&nuvem, "nota.txt", "v1");
     escrever(&nuvem, "outro.txt", "outro");
+    for i in 0..3 {
+        escrever(&nuvem, &format!("parado{i}.txt"), "parado");
+    }
+    conflito_em_nota(&state.rclone, &nuvem, &local, &lixeira, &workdir).await;
 
-    let params = |resync: bool, confirmar: bool| {
+    // "Manter a minha", exatamente como `resolve_conflict`.
+    let passos = plano_de_resolucao(
+        "local",
+        "nota.txt",
+        "nota.txt..path1",
+        "nota.txt..path2",
+        ("nota (nuvem).txt", "nota (local).txt"),
+    )
+    .unwrap();
+    aplicar_no_disco(&local, &passos, &estado_dir.join("lixeira")).unwrap();
+    espelhar_na_nuvem(&state, &nuvem.to_string_lossy(), "", &passos)
+        .await
+        .expect("espelho na nuvem");
+
+    let params = parametros_do_bisync(
+        &nuvem.to_string_lossy(),
+        &local.to_string_lossy(),
+        false,
+        vec![],
+        &lixeira,
+        &lixeira_da_nuvem_de_teste(&nuvem),
+        "none",
+        false,
+    );
+    let status = rodar(&state.rclone, params, &workdir).await;
+    assert_eq!(status["success"], true, "rodada sem force falhou: {status}");
+    for lado in [&nuvem, &local] {
+        assert_eq!(
+            fs::read_to_string(lado.join("nota.txt")).unwrap(),
+            "versão do computador"
+        );
+        assert!(!lado.join("nota.txt..path1").exists(), "{:?}", walk(lado));
+        assert!(!lado.join("nota.txt..path2").exists(), "{:?}", walk(lado));
+        assert!(lado.join("outro.txt").is_file());
+    }
+
+    state.rclone.stop().await;
+    for dir in [&nuvem, &local, &lixeira, &workdir, &estado_dir] {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+/// Achado A1: resolver um conflito não pode, de carona, liberar exclusões que
+/// o usuário nunca confirmou. Com 8 de 10 arquivos apagados no computador, a
+/// rodada depois da resolução tem de parar na trava, e a nuvem fica intacta.
+#[tokio::test]
+async fn resolucao_nao_libera_exclusoes_alheias() {
+    if !achar_rclone() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "rclone não encontrado no CI"
+        );
+        return;
+    }
+
+    let nuvem = pasta_temporaria("nuvem-a1");
+    let local = pasta_temporaria("local-a1");
+    let lixeira = pasta_temporaria("lixeira-a1");
+    let workdir = pasta_temporaria("work-a1");
+    let estado_dir = pasta_temporaria("estado-a1");
+    let state = crate::state::AppState::load(estado_dir.clone());
+    state.rclone.ensure().await.expect("daemon do rclone");
+
+    escrever(&nuvem, "nota.txt", "v1");
+    for i in 0..10 {
+        escrever(&nuvem, &format!("arquivo{i}.txt"), "fica na nuvem");
+    }
+    conflito_em_nota(&state.rclone, &nuvem, &local, &lixeira, &workdir).await;
+
+    // O usuário apaga 8 arquivos no computador e depois resolve o conflito.
+    for i in 0..8 {
+        fs::remove_file(local.join(format!("arquivo{i}.txt"))).unwrap();
+    }
+    let passos = plano_de_resolucao(
+        "remote",
+        "nota.txt",
+        "nota.txt..path1",
+        "nota.txt..path2",
+        ("nota (nuvem).txt", "nota (local).txt"),
+    )
+    .unwrap();
+    aplicar_no_disco(&local, &passos, &estado_dir.join("lixeira")).unwrap();
+    espelhar_na_nuvem(&state, &nuvem.to_string_lossy(), "", &passos)
+        .await
+        .expect("espelho na nuvem");
+
+    let params = parametros_do_bisync(
+        &nuvem.to_string_lossy(),
+        &local.to_string_lossy(),
+        false,
+        vec![],
+        &lixeira,
+        &lixeira_da_nuvem_de_teste(&nuvem),
+        "none",
+        false,
+    );
+    let status = rodar(&state.rclone, params, &workdir).await;
+    assert_eq!(status["success"], false, "{status}");
+    let erro = status["error"].as_str().unwrap_or_default();
+    assert!(erro.contains("too many deletes"), "{status}");
+    for i in 0..8 {
+        assert!(
+            nuvem.join(format!("arquivo{i}.txt")).is_file(),
+            "a resolução liberou a exclusão de arquivo{i}.txt"
+        );
+    }
+    // A resolução em si chegou à nuvem pelo espelho.
+    assert_eq!(
+        fs::read_to_string(nuvem.join("nota.txt")).unwrap(),
+        "versão da nuvem"
+    );
+
+    state.rclone.stop().await;
+    for dir in [&nuvem, &local, &lixeira, &workdir, &estado_dir] {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+/// Limite conhecido do bisync: a trava `maxDelete` conta as exclusões de cada
+/// lado contra a listagem anterior, mesmo quando os dois lados mudaram igual.
+/// Numa pasta com só `nota.txt` e `outro.txt`, as duas cópias são 2 de 3
+/// itens, e a rodada normal para em "too many deletes" mesmo depois do
+/// espelho. O que importa aqui: a resolução já está nos dois lados, nada além
+/// dela mudou, e a decisão de confirmar fica com o usuário.
+#[tokio::test]
+async fn resolver_conflito_em_pasta_minima_para_na_trava_ja_resolvido() {
+    if !achar_rclone() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "rclone não encontrado no CI"
+        );
+        return;
+    }
+
+    let nuvem = pasta_temporaria("nuvem-min");
+    let local = pasta_temporaria("local-min");
+    let lixeira = pasta_temporaria("lixeira-min");
+    let workdir = pasta_temporaria("work-min");
+    let estado_dir = pasta_temporaria("estado-min");
+    let state = crate::state::AppState::load(estado_dir.clone());
+    state.rclone.ensure().await.expect("daemon do rclone");
+
+    escrever(&nuvem, "nota.txt", "v1");
+    escrever(&nuvem, "outro.txt", "outro");
+    conflito_em_nota(&state.rclone, &nuvem, &local, &lixeira, &workdir).await;
+
+    let passos = plano_de_resolucao(
+        "local",
+        "nota.txt",
+        "nota.txt..path1",
+        "nota.txt..path2",
+        ("nota (nuvem).txt", "nota (local).txt"),
+    )
+    .unwrap();
+    aplicar_no_disco(&local, &passos, &estado_dir.join("lixeira")).unwrap();
+    espelhar_na_nuvem(&state, &nuvem.to_string_lossy(), "", &passos)
+        .await
+        .expect("espelho na nuvem");
+
+    let params = |confirmar: bool| {
         parametros_do_bisync(
             &nuvem.to_string_lossy(),
             &local.to_string_lossy(),
-            resync,
+            false,
             vec![],
             &lixeira,
+            &lixeira_da_nuvem_de_teste(&nuvem),
             "none",
             confirmar,
         )
     };
+    let status = rodar(&state.rclone, params(false), &workdir).await;
+    assert_eq!(status["error"], "too many deletes", "{status}");
+    for lado in [&nuvem, &local] {
+        assert_eq!(
+            fs::read_to_string(lado.join("nota.txt")).unwrap(),
+            "versão do computador"
+        );
+        assert!(!lado.join("nota.txt..path1").exists(), "{:?}", walk(lado));
+        assert!(!lado.join("nota.txt..path2").exists(), "{:?}", walk(lado));
+        assert!(lado.join("outro.txt").is_file());
+    }
+    // Confirmar (o botão) só acerta as listagens: os lados já estão iguais.
+    let status = rodar(&state.rclone, params(true), &workdir).await;
+    assert_eq!(
+        status["success"], true,
+        "rodada confirmada falhou: {status}"
+    );
+    assert!(nuvem.join("outro.txt").is_file());
+
+    state.rclone.stop().await;
+    for dir in [&nuvem, &local, &lixeira, &workdir, &estado_dir] {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+/// O `movefile` do rclone sobrescreve o destino. Se a nuvem já tem um arquivo
+/// com o nome de destino (criado depois do conflito, ainda não baixado), o
+/// espelho tem de recusar e não tocar em nada na nuvem.
+#[tokio::test]
+async fn espelho_nao_sobrescreve_arquivo_da_nuvem() {
+    if !achar_rclone() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "rclone não encontrado no CI"
+        );
+        return;
+    }
+
+    let nuvem = pasta_temporaria("nuvem-ow");
+    let local = pasta_temporaria("local-ow");
+    let lixeira = pasta_temporaria("lixeira-ow");
+    let workdir = pasta_temporaria("work-ow");
+    let estado_dir = pasta_temporaria("estado-ow");
+    let state = crate::state::AppState::load(estado_dir.clone());
+    state.rclone.ensure().await.expect("daemon do rclone");
+
+    escrever(&nuvem, "nota.txt", "v1");
+    escrever(&nuvem, "outro.txt", "outro");
+    conflito_em_nota(&state.rclone, &nuvem, &local, &lixeira, &workdir).await;
+
+    // Alguém cria `nota.txt` na nuvem depois da rodada do conflito.
+    escrever(&nuvem, "nota.txt", "novo na nuvem");
+
+    let passos = plano_de_resolucao(
+        "local",
+        "nota.txt",
+        "nota.txt..path1",
+        "nota.txt..path2",
+        ("nota (nuvem).txt", "nota (local).txt"),
+    )
+    .unwrap();
+    let resultado = espelhar_na_nuvem(&state, &nuvem.to_string_lossy(), "", &passos).await;
+    assert!(
+        resultado.is_err(),
+        "o espelho devia recusar o destino ocupado"
+    );
+    assert_eq!(
+        fs::read_to_string(nuvem.join("nota.txt")).unwrap(),
+        "novo na nuvem"
+    );
+    // Parou antes de descartar: as duas cópias continuam na nuvem.
+    assert!(nuvem.join("nota.txt..path1").is_file());
+    assert!(nuvem.join("nota.txt..path2").is_file());
+
+    // O mesmo vale para as variantes de "manter as duas".
+    escrever(&nuvem, "nota (nuvem).txt", "variante antiga");
+    let passos = plano_de_resolucao(
+        "both",
+        "nota.txt",
+        "nota.txt..path1",
+        "nota.txt..path2",
+        ("nota (nuvem).txt", "nota (local).txt"),
+    )
+    .unwrap();
+    let resultado = espelhar_na_nuvem(&state, &nuvem.to_string_lossy(), "", &passos).await;
+    assert!(resultado.is_err());
+    assert_eq!(
+        fs::read_to_string(nuvem.join("nota (nuvem).txt")).unwrap(),
+        "variante antiga"
+    );
+    assert!(nuvem.join("nota.txt..path1").is_file());
+
+    state.rclone.stop().await;
+    for dir in [&nuvem, &local, &lixeira, &workdir, &estado_dir] {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+/// Achado A2: na ressincronização `newer`, a versão mais velha que perde também
+/// do lado da nuvem (`path1`) precisa ficar guardada no `backupDir1`.
+#[tokio::test]
+async fn ressincronizacao_guarda_a_versao_vencida_da_nuvem() {
+    if !achar_rclone() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "rclone não encontrado no CI"
+        );
+        return;
+    }
+
+    let nuvem = pasta_temporaria("nuvem-a2");
+    let local = pasta_temporaria("local-a2");
+    let lixeira = pasta_temporaria("lixeira-a2");
+    let workdir = pasta_temporaria("work-a2");
+    let lixeira_nuvem = PathBuf::from(lixeira_da_nuvem_de_teste(&nuvem));
+
+    escrever(&nuvem, "nota.txt", "versão antiga da nuvem");
+    escrever(&local, "nota.txt", "versão nova do computador");
+    let depois = std::time::SystemTime::now() + Duration::from_secs(120);
+    fs::File::options()
+        .write(true)
+        .open(local.join("nota.txt"))
+        .unwrap()
+        .set_modified(depois)
+        .unwrap();
+
+    let params = parametros_do_bisync(
+        &nuvem.to_string_lossy(),
+        &local.to_string_lossy(),
+        true,
+        vec![],
+        &lixeira,
+        &lixeira_nuvem.to_string_lossy(),
+        "none",
+        false,
+    );
+    let rclone = Rclone::new();
+    rclone.ensure().await.expect("daemon do rclone");
+    let status = rodar(&rclone, params, &workdir).await;
+    assert_eq!(status["success"], true, "resync falhou: {status}");
+
+    assert_eq!(
+        fs::read_to_string(nuvem.join("nota.txt")).unwrap(),
+        "versão nova do computador"
+    );
+    let guardadas = walk(&lixeira_nuvem);
+    assert!(
+        guardadas.iter().any(|caminho| {
+            fs::read_to_string(caminho).is_ok_and(|c| c == "versão antiga da nuvem")
+        }),
+        "a versão vencida da nuvem não foi guardada: {guardadas:?}"
+    );
+
+    rclone.stop().await;
+    for dir in [&nuvem, &local, &lixeira, &workdir, &lixeira_nuvem] {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+/// Nome de pasta com `[ ]` não pode virar classe de caracteres no filtro: a
+/// pasta excluída tem que ficar de fora mesmo assim.
+#[tokio::test]
+async fn pasta_excluida_com_colchetes_fica_de_fora() {
+    if !achar_rclone() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "rclone não encontrado no CI"
+        );
+        return;
+    }
+
+    let nuvem = pasta_temporaria("nuvem-col");
+    let local = pasta_temporaria("local-col");
+    let lixeira = pasta_temporaria("lixeira-col");
+    let workdir = pasta_temporaria("work-col");
+
+    escrever(&local, "fica.txt", "fica");
+    escrever(&local, "Fotos [2020]/a.jpg", "excluída");
+
+    let filtros = vec![format!("- /{}/**", super::escapar_glob("Fotos [2020]"))];
+    let params = parametros_do_bisync(
+        &nuvem.to_string_lossy(),
+        &local.to_string_lossy(),
+        true,
+        filtros,
+        &lixeira,
+        &lixeira_da_nuvem_de_teste(&nuvem),
+        "none",
+        false,
+    );
 
     let rclone = Rclone::new();
     rclone.ensure().await.expect("daemon do rclone");
-    let status = rodar(&rclone, params(true, false), &workdir).await;
+
+    let status = rodar(&rclone, params, &workdir).await;
     assert_eq!(status["success"], true, "resync falhou: {status}");
-
-    // Os dois lados mudam: conflito, com as duas cópias nos dois lados.
-    escrever(&nuvem, "nota.txt", "versão da nuvem");
-    escrever(&local, "nota.txt", "versão do computador");
-    let _ = rodar(&rclone, params(false, false), &workdir).await;
-    assert!(local.join("nota.txt..path2").is_file());
-    assert!(nuvem.join("nota.txt..path1").is_file());
-
-    // "Manter a minha", como `resolve_conflict` faz no disco.
-    fs::rename(local.join("nota.txt..path2"), local.join("nota.txt")).unwrap();
-    fs::remove_file(local.join("nota.txt..path1")).unwrap();
-
-    let status = rodar(&rclone, params(false, false), &workdir).await;
-    assert_eq!(
-        status["error"], "too many deletes",
-        "sem force a resolução esbarra na trava: {status}"
+    assert!(nuvem.join("fica.txt").is_file());
+    assert!(
+        !nuvem.join("Fotos [2020]/a.jpg").exists(),
+        "a pasta excluída com colchetes foi sincronizada"
     );
-    let status = rodar(&rclone, params(false, true), &workdir).await;
-    assert_eq!(status["success"], true, "rodada com force falhou: {status}");
-    assert_eq!(
-        fs::read_to_string(nuvem.join("nota.txt")).unwrap(),
-        "versão do computador"
-    );
-    assert!(!nuvem.join("nota.txt..path1").exists());
-    assert!(!nuvem.join("nota.txt..path2").exists());
-    assert!(nuvem.join("outro.txt").is_file());
 
     rclone.stop().await;
     for dir in [&nuvem, &local, &lixeira, &workdir] {

@@ -145,6 +145,33 @@ fn endereco_local(url: &str) -> bool {
         || resto.starts_with("[::1]")
 }
 
+/// Nome da conta nova. Nome digitado que já existe (de qualquer tipo) é
+/// recusado; sem nome, gera "{base} {n}" pulando os que já estão em uso.
+pub(crate) fn escolher_nome_da_conta(
+    base: &str,
+    pedido: &str,
+    do_provedor: usize,
+    todos: &[String],
+) -> Result<String, AppError> {
+    let ocupado = |nome: &str| todos.iter().any(|outro| outro == nome);
+    if !pedido.is_empty() {
+        if ocupado(pedido) {
+            return Err(AppError::new(crate::idioma::escolhe(
+                format!("já existe uma conta chamada \"{pedido}\""),
+                format!("an account named \"{pedido}\" already exists"),
+            )));
+        }
+        return Ok(pedido.to_string());
+    }
+    let mut index = do_provedor + 1;
+    let mut candidato = format!("{base} {index}");
+    while ocupado(&candidato) {
+        index += 1;
+        candidato = format!("{base} {index}");
+    }
+    Ok(candidato)
+}
+
 #[tauri::command]
 pub async fn connect_account(
     app: AppHandle,
@@ -164,30 +191,16 @@ pub async fn connect_account(
 
     state.rclone.ensure().await?;
 
-    let existing = list_accounts_inner(&state).await?;
-    let requested = name.trim();
-    let account_name = if requested.is_empty() {
-        let base = provider_label(&provider);
-        let mut index = existing
-            .iter()
-            .filter(|account| account.provider == provider)
-            .count()
-            + 1;
-        let mut candidate = format!("{base} {index}");
-        while existing.iter().any(|account| account.name == candidate) {
-            index += 1;
-            candidate = format!("{base} {index}");
-        }
-        candidate
-    } else {
-        requested.to_string()
-    };
-
-    if existing.iter().any(|account| account.name == account_name) {
-        return Err(AppError::new(format!(
-            "já existe uma conta chamada \"{account_name}\""
-        )));
-    }
+    // A colisão de nome vale contra TODOS os remotes do rclone.conf (inclusive
+    // s3, crypt…): `config/create` com nome repetido sobrescreveria o remote.
+    let dump = dump_da_configuracao(&state).await?;
+    let todos: Vec<String> = dump.keys().cloned().collect();
+    let do_provedor = contas_do_dump(dump)
+        .iter()
+        .filter(|account| account.provider == provider)
+        .count();
+    let account_name =
+        escolher_nome_da_conta(provider_label(&provider), name.trim(), do_provedor, &todos)?;
 
     // Contas Google podem ser autorizadas por um projeto OAuth do próprio
     // usuário: a cota de requisições passa a ser só dele, sem a fila mundial do
@@ -229,8 +242,7 @@ pub async fn connect_account(
     // fluxo interativo.
     if provider == "onedrive" {
         let token = crate::login_microsoft::autorizar().await?;
-        parametros["token"] = Value::String(token.to_string());
-        parametros["config_refresh_token"] = Value::String("false".to_string());
+        parametros = crate::login_microsoft::parametros_do_onedrive(&token);
         opcoes = json!({ "nonInteractive": true });
     }
 
@@ -352,6 +364,18 @@ pub async fn delete_account(
     state: State<'_, AppState>,
     account: String,
 ) -> AppResult<()> {
+    // O rclone.conf é compartilhado: remotes de outros tipos (s3, crypt…) não
+    // são do app e não podem ser apagados por aqui.
+    state.rclone.ensure().await?;
+    let dump = dump_da_configuracao(&state).await?;
+    let todas: Vec<String> = dump.keys().cloned().collect();
+    if !contas_do_dump(dump).iter().any(|item| item.name == account) {
+        return Err(AppError::new(crate::idioma::texto(
+            "esta conexão não é de um provedor do BrisaSync e não pode ser removida por aqui.",
+            "this remote is not a BrisaSync provider and can't be removed here.",
+        )));
+    }
+
     let usando: Vec<String> = {
         let profiles = state.profiles.lock().await;
         profiles
@@ -383,7 +407,7 @@ pub async fn delete_account(
         )
         .await?;
 
-    limpar_cache_da_conta(&state, &account).await;
+    limpar_cache_da_conta(&state, &account, &todas).await;
 
     state
         .push_activity(
@@ -399,7 +423,7 @@ pub async fn delete_account(
 
 /// O bisync guarda as listas em `<cache>/bisync/<remote>_<caminho>..<pasta>`. Sem
 /// isso, reconectar a mesma conta herdaria listas antigas e pediria resync.
-pub(super) async fn limpar_cache_da_conta(state: &AppState, account: &str) {
+pub(super) async fn limpar_cache_da_conta(state: &AppState, account: &str, todas: &[String]) {
     let Ok(paths) = state
         .rclone
         .call("config/paths", json!({}), Duration::from_secs(5))
@@ -413,12 +437,38 @@ pub(super) async fn limpar_cache_da_conta(state: &AppState, account: &str) {
     let Ok(entries) = std::fs::read_dir(Path::new(cache).join("bisync")) else {
         return;
     };
-    let prefixo = format!("{account}_");
-    for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().starts_with(&prefixo) {
-            let _ = std::fs::remove_file(entry.path());
-        }
+    // `todas` vem do dump já lido (inclui remotes não suportados): um remote
+    // `Drive_2` não pode perder o cache por causa da conta `Drive`.
+    let arquivos: Vec<String> = entries
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    let pasta = Path::new(cache).join("bisync");
+    for nome in listagens_da_conta(&arquivos, account, todas) {
+        let _ = std::fs::remove_file(pasta.join(nome));
     }
+}
+
+/// Listagens do bisync que pertencem exatamente a `conta`. O prefixo `conta_`
+/// também casa com `conta_2_…`; esses ficam de fora quando `todas` tem um
+/// remote cujo nome começa com `conta_` e cujo prefixo próprio casa o arquivo.
+pub(crate) fn listagens_da_conta(
+    arquivos: &[String],
+    conta: &str,
+    todas: &[String],
+) -> Vec<String> {
+    let prefixo = format!("{conta}_");
+    let outros: Vec<String> = todas
+        .iter()
+        .filter(|outra| outra.as_str() != conta && outra.starts_with(&prefixo))
+        .map(|outra| format!("{outra}_"))
+        .collect();
+    arquivos
+        .iter()
+        .filter(|nome| nome.starts_with(&prefixo))
+        .filter(|nome| !outros.iter().any(|outro| nome.starts_with(outro.as_str())))
+        .cloned()
+        .collect()
 }
 
 /// E-mail de cada conta, para a janela poder mostrar *qual* conta está
@@ -686,6 +736,87 @@ pub(super) async fn ler_cota(
     Err(ultimo.unwrap_or_else(|| AppError::new("não foi possível ler a cota")))
 }
 
+/// Conta OneDrive criada pelo fluxo antigo: sem `client_id` no `rclone.conf`, o
+/// rclone renova o token com o cliente dele, mas o token foi emitido ao do app.
+pub(crate) fn precisa_reparo(config: &Value) -> bool {
+    let sem_client_id = config
+        .get("client_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .is_empty();
+    let com_refresh = config
+        .get("token")
+        .and_then(Value::as_str)
+        .and_then(|texto| serde_json::from_str::<Value>(texto).ok())
+        .and_then(|token| {
+            token
+                .get("refresh_token")
+                .and_then(Value::as_str)
+                .map(|r| !r.is_empty())
+        })
+        .unwrap_or(false);
+    config.get("type").and_then(Value::as_str) == Some("onedrive") && sem_client_id && com_refresh
+}
+
+/// Grava o `client_id` do app nas contas OneDrive antigas. Só vale para quem foi
+/// autorizado pelo app: se a Microsoft recusar o token com o cliente do app, a
+/// conta veio do fluxo do rclone e fica como está. Devolve quantas reparou.
+pub(crate) async fn reparar_contas_onedrive(state: &AppState) -> usize {
+    if state.rclone.ensure().await.is_err() {
+        return 0;
+    }
+    let Ok(dump) = dump_da_configuracao(state).await else {
+        return 0;
+    };
+    let mut reparadas = 0;
+    for (nome, config) in dump.iter().filter(|(_, config)| precisa_reparo(config)) {
+        let Some(token) = config
+            .get("token")
+            .and_then(Value::as_str)
+            .and_then(|texto| serde_json::from_str::<Value>(texto).ok())
+        else {
+            continue;
+        };
+        let Some(novo) =
+            crate::login_microsoft::renovar_token_json(&token, crate::login_microsoft::CLIENTE)
+                .await
+        else {
+            continue;
+        };
+        let resultado = state
+            .rclone
+            .call(
+                "config/update",
+                json!({
+                    "name": nome,
+                    "parameters": crate::login_microsoft::parametros_do_onedrive(&novo),
+                    "opt": { "nonInteractive": true }
+                }),
+                Duration::from_secs(120),
+            )
+            .await;
+        if let Err(erro) = resultado {
+            eprintln!("onedrive: não foi possível reparar a conta {nome}: {erro}");
+            continue;
+        }
+        reparadas += 1;
+        state
+            .push_activity(
+                "info",
+                crate::idioma::texto("Conta OneDrive reparada", "OneDrive account repaired"),
+                &crate::idioma::escolhe(
+                    format!(
+                        "{nome}: o aplicativo agora renova a conexão com a própria identificação."
+                    ),
+                    format!("{nome}: the app now renews the connection with its own identity."),
+                ),
+                None,
+            )
+            .await;
+    }
+    reparadas
+}
+
 /// O `config/create` guarda o token, mas o OneDrive só ganha `drive_id` e
 /// `drive_type` depois de escolher o drive — é uma “máquina de estados” de
 /// perguntas (`config/update` com `nonInteractive`). Sem essas duas chaves, toda
@@ -794,7 +925,57 @@ pub(super) fn resposta_para(opcao: &Value) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{endereco_local, normalizar_url_nextcloud};
+    use super::{
+        endereco_local, escolher_nome_da_conta, listagens_da_conta, normalizar_url_nextcloud,
+        precisa_reparo,
+    };
+    use serde_json::json;
+
+    #[test]
+    fn nome_digitado_igual_a_remote_de_outro_tipo_e_recusado() {
+        let todos = vec!["Nuvem".to_string(), "Drive".to_string()];
+        assert!(escolher_nome_da_conta("Google Drive", "Nuvem", 1, &todos).is_err());
+        assert_eq!(
+            escolher_nome_da_conta("Google Drive", "Novo", 1, &todos).unwrap(),
+            "Novo"
+        );
+    }
+
+    #[test]
+    fn nome_automatico_pula_remote_de_outro_tipo() {
+        let todos = vec!["Google Drive 1".to_string(), "Google Drive 2".to_string()];
+        assert_eq!(
+            escolher_nome_da_conta("Google Drive", "", 0, &todos).unwrap(),
+            "Google Drive 3"
+        );
+    }
+
+    #[test]
+    fn limpeza_nao_apaga_conta_de_nome_parecido() {
+        let arquivos = vec![
+            "Drive_Docs..x.lst".to_string(),
+            "Drive_2_Docs..y.lst".to_string(),
+        ];
+        let todas = vec!["Drive".to_string(), "Drive_2".to_string()];
+        assert_eq!(
+            listagens_da_conta(&arquivos, "Drive", &todas),
+            vec!["Drive_Docs..x.lst".to_string()]
+        );
+    }
+
+    #[test]
+    fn reparo_so_para_onedrive_sem_client_id() {
+        let token = json!({"refresh_token": "r"}).to_string();
+        let antigo = json!({"type": "onedrive", "token": token});
+        assert!(precisa_reparo(&antigo));
+        let com_id = json!({"type": "onedrive", "token": token, "client_id": "abc"});
+        assert!(!precisa_reparo(&com_id));
+        let sem_refresh =
+            json!({"type": "onedrive", "token": json!({"access_token": "a"}).to_string()});
+        assert!(!precisa_reparo(&sem_refresh));
+        let outro = json!({"type": "drive", "token": token});
+        assert!(!precisa_reparo(&outro));
+    }
 
     #[test]
     fn https_e_aceito_e_vira_webdav() {

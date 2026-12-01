@@ -259,13 +259,33 @@ export default function App() {
     syncAllRef.current = syncAll;
   }, [syncAll]);
 
+  // Só o que o backend devolveu vira estado: se salvar falhar, a tela continua
+  // com o que de fato está gravado. O save fica fora do updater do
+  // `setSettings` (que o React pode repetir) e os saves entram numa fila: cada
+  // um parte do resultado do anterior, senão dois toques seguidos mandariam
+  // objetos inteiros e o segundo desfaria o primeiro.
+  const settingsRef = useRef(settings);
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+  const filaSalvar = useRef<Promise<unknown>>(Promise.resolve());
   const updateSettings = useCallback(
-    (patch: Partial<Settings>) => {
-      setSettings((current) => {
-        const next = { ...current, ...patch };
-        void api.saveSettings(next).catch((cause) => notify(errorMessage(cause), "error"));
-        return next;
+    (patch: Partial<Settings>): Promise<boolean> => {
+      const tarefa = filaSalvar.current.then(async () => {
+        const next = { ...settingsRef.current, ...patch };
+        try {
+          const saved = await api.saveSettings(next);
+          const merged = { ...next, ...saved };
+          settingsRef.current = merged;
+          setSettings(merged);
+          return true;
+        } catch (cause) {
+          notify(errorMessage(cause), "error");
+          return false;
+        }
       });
+      filaSalvar.current = tarefa;
+      return tarefa;
     },
     [notify],
   );
@@ -273,7 +293,7 @@ export default function App() {
   const changeTheme = useCallback(
     (next: ThemePreference) => {
       setThemePreference(next);
-      updateSettings({ theme: next });
+      void updateSettings({ theme: next });
     },
     [updateSettings],
   );
@@ -479,6 +499,7 @@ export default function App() {
           title={tr(meta.title)}
           subtitle={tr(meta.subtitle)}
           snapshot={snapshot}
+          profiles={profiles}
           theme={resolvedTheme}
           onToggleTheme={() => changeTheme(resolvedTheme === "light" ? "dark" : "light")}
           onOpenPalette={() => setPaletteOpen(true)}
@@ -526,6 +547,7 @@ export default function App() {
               onUpdate={(profile) => void updateProfile(profile)}
               onDelete={(id) => void deleteProfile(id)}
               onSync={(id, resync, force) => void syncProfile(id, resync, force)}
+              runningProfiles={snapshot.runningProfiles}
               notify={notify}
             />
           ) : null}

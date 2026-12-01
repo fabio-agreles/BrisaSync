@@ -14,7 +14,11 @@
 //! e só o que sobrar — uma edição do usuário no meio de uma sincronização
 //! longa — pede outra rodada. Ainda há uma carência depois da conclusão.
 
-use crate::{commands::start_profile_auto, models::now_ms, state::AppState};
+use crate::{
+    commands::start_profile_auto,
+    models::{now_ms, Profile},
+    state::AppState,
+};
 use notify::{Event, EventKind, RecursiveMode, Watcher};
 use std::{
     collections::{HashMap, HashSet},
@@ -156,6 +160,21 @@ impl Shared {
 /// São do rclone: o arquivo que ele copiou para cá ou apagou daqui, as pastas
 /// acima deles (criação, data alterada), os temporários `.partial` e as cópias
 /// de conflito (`..path1`/`..path2`). Sem a lista do rclone, vale a dúvida.
+/// Há quanto tempo a pasta sincronizou, para o agendador. Pasta nunca
+/// sincronizada — ou à espera de resync depois de uma edição (conta, remoto,
+/// excluídas), que mantém o `last_sync` — conta como "muito tempo atrás": a
+/// configuração nova vale já no próximo tique, não só no fim do intervalo.
+pub(crate) fn desde_a_ultima_rodada(
+    profile: &Profile,
+    intervalo: Duration,
+    agora_ms: u64,
+) -> Duration {
+    match profile.last_sync {
+        Some(at) if !profile.resync_needed => Duration::from_millis(agora_ms.saturating_sub(at)),
+        _ => intervalo,
+    }
+}
+
 pub(crate) fn sobrou_mudanca(registro: &Durante, escritas: Option<&[String]>) -> bool {
     if registro.caminhos.is_empty() && !registro.transbordou {
         return false;
@@ -320,6 +339,11 @@ fn sync_watches<W: Watcher + ?Sized>(
 
 pub fn spawn(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
+        // Contas OneDrive antigas ganham o `client_id` do app em tarefa própria:
+        // renovar o token pode levar até 30 s por conta, e o primeiro tique não
+        // deve esperar por isso. Falha só vira log; o app abre do mesmo jeito.
+        crate::monitor::reparar_contas_em_segundo_plano(&app);
+
         let shared = Arc::new(Shared::default());
         let callback_shared = shared.clone();
 
@@ -460,11 +484,7 @@ async fn supervise<W: Watcher + ?Sized>(
             .map(|m| Duration::from_secs(m.max(1) * 60))
             .unwrap_or(interval);
 
-        // Perfil nunca sincronizado conta como "muito tempo atrás".
-        let since_sync = profile
-            .last_sync
-            .map(|at| Duration::from_millis(now_ms().saturating_sub(at)))
-            .unwrap_or(profile_interval);
+        let since_sync = desde_a_ultima_rodada(profile, profile_interval, now_ms());
 
         // Referência: o que aconteceu por último — a conclusão da sincronização ou
         // o pedido anterior do agendador. Evita repetir a cada tique quando a
@@ -494,6 +514,10 @@ async fn supervise<W: Watcher + ?Sized>(
         shared.note_attempt(&profile.id);
 
         if let Err(error) = start_profile_auto(state, &profile.id).await {
+            // Pausa que chegou durante a preparação não é falha da pasta.
+            if state.paused.load(Ordering::SeqCst) {
+                continue;
+            }
             // Se o pedido nem chegou ao rclone, a pasta precisa mostrar o erro —
             // senão o cartão continua “em dia” enquanto a atividade diz o contrário.
             {
@@ -521,8 +545,8 @@ async fn supervise<W: Watcher + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::{
-        ignored, relevant, sobrou_mudanca, sync_watches, Durante, Shared, MAX_EVENTOS_DURANTE,
-        RETRY_WATCH,
+        desde_a_ultima_rodada, ignored, relevant, sobrou_mudanca, sync_watches, Durante, Shared,
+        MAX_EVENTOS_DURANTE, RETRY_WATCH,
     };
     use notify::{event::ModifyKind, Event, EventKind, RecursiveMode, Watcher};
     use std::collections::HashMap;
@@ -778,5 +802,34 @@ mod tests {
         assert!(!relevant(&evento(EventKind::Access(
             notify::event::AccessKind::Any
         ))));
+    }
+
+    #[test]
+    fn pasta_editada_a_espera_de_resync_roda_no_proximo_tique() {
+        let mut p = crate::models::Profile {
+            id: "p".into(),
+            account: "A".into(),
+            remote_path: "Docs".into(),
+            local_path: "/home/a".into(),
+            enabled: true,
+            resync_needed: false,
+            last_sync: Some(1_000),
+            last_error: None,
+            last_bytes: 0,
+            excluded_folders: vec![],
+            sync_interval_min: None,
+            filters_applied: None,
+            deletes_blocked: false,
+        };
+        let intervalo = std::time::Duration::from_secs(600);
+        assert_eq!(
+            desde_a_ultima_rodada(&p, intervalo, 61_000),
+            std::time::Duration::from_secs(60)
+        );
+        p.resync_needed = true;
+        assert_eq!(desde_a_ultima_rodada(&p, intervalo, 61_000), intervalo);
+        p.resync_needed = false;
+        p.last_sync = None;
+        assert_eq!(desde_a_ultima_rodada(&p, intervalo, 61_000), intervalo);
     }
 }

@@ -24,12 +24,13 @@ use tokio::net::TcpListener;
 
 use crate::login_comum::PRAZO_DO_NAVEGADOR;
 use crate::login_comum::{
-    agora_em_segundos, campo, campos_da_consulta, cancelada, consulta_do_pedido, falha, ler_pedido,
-    motivo, pagina_de_erro, pagina_de_sucesso, responder, rfc3339, sorteio,
+    agora_em_segundos, campo, campos_da_consulta, cancelada, classificar_retorno,
+    consulta_do_pedido, falha, ler_pedido, motivo, pagina_de_erro, pagina_de_sucesso, responder,
+    rfc3339, sorteio, Retorno,
 };
 
 /// Registro “BrisaSync” no Entra: cliente público. Não é segredo.
-const CLIENTE: &str = "207c9f4b-9217-4761-a960-f36e8c5b0023";
+pub(crate) const CLIENTE: &str = "207c9f4b-9217-4761-a960-f36e8c5b0023";
 
 /// A Microsoft casa o redirecionamento caractere por caractere: `localhost`
 /// (não `127.0.0.1`) e com a barra no fim. Como a porta é fixa, não há plano B
@@ -42,12 +43,29 @@ const URL_AUTORIZACAO: &str = "https://login.microsoftonline.com/common/oauth2/v
 
 /// Troca o `refresh_token` do OneDrive por um `access_token` novo.
 pub async fn renovar_token(token: &Value, client_id: Option<&str>) -> Option<String> {
-    let refresh = token.get("refresh_token").and_then(Value::as_str)?;
     let cliente = client_id.filter(|s| !s.is_empty()).unwrap_or(CLIENTE);
+    renovar_token_json(token, cliente)
+        .await?
+        .get("access_token")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+/// O mesmo pedido de `renovar_token`, mas devolvendo o token inteiro no formato
+/// do `rclone.conf`. Serve ao reparo das contas antigas: o `refresh_token` novo
+/// tem de ser gravado junto, porque a Microsoft pode trocá-lo a cada uso.
+pub(crate) async fn renovar_token_json(token: &Value, client_id: &str) -> Option<Value> {
+    renovar_token_em(URL_TOKEN, token, client_id).await
+}
+
+/// Renova com o endereço do serviço explícito (os testes usam uma Microsoft de
+/// mentira em `127.0.0.1`).
+async fn renovar_token_em(endereco: &str, token: &Value, client_id: &str) -> Option<Value> {
+    let refresh = token.get("refresh_token").and_then(Value::as_str)?;
     let resposta = crate::rede::cliente()
-        .post(URL_TOKEN)
+        .post(endereco)
         .form(&[
-            ("client_id", cliente),
+            ("client_id", client_id),
             ("refresh_token", refresh),
             ("grant_type", "refresh_token"),
         ])
@@ -56,10 +74,36 @@ pub async fn renovar_token(token: &Value, client_id: Option<&str>) -> Option<Str
         .await
         .ok()?;
     let corpo: Value = resposta.json().await.ok()?;
-    corpo
-        .get("access_token")
-        .and_then(Value::as_str)
-        .map(str::to_string)
+    let acesso = corpo.get("access_token").and_then(Value::as_str)?;
+    let segundos = corpo
+        .get("expires_in")
+        .and_then(Value::as_u64)
+        .unwrap_or(3600);
+    Some(json!({
+        "access_token": acesso,
+        "token_type": corpo
+            .get("token_type")
+            .and_then(Value::as_str)
+            .unwrap_or("Bearer"),
+        // Se a Microsoft não mandar outro, o antigo continua valendo.
+        "refresh_token": corpo
+            .get("refresh_token")
+            .and_then(Value::as_str)
+            .unwrap_or(refresh),
+        "expiry": rfc3339(agora_em_segundos() + segundos),
+    }))
+}
+
+/// Parâmetros de `config/create` e `config/update` do OneDrive: o `client_id`
+/// do app vai gravado na conta, senão o rclone renova o token com o dele e a
+/// Microsoft responde `invalid_grant` (o token pertence a outro cliente).
+pub(crate) fn parametros_do_onedrive(token: &Value) -> Value {
+    json!({
+        "client_id": CLIENTE,
+        "token": token.to_string(),
+        // Sem isto o rclone tentaria refazer a autorização no navegador.
+        "config_refresh_token": "false",
+    })
 }
 const URL_TOKEN: &str = "https://login.microsoftonline.com/common/oauth2/v2.0/token";
 
@@ -155,63 +199,63 @@ async fn esperar_codigo(ouvintes: Vec<TcpListener>, estado: &str) -> AppResult<S
 
             let campos = campos_da_consulta(&consulta);
 
-            if let Some(erro) = campo(&campos, "error") {
-                let descricao = campo(&campos, "error_description").unwrap_or_default();
-                let recusou = erro == "access_denied";
-                responder(
-                    &mut fluxo,
-                    200,
-                    &pagina_de_erro(
-                        if recusou {
-                            "Autorização cancelada"
-                        } else {
-                            "A Microsoft recusou a autorização"
-                        },
-                        if recusou {
-                            "Authorization cancelled"
-                        } else {
-                            "Microsoft refused the authorization"
-                        },
-                    ),
-                )
-                .await;
-                return Err(if recusou {
-                    falha(
-                        "a autorização foi cancelada no navegador — nada foi alterado.",
-                        "the authorization was cancelled in the browser — nothing was changed.",
+            // O `state` vem antes de tudo: pedido que não é desta tentativa (outra
+            // aba, um script local, o `error=` forjado) não derruba a autorização.
+            let codigo = match classificar_retorno(&campos, estado) {
+                Retorno::Ignorar => {
+                    responder(
+                        &mut fluxo,
+                        400,
+                        &pagina_de_erro("Tentativa antiga", "Outdated attempt"),
                     )
-                } else {
-                    falha(
-                        &format!("a Microsoft recusou a autorização ({erro} {descricao})."),
-                        &format!("Microsoft refused the authorization ({erro} {descricao})."),
+                    .await;
+                    continue;
+                }
+                Retorno::Codigo(codigo) => codigo,
+                Retorno::Recusa(erro) if erro == "missing_code" => {
+                    responder(
+                        &mut fluxo,
+                        400,
+                        &pagina_de_erro("Faltou o código", "The code is missing"),
                     )
-                });
-            }
-
-            if campo(&campos, "state").as_deref() != Some(estado) {
-                responder(
-                    &mut fluxo,
-                    400,
-                    &pagina_de_erro("Tentativa antiga", "Outdated attempt"),
-                )
-                .await;
-                return Err(falha(
-                    "a resposta da Microsoft não confere com esta tentativa de conexão — tente de novo.",
-                    "Microsoft's answer does not match this connection attempt — try again.",
-                ));
-            }
-
-            let Some(codigo) = campo(&campos, "code") else {
-                responder(
-                    &mut fluxo,
-                    400,
-                    &pagina_de_erro("Faltou o código", "The code is missing"),
-                )
-                .await;
-                return Err(falha(
-                    "a Microsoft respondeu sem o código de autorização — tente de novo.",
-                    "Microsoft answered without the authorization code — try again.",
-                ));
+                    .await;
+                    return Err(falha(
+                        "a Microsoft respondeu sem o código de autorização — tente de novo.",
+                        "Microsoft answered without the authorization code — try again.",
+                    ));
+                }
+                Retorno::Recusa(erro) => {
+                    let descricao = campo(&campos, "error_description").unwrap_or_default();
+                    let recusou = erro == "access_denied";
+                    responder(
+                        &mut fluxo,
+                        200,
+                        &pagina_de_erro(
+                            if recusou {
+                                "Autorização cancelada"
+                            } else {
+                                "A Microsoft recusou a autorização"
+                            },
+                            if recusou {
+                                "Authorization cancelled"
+                            } else {
+                                "Microsoft refused the authorization"
+                            },
+                        ),
+                    )
+                    .await;
+                    return Err(if recusou {
+                        falha(
+                            "a autorização foi cancelada no navegador — nada foi alterado.",
+                            "the authorization was cancelled in the browser — nothing was changed.",
+                        )
+                    } else {
+                        falha(
+                            &format!("a Microsoft recusou a autorização ({erro} {descricao})."),
+                            &format!("Microsoft refused the authorization ({erro} {descricao})."),
+                        )
+                    });
+                }
             };
 
             responder(&mut fluxo, 200, &pagina_de_sucesso()).await;
@@ -376,6 +420,16 @@ mod testes {
 
     /// Microsoft de mentira: responde ao POST do token com o corpo combinado.
     async fn microsoft_de_mentira(codigo_http: u16, corpo: &'static str) -> String {
+        microsoft_de_mentira_para("authorization_code", codigo_http, corpo).await
+    }
+
+    /// Igual à anterior, esperando o `grant_type` combinado (a renovação usa
+    /// `refresh_token`, a troca do código usa `authorization_code`).
+    async fn microsoft_de_mentira_para(
+        concessao: &'static str,
+        codigo_http: u16,
+        corpo: &'static str,
+    ) -> String {
         let ouvinte = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let porta = ouvinte.local_addr().unwrap().port();
         tokio::spawn(async move {
@@ -394,13 +448,18 @@ mod testes {
             }
             let pedido = String::from_utf8_lossy(&pedido).to_string();
             assert!(pedido.starts_with("POST /token "), "{pedido}");
-            assert!(pedido.contains("grant_type=authorization_code"), "{pedido}");
-            assert!(pedido.contains(&format!("client_id={CLIENTE}")), "{pedido}");
-            // O redirecionamento tem de ir igual ao registrado.
             assert!(
-                pedido.contains("redirect_uri=http%3A%2F%2Flocalhost%3A53682%2F"),
+                pedido.contains(&format!("grant_type={concessao}")),
                 "{pedido}"
             );
+            assert!(pedido.contains(&format!("client_id={CLIENTE}")), "{pedido}");
+            if concessao == "authorization_code" {
+                // O redirecionamento tem de ir igual ao registrado.
+                assert!(
+                    pedido.contains("redirect_uri=http%3A%2F%2Flocalhost%3A53682%2F"),
+                    "{pedido}"
+                );
+            }
             let resposta = format!(
                 "HTTP/1.1 {codigo_http} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{corpo}",
                 corpo.len()
@@ -503,5 +562,39 @@ mod testes {
             .to_string();
         assert!(erro.contains("invalid_grant"), "{erro}");
         assert!(erro.contains("expired"), "{erro}");
+    }
+
+    #[test]
+    fn onedrive_nova_leva_client_id_do_app() {
+        let token = json!({"access_token": "a", "refresh_token": "r"});
+        let parametros = parametros_do_onedrive(&token);
+        assert_eq!(parametros["client_id"], CLIENTE);
+        // O rclone recebe o token como texto, como no `config/create` do Google.
+        let texto = parametros["token"].as_str().unwrap();
+        assert_eq!(serde_json::from_str::<Value>(texto).unwrap(), token);
+        assert_eq!(parametros["config_refresh_token"], "false");
+    }
+
+    #[tokio::test]
+    async fn renovacao_devolve_token_do_rclone() {
+        let _trava = crate::idioma::TRAVA
+            .lock()
+            .unwrap_or_else(|erro| erro.into_inner());
+        let endereco = microsoft_de_mentira_para(
+            "refresh_token",
+            200,
+            r#"{"access_token":"EwB.novo","token_type":"Bearer","expires_in":3599,"refresh_token":"M.R3_BAY.novo"}"#,
+        )
+        .await;
+        let antigo = json!({"access_token": "velho", "refresh_token": "M.R3_BAY.velho", "expiry": "2020-01-01T00:00:00Z"});
+
+        let token = renovar_token_em(&endereco, &antigo, CLIENTE).await.unwrap();
+        assert_eq!(token["access_token"], "EwB.novo");
+        assert_eq!(token["refresh_token"], "M.R3_BAY.novo");
+        assert_eq!(token["token_type"], "Bearer");
+        let validade = token["expiry"].as_str().unwrap();
+        let agora = rfc3339(agora_em_segundos());
+        // RFC 3339 em UTC compara certo como texto.
+        assert!(validade > agora.as_str(), "{validade} <= {agora}");
     }
 }

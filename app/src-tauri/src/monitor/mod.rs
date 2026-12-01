@@ -2,6 +2,7 @@ use crate::{
     commands::snapshot,
     error::AppError,
     models::now_ms,
+    models::Profile,
     state::{AppState, JobRecord},
     tray::Estado,
 };
@@ -62,6 +63,7 @@ async fn tick(app: &AppHandle) {
         (settings.notifications, settings.auto_retry)
     };
 
+    let mut concluidas = 0usize;
     for (job_id, record) in pending {
         let Some(resultado) = ler_tarefa(&state, job_id).await else {
             continue;
@@ -69,18 +71,40 @@ async fn tick(app: &AppHandle) {
         if !resultado.finished {
             continue;
         }
-        state
+        // Se a tarefa foi parada enquanto o monitor a lia (pasta editada ou
+        // desativada), o resultado é da configuração antiga: descarta.
+        if !state
             .concluir_job(job_id, escritas_locais(&resultado.log))
-            .await;
+            .await
+        {
+            continue;
+        }
         concluir_rodada(app, &state, &record, resultado, notify_enabled, auto_retry).await;
+        concluidas += 1;
     }
 
     state.prune_jobs(12).await;
-    // O snapshot move o cabeçalho; `sync://changed` é o que faz a janela reler
-    // perfis e atividade. Sem ele a lista continuava mostrando “Sincronização
-    // iniciada” e a pasta seguia marcada com o erro anterior.
-    let _ = app.emit("sync://changed", ());
-    let _ = app.emit("sync://snapshot", snapshot(&state).await);
+    for evento in eventos_do_ciclo(concluidas) {
+        if *evento == "sync://changed" {
+            let _ = app.emit(evento, ());
+        } else {
+            let _ = app.emit(evento, snapshot(&state).await);
+        }
+    }
+}
+
+/// Eventos que um ciclo com tarefa em andamento deve emitir. O snapshot move o
+/// cabeçalho sempre; `sync://changed` faz a janela reler perfis, atividade,
+/// contas (`rclone config dump`) e varrer conflitos, então só vale quando algo
+/// terminou. Sem esta trava, uma rodada longa disparava tudo isso a cada 2 s.
+/// Só conta a tarefa que o próprio monitor concluiu: a já parada por fora foi
+/// tratada (e anunciada) por quem a parou.
+pub(crate) fn eventos_do_ciclo(concluidas: usize) -> &'static [&'static str] {
+    if concluidas == 0 {
+        &["sync://snapshot"]
+    } else {
+        &["sync://changed", "sync://snapshot"]
+    }
 }
 
 /// Encerra uma pausa temporizada que venceu. Devolve `false` se o app segue
@@ -283,12 +307,36 @@ async fn concluir_rodada(
     let raw_error = clean_error(&error);
     let error = friendly_error(&raw_error);
 
-    let (caminhos, conta) = atualizar_perfil(state, record, success, &raw_error, &error).await;
+    // Rodada de configuração antiga: nada dela (atividade, aviso, nova
+    // tentativa) pode recair sobre a pasta editada.
+    let Some((caminhos, conta)) =
+        atualizar_perfil(state, record, success, &raw_error, &error).await
+    else {
+        return;
+    };
 
     // Conta OneDrive conectada sem `drive_id`: completa a configuração e deixa
     // a próxima execução ressincronizar, em vez de falhar para sempre.
     if !success && !conta.is_empty() && precisa_reparar_onedrive(&raw_error) {
         reparar_onedrive(app, state, record, &conta).await;
+    }
+
+    // Token recusado: pode ser uma conta OneDrive antiga ainda sem o
+    // `client_id` do app. O reparo só mexe nas contas OneDrive que precisam
+    // dele e roda em tarefa própria, no máximo a cada 10 minutos.
+    if !success && falha_de_token(&raw_error) {
+        reparar_contas_em_segundo_plano(app);
+    }
+
+    // Rodada boa: hora de podar a lixeira da nuvem desta pasta (no máximo uma
+    // vez por dia). Em tarefa própria para não atrasar o monitor.
+    if success && !conta.is_empty() {
+        let app = app.clone();
+        let profile_id = record.profile_id.clone();
+        tauri::async_runtime::spawn(async move {
+            let state = app.state::<AppState>();
+            crate::commands::podar_lixeira_da_nuvem(&state, &conta, &profile_id).await;
+        });
     }
 
     let detail = detalhe_da_rodada(record, success, &error);
@@ -337,7 +385,7 @@ async fn atualizar_perfil(
     success: bool,
     raw_error: &str,
     error: &str,
-) -> ((String, String), String) {
+) -> Option<((String, String), String)> {
     let mut caminhos = (String::new(), String::new());
     let mut conta = String::new();
     let mut profiles = state.profiles.lock().await;
@@ -347,6 +395,31 @@ async fn atualizar_perfil(
     {
         caminhos = (profile.remote(), profile.local_path.clone());
         conta = profile.account.clone();
+        if !aplicar_resultado(profile, record, success, raw_error, error) {
+            return None;
+        }
+    }
+    if let Err(erro) = state.save_profiles(&profiles) {
+        eprintln!("monitor: não foi possível salvar as pastas: {erro}");
+    }
+    Some((caminhos, conta))
+}
+
+/// Aplica o resultado de uma rodada à pasta. Se o usuário trocou conta ou
+/// caminhos enquanto a rodada corria, o resultado pertence à configuração
+/// antiga: gravá-lo apagaria o `resync_needed` (e fixaria `filters_applied`)
+/// de uma configuração que nunca sincronizou.
+pub(crate) fn aplicar_resultado(
+    profile: &mut Profile,
+    record: &JobRecord,
+    success: bool,
+    raw_error: &str,
+    error: &str,
+) -> bool {
+    if (profile.remote(), profile.local_path.clone()) != record.alvo {
+        return false;
+    }
+    {
         if success {
             profile.last_sync = Some(now_ms());
             profile.last_error = None;
@@ -373,10 +446,39 @@ async fn atualizar_perfil(
             }
         }
     }
-    if let Err(erro) = state.save_profiles(&profiles) {
-        eprintln!("monitor: não foi possível salvar as pastas: {erro}");
+    true
+}
+
+/// Última vez (ms) que o reparo das contas OneDrive rodou por causa de uma
+/// falha de token.
+static ULTIMO_REPARO_DAS_CONTAS: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
+
+/// Sem trava de tempo, cada rodada com token recusado (várias pastas, novas
+/// tentativas) renovaria o token de todas as contas de novo.
+pub(crate) fn deve_reparar_contas_de_novo(ultimo_ms: Option<u64>, agora_ms: u64) -> bool {
+    ultimo_ms.is_none_or(|ultimo| agora_ms.saturating_sub(ultimo) >= 10 * 60 * 1000)
+}
+
+/// Roda `reparar_contas_onedrive` em tarefa própria, respeitando o intervalo
+/// mínimo. Falha só vira log.
+pub(crate) fn reparar_contas_em_segundo_plano(app: &AppHandle) {
+    let agora = now_ms();
+    {
+        let Ok(mut ultimo) = ULTIMO_REPARO_DAS_CONTAS.lock() else {
+            return;
+        };
+        if !deve_reparar_contas_de_novo(*ultimo, agora) {
+            return;
+        }
+        *ultimo = Some(agora);
     }
-    (caminhos, conta)
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let reparadas = crate::commands::reparar_contas_onedrive(&app.state::<AppState>()).await;
+        if reparadas > 0 {
+            eprintln!("onedrive: {reparadas} conta(s) reparada(s)");
+        }
+    });
 }
 
 async fn reparar_onedrive(app: &AppHandle, state: &AppState, record: &JobRecord, conta: &str) {
@@ -546,7 +648,106 @@ fn set_status(app: &AppHandle, estado: Estado, status: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{job_inexistente, AppError};
+    #[test]
+    fn ciclo_sem_conclusao_so_manda_snapshot() {
+        assert_eq!(eventos_do_ciclo(0), ["sync://snapshot"]);
+        assert_eq!(eventos_do_ciclo(2), ["sync://changed", "sync://snapshot"]);
+    }
+
+    use super::{
+        aplicar_resultado, deve_reparar_contas_de_novo, eventos_do_ciclo, job_inexistente, AppError,
+    };
+
+    #[test]
+    fn reparo_das_contas_no_maximo_a_cada_10_minutos() {
+        let agora = 50 * 60 * 1000;
+        assert!(deve_reparar_contas_de_novo(None, agora));
+        assert!(!deve_reparar_contas_de_novo(
+            Some(agora - 9 * 60 * 1000),
+            agora
+        ));
+        assert!(deve_reparar_contas_de_novo(
+            Some(agora - 10 * 60 * 1000),
+            agora
+        ));
+    }
+    use crate::models::Profile;
+    use crate::state::JobRecord;
+
+    fn perfil(remote_path: &str) -> Profile {
+        Profile {
+            id: "p1".to_string(),
+            account: "conta".to_string(),
+            remote_path: remote_path.to_string(),
+            local_path: "/tmp/pasta".to_string(),
+            enabled: true,
+            resync_needed: true,
+            last_sync: None,
+            last_error: None,
+            last_bytes: 0,
+            excluded_folders: Vec::new(),
+            sync_interval_min: None,
+            filters_applied: None,
+            deletes_blocked: false,
+        }
+    }
+
+    fn registro(alvo: (&str, &str)) -> JobRecord {
+        JobRecord {
+            profile_id: "p1".to_string(),
+            profile_name: "p".to_string(),
+            started_at: 0,
+            resync: true,
+            done: true,
+            misses: 0,
+            manual: true,
+            filtros: "- x/**".to_string(),
+            escritas_locais: None,
+            alvo: (alvo.0.to_string(), alvo.1.to_string()),
+        }
+    }
+
+    #[test]
+    fn resultado_de_rodada_antiga_nao_apaga_resync() {
+        let mut p = perfil("B");
+        assert!(!aplicar_resultado(
+            &mut p,
+            &registro(("conta:A", "/tmp/pasta")),
+            true,
+            "",
+            ""
+        ));
+        assert!(p.resync_needed);
+        assert_eq!(p.filters_applied, None);
+        assert_eq!(p.last_sync, None);
+    }
+
+    #[test]
+    fn falha_de_rodada_antiga_nao_grava_erro_na_pasta_nova() {
+        let mut p = perfil("B");
+        assert!(!aplicar_resultado(
+            &mut p,
+            &registro(("conta:A", "/tmp/pasta")),
+            false,
+            "boom",
+            "boom"
+        ));
+        assert_eq!(p.last_error, None);
+    }
+
+    #[test]
+    fn resultado_da_rodada_atual_atualiza() {
+        let mut p = perfil("B");
+        assert!(aplicar_resultado(
+            &mut p,
+            &registro(("conta:B", "/tmp/pasta")),
+            true,
+            "",
+            ""
+        ));
+        assert!(!p.resync_needed);
+        assert!(p.last_sync.is_some());
+    }
 
     #[test]
     fn distingue_tarefa_inexistente_de_falha_de_transporte() {

@@ -533,7 +533,8 @@ a {
   box-shadow: 0 0 0 3px var(--warn-soft);
 }
 
-.dot.danger {
+.dot.danger,
+.dot.error {
   background: var(--danger);
   box-shadow: 0 0 0 3px var(--danger-soft);
 }
@@ -1252,6 +1253,11 @@ a {
 .badge.danger {
   background: var(--danger-soft);
   color: var(--danger);
+}
+
+.badge.info {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .badge.muted {

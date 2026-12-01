@@ -155,27 +155,56 @@ pub(super) fn moved_anything(log: &str) -> bool {
 }
 
 /// Erros que o usuário consegue resolver sozinho, explicados sem jargão.
-pub(super) fn friendly_error(error: &str) -> String {
+pub(crate) fn friendly_error(error: &str) -> String {
     let lower = error.to_lowercase();
+    if falha_de_token(error) {
+        // O texto bruto manda rodar `rclone config reconnect`, comando que o
+        // usuário do app não tem como executar. A remoção fica em Visão geral →
+        // Contas e é recusada enquanto alguma pasta usa a conta.
+        return crate::idioma::texto(
+            "a autorização da conta expirou ou foi recusada. Remova as pastas que usam a conta, depois remova a conta em Visão geral → Contas e conecte de novo.",
+            "the account authorization expired or was refused. Remove the folders that use the account, then remove the account in Overview → Accounts and connect it again.",
+        )
+        .to_string();
+    }
     if lower.contains("objecthandle is invalid") || lower.contains("invalidresourceid") {
-        return "o OneDrive bloqueou o acesso a uma pasta protegida (como o Cofre Pessoal / Personal Vault). Exclua essa pasta na sincronização seletiva ou sincronize uma subpasta específica.".to_string();
+        return crate::idioma::escolhe(
+            "o OneDrive bloqueou o acesso a uma pasta protegida (como o Cofre Pessoal / Personal Vault). Exclua essa pasta na sincronização seletiva ou sincronize uma subpasta específica.".to_string(),
+            "OneDrive blocked access to a protected folder (such as Personal Vault). Exclude that folder in selective sync or sync a specific subfolder.".to_string(),
+        );
     }
     if lower.contains("drive_id and drive_type") {
-        return "a conta OneDrive foi conectada sem escolher o drive. O BrisaSync tenta completar isso sozinho — se a mensagem voltar, remova a conta em Visão geral → Contas e conecte de novo.".to_string();
+        return crate::idioma::escolhe(
+            "a conta OneDrive foi conectada sem escolher o drive. O BrisaSync tenta completar isso sozinho — se a mensagem voltar, remova a conta em Visão geral → Contas e conecte de novo.".to_string(),
+            "the OneDrive account was connected without choosing a drive. BrisaSync tries to complete this on its own — if the message comes back, remove the account in Overview → Accounts and connect it again.".to_string(),
+        );
     }
     if lower.contains("too many deletes") {
         // Proteção do bisync: ele recusa apagar mais da metade dos arquivos de
         // uma vez para não mascarar uma listagem incompleta. A decisão é do
         // usuário: confirmar as exclusões ou trazer os arquivos de volta.
-        return "a sincronização foi barrada porque apagaria mais da metade dos arquivos de uma vez. Toque no aviso para confirmar as exclusões ou restaurar os arquivos.".to_string();
+        return crate::idioma::escolhe(
+            "a sincronização foi barrada porque apagaria mais da metade dos arquivos de uma vez. Toque no aviso para confirmar as exclusões ou restaurar os arquivos.".to_string(),
+            "sync was blocked because it would delete more than half of the files at once. Tap the notice to confirm the deletions or restore the files.".to_string(),
+        );
     }
     if lower.contains("prior lock file found") || lower.contains("is locked by") {
         // Trava deixada por uma execução interrompida (app fechado no meio). O app
         // remove sozinho na próxima tentativa; a mensagem não deve mandar o usuário
         // “esperar” por algo que não vai destravar sozinho.
-        return "uma execução anterior desta pasta não terminou (o BrisaSync foi fechado no meio?). A trava é removida na próxima sincronização.".to_string();
+        return crate::idioma::escolhe(
+            "uma execução anterior desta pasta não terminou (o BrisaSync foi fechado no meio?). A trava é removida na próxima sincronização.".to_string(),
+            "a previous run of this folder did not finish (was BrisaSync closed midway?). The lock is removed on the next sync.".to_string(),
+        );
     }
     error.to_string()
+}
+
+/// O provedor recusou renovar o token da conta (autorização expirada ou
+/// revogada, ou o `client_id` errado numa conta OneDrive antiga).
+pub(crate) fn falha_de_token(error: &str) -> bool {
+    let lower = error.to_lowercase();
+    lower.contains("couldn't fetch token") || lower.contains("invalid_grant")
 }
 
 /// Mensagens em que o rclone pede uma ressincronização completa.
@@ -191,8 +220,14 @@ pub(crate) fn barrou_exclusoes(error: &str) -> bool {
 
 pub(crate) fn needs_resync(error: &str) -> bool {
     let lower = error.to_lowercase();
+    // Falha de autorização não se resolve ressincronizando; regra explícita e
+    // separada da lista abaixo, que pode mudar de agulhas.
+    if lower.contains("couldn't fetch token") {
+        return false;
+    }
     [
-        "resync",
+        // Com os dois hifens: "resync" solto casaria com nomes de arquivo.
+        "--resync",
         "prior listing",
         "cannot find prior",
         "listing not found",
@@ -270,11 +305,58 @@ pub(crate) fn formatar_status_sincronizando(snap: &Snapshot) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        barrou_exclusoes, clean_error, escritas_locais, file_changes,
+        barrou_exclusoes, clean_error, escritas_locais, falha_de_token, file_changes,
         formatar_status_sincronizando, formatar_velocidade, friendly_error, moved_anything,
         needs_resync, precisa_reparar_onedrive, relativo,
     };
+
+    #[test]
+    fn reconhece_falha_de_token() {
+        assert!(falha_de_token(
+            "bisync aborted: couldn't fetch token: invalid_grant: maybe token expired?"
+        ));
+        assert!(falha_de_token("oauth2: \"invalid_grant\""));
+        assert!(!falha_de_token("too many deletes"));
+    }
     use crate::models::{FileChange, Snapshot, Transfer};
+
+    #[test]
+    fn erros_amigaveis_em_ingles() {
+        let _guarda = crate::idioma::TRAVA
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::idioma::definir("en");
+        let msg = friendly_error("too many deletes");
+        crate::idioma::definir("pt");
+        assert!(msg.contains("more than half"), "{msg}");
+        assert!(friendly_error("too many deletes").contains("mais da metade"));
+    }
+
+    #[test]
+    fn friendly_error_explica_autorizacao_expirada_sem_mandar_rodar_rclone() {
+        let bruto = "bisync aborted: operations/list: couldn't fetch token: invalid_grant: maybe token expired? - try refreshing with \"rclone config reconnect OneDrive 1:\"";
+        let _guarda = crate::idioma::TRAVA
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let msg = friendly_error(bruto);
+        assert!(!msg.contains("rclone config"), "{msg}");
+        // A remoção mora em Visão geral → Contas e só vale sem pastas usando a conta.
+        assert!(msg.contains("Visão geral → Contas"), "{msg}");
+        assert!(msg.contains("pastas"), "{msg}");
+        assert!(friendly_error("oauth2: invalid_grant").contains("Visão geral → Contas"));
+        crate::idioma::definir("en");
+        let em_ingles = friendly_error(bruto);
+        crate::idioma::definir("pt");
+        assert!(em_ingles.contains("Overview → Accounts"), "{em_ingles}");
+        assert!(em_ingles.contains("folders"), "{em_ingles}");
+    }
+
+    #[test]
+    fn falha_de_autorizacao_nao_pede_resync() {
+        let erro = "bisync aborted: couldn't fetch token: invalid_grant --resync";
+        assert!(!needs_resync(erro));
+        assert!(needs_resync("Must run --resync to recover"));
+    }
 
     fn mudanca(nome: &str, action: &str) -> FileChange {
         FileChange {
@@ -331,6 +413,12 @@ mod tests {
 
     #[test]
     fn reconhece_conta_onedrive_incompleta() {
+        // Texto em português: a trava impede que outro teste troque o idioma
+        // global no meio (como `erros_amigaveis_em_ingles`).
+        let _guarda = crate::idioma::TRAVA
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::idioma::definir("pt");
         let erro = "unable to get drive_id and drive_type - if you are upgrading from older versions of rclone, please run `rclone config` and re-configure this backend";
         assert!(precisa_reparar_onedrive(erro));
         assert!(!precisa_reparar_onedrive("too many deletes"));
@@ -368,6 +456,11 @@ mod tests {
 
     #[test]
     fn pede_resync_quando_a_lista_anterior_sumiu() {
+        assert!(needs_resync(
+            "Bisync aborted. Must run --resync to recover."
+        ));
+        // "resync" solto num nome de arquivo não é o pedido do rclone.
+        assert!(!needs_resync("arquivo resync-notas.txt não encontrado"));
         assert!(needs_resync("cannot find prior listing"));
         assert!(needs_resync("Bisync aborted. Try running with --resync"));
         // O resync traria de volta os arquivos apagados: essa trava pede a
@@ -401,6 +494,12 @@ mod tests {
 
     #[test]
     fn traducao_de_erros_conhecidos() {
+        // Texto em português: a trava impede que outro teste troque o idioma
+        // global no meio (como `erros_amigaveis_em_ingles`).
+        let _guarda = crate::idioma::TRAVA
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::idioma::definir("pt");
         assert!(friendly_error("too many deletes").contains("exclusões"));
         assert!(friendly_error("prior lock file found: /tmp/x.lck").contains("trava"));
         assert_eq!(friendly_error("no such host"), "no such host");
