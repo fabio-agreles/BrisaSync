@@ -187,12 +187,35 @@ enum LadoDoConflito {
     Local,
 }
 
+/// Profundidade máxima da varredura de conflitos. Com links ignorados não há
+/// laço; o limite só protege contra árvores absurdamente fundas.
+const PROFUNDIDADE_MAXIMA: usize = 64;
+
+/// Diz se a entrada é um link que a varredura não deve seguir. No Windows, as
+/// junções NTFS são pontos de reanálise que `is_symlink()` não reporta; sem
+/// checar o atributo, uma junção para um ancestral viraria um laço até o limite
+/// de profundidade.
+fn e_link(entry: &std::fs::DirEntry) -> bool {
+    if entry.file_type().map(|t| t.is_symlink()).unwrap_or(false) {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if let Ok(meta) = std::fs::symlink_metadata(entry.path()) {
+            return meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+        }
+    }
+    false
+}
+
 pub(super) fn collect_conflict_files(
     dir: &str,
     depth: usize,
     found: &mut HashMap<String, ConflictSlot>,
 ) {
-    if depth > 6 {
+    if depth > PROFUNDIDADE_MAXIMA {
         return;
     }
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -205,7 +228,7 @@ pub(super) fn collect_conflict_files(
         let Ok(tipo) = entry.file_type() else {
             continue;
         };
-        if tipo.is_symlink() {
+        if e_link(&entry) {
             continue;
         }
         let path = entry.path();
@@ -623,8 +646,8 @@ pub async fn resolve_conflict(
                 nome(&remote),
                 nome(&local),
                 (
-                    nome(&unique_path(&folder, &variant_name(&base_name, "nuvem"))),
-                    nome(&unique_path(&folder, &variant_name(&base_name, "local"))),
+                    nome(&unique_path(&folder, &variant_name(&base_name, "nuvem"))?),
+                    nome(&unique_path(&folder, &variant_name(&base_name, "local"))?),
                 ),
             )
         }
@@ -877,10 +900,13 @@ fn variant_name(base: &str, label: &str) -> String {
     }
 }
 
-fn unique_path(folder: &Path, name: &str) -> PathBuf {
-    let mut candidate = folder.join(name);
+/// Devolve um caminho livre em `folder`. Esgotadas as 99 tentativas, recusa:
+/// devolver o último candidato (ocupado) faria o chamador sobrescrever um
+/// arquivo existente.
+fn unique_path(folder: &Path, name: &str) -> AppResult<PathBuf> {
+    let candidate = folder.join(name);
     if !candidate.exists() {
-        return candidate;
+        return Ok(candidate);
     }
     let path = Path::new(name);
     let stem = path
@@ -892,12 +918,15 @@ fn unique_path(folder: &Path, name: &str) -> PathBuf {
         .map(|extension| format!(".{}", extension.to_string_lossy()))
         .unwrap_or_default();
     for index in 2..100 {
-        candidate = folder.join(format!("{stem} {index}{extension}"));
+        let candidate = folder.join(format!("{stem} {index}{extension}"));
         if !candidate.exists() {
-            return candidate;
+            return Ok(candidate);
         }
     }
-    candidate
+    Err(AppError::new(crate::idioma::texto(
+        "já há versões demais com esse nome",
+        "there are already too many versions with this name",
+    )))
 }
 
 const TRASH_TTL_MS: u64 = 30 * 24 * 60 * 60 * 1000;
@@ -933,7 +962,7 @@ fn collect_trash_items(
         let Ok(tipo) = entry.file_type() else {
             continue;
         };
-        if tipo.is_symlink() {
+        if e_link(&entry) {
             continue;
         }
         let path = entry.path();
@@ -1030,7 +1059,7 @@ pub async fn restore_trash_item(
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .ok_or_else(|| AppError::new("nome de arquivo inválido"))?;
-    let target = unique_path(&dest_folder, &file_name);
+    let target = unique_path(&dest_folder, &file_name)?;
     if std::fs::rename(&candidate, &target).is_err() {
         std::fs::copy(&candidate, &target)
             .map_err(|e| AppError::new(format!("não foi possível restaurar: {e}")))?;
@@ -1294,5 +1323,32 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&fora);
+    }
+
+    #[test]
+    fn unique_path_recusa_depois_de_99() {
+        let root = pasta_temporaria("unique-99");
+        std::fs::write(root.join("n.txt"), b"x").expect("escrever");
+        for i in 2..=99 {
+            std::fs::write(root.join(format!("n {i}.txt")), b"x").expect("escrever");
+        }
+        assert!(unique_path(&root, "n.txt").is_err());
+        std::fs::remove_file(root.join("n 99.txt")).expect("remover");
+        assert!(unique_path(&root, "n.txt").is_ok());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn conflito_a_sete_niveis_aparece() {
+        let root = pasta_temporaria("sete-niveis");
+        let fundo = root.join("a/b/c/d/e/f/g");
+        std::fs::create_dir_all(&fundo).expect("criar");
+        std::fs::write(fundo.join("x.txt..path1"), b"x").expect("escrever");
+
+        let mut found = HashMap::new();
+        collect_conflict_files(&root.to_string_lossy(), 0, &mut found);
+
+        assert_eq!(found.len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
