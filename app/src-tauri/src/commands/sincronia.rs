@@ -426,20 +426,36 @@ pub(crate) fn pasta_local_proibida(
 /// resto. Sem isso, uma pasta ainda inexistente seria comparada pelo texto cru
 /// contra caminhos canonizados e escaparia da proteção.
 pub(crate) fn canonico_com_ancestral(caminho: &Path) -> PathBuf {
-    let mut resto: Vec<&std::ffi::OsStr> = Vec::new();
-    let mut atual = caminho;
-    loop {
-        if let Ok(real) = std::fs::canonicalize(atual) {
-            return resto.iter().rev().fold(real, |acc, parte| acc.join(parte));
-        }
-        match (atual.parent(), atual.file_name()) {
-            (Some(pai), Some(nome)) => {
-                resto.push(nome);
-                atual = pai;
+    use std::path::Component;
+    // Relativo vira absoluto: senão, sem ancestral existente, ficaria relativo.
+    let absoluto = if caminho.is_relative() {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(caminho))
+            .unwrap_or_else(|_| caminho.to_path_buf())
+    } else {
+        caminho.to_path_buf()
+    };
+    let partes: Vec<Component> = absoluto.components().collect();
+    // Maior prefixo que existe no disco; o resto é a cauda ainda inexistente.
+    for n in (1..=partes.len()).rev() {
+        let prefixo: PathBuf = partes[..n].iter().collect();
+        let Ok(mut real) = std::fs::canonicalize(&prefixo) else {
+            continue;
+        };
+        // `..` e `.` da cauda são resolvidos na escrita: `<home>/novo/..` é a
+        // própria home, e comparar o texto cru deixaria passar.
+        for parte in &partes[n..] {
+            match parte {
+                Component::ParentDir => {
+                    real.pop();
+                }
+                Component::CurDir => {}
+                outra => real.push(outra.as_os_str()),
             }
-            _ => return caminho.to_path_buf(),
         }
+        return real;
     }
+    absoluto
 }
 
 /// Pastas protegidas em disco: a do app e a `config`/`cache` do rclone.
@@ -878,12 +894,34 @@ mod tests {
     }
 
     #[test]
-    fn inexistente_sob_a_home_e_pega_pelo_ancestral() {
-        let home = canonico_com_ancestral(&std::env::temp_dir());
-        let filha = canonico_com_ancestral(&std::env::temp_dir().join("brisasync-nao-existe-q/a"));
-        assert!(filha.starts_with(&home));
-        assert!(pasta_local_proibida(&home, &[], Some(&home)));
-        assert!(!pasta_local_proibida(&filha, &[], Some(&home)));
+    fn ponto_ponto_na_cauda_inexistente_e_normalizado() {
+        let base = std::env::temp_dir().join(format!("brisasync-pp-{}", std::process::id()));
+        let home = base.join("home");
+        let prot = base.join("dados").join("app");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&prot).unwrap();
+        let home = canonico_com_ancestral(&home);
+        let prot = canonico_com_ancestral(&prot);
+
+        // `<home>/novo/..` é a própria home.
+        let c = canonico_com_ancestral(&home.join("novo").join(".."));
+        assert_eq!(c, home);
+        assert!(pasta_local_proibida(&c, &[], Some(&home)));
+
+        // `<prot>/novo/../..` é o pai da pasta protegida (a contém).
+        let c = canonico_com_ancestral(&prot.join("novo").join("..").join(".."));
+        assert_eq!(c, prot.parent().unwrap());
+        assert!(pasta_local_proibida(&c, std::slice::from_ref(&prot), None));
+
+        // Filha inexistente e comum da home segue permitida.
+        let c = canonico_com_ancestral(&home.join("novo").join("a"));
+        assert!(!pasta_local_proibida(&c, &[], Some(&home)));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn caminho_relativo_sem_ancestral_vira_absoluto() {
+        assert!(canonico_com_ancestral(Path::new("brisasync-rel-inexistente/x")).is_absolute());
     }
 
     #[test]
