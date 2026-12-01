@@ -107,10 +107,16 @@ pub(crate) async fn dump_da_configuracao(state: &AppState) -> AppResult<HashMap<
 }
 
 pub async fn list_accounts_inner(state: &AppState) -> AppResult<Vec<Account>> {
-    let dump = dump_da_configuracao(state).await?;
+    Ok(contas_do_dump(dump_da_configuracao(state).await?))
+}
+
+/// O rclone.conf é da pessoa e pode ter remotes que o app não sabe operar
+/// (s3, crypt…). Só entram os provedores do app: Drive, OneDrive, Dropbox e
+/// WebDAV do tipo Nextcloud. Assim as telas e `require_account` nunca os veem.
+pub(crate) fn contas_do_dump(dump: HashMap<String, Value>) -> Vec<Account> {
     let mut accounts: Vec<Account> = dump
         .into_iter()
-        .map(|(name, config)| {
+        .filter_map(|(name, config)| {
             let raw_type = config
                 .get("type")
                 .and_then(Value::as_str)
@@ -119,11 +125,12 @@ pub async fn list_accounts_inner(state: &AppState) -> AppResult<Vec<Account>> {
                 .get("vendor")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            let provider = if raw_type == "webdav" && vendor == "nextcloud" {
-                "nextcloud".to_string()
-            } else {
-                raw_type.to_string()
-            };
+            let provider = match (raw_type, vendor) {
+                ("webdav", "nextcloud") => "nextcloud",
+                ("drive" | "onedrive" | "dropbox", _) => raw_type,
+                _ => return None,
+            }
+            .to_string();
             // Quem autorizou a conta: sem `client_id` é o projeto compartilhado
             // do rclone; igual ao do build é o projeto do BrisaSync; qualquer outro
             // é o par que a pessoa colou em Ajustes → Avançado.
@@ -139,16 +146,16 @@ pub async fn list_accounts_inner(state: &AppState) -> AppResult<Vec<Account>> {
             )
             .id()
             .to_string();
-            Account {
+            Some(Account {
                 name,
                 label: provider_label(&provider).to_string(),
                 provider,
                 client_origem,
-            }
+            })
         })
         .collect();
     accounts.sort_by(|left, right| left.name.cmp(&right.name));
-    Ok(accounts)
+    accounts
 }
 
 pub async fn snapshot(state: &AppState) -> Snapshot {
@@ -266,12 +273,33 @@ mod teste_bisync;
 #[cfg(test)]
 mod tests {
     use super::{
-        contar_itens_locais, email_do_dono, email_do_usuario, montar_relatorio, resposta_para,
-        risco_de_apagar_tudo, risco_parcial_de_apagar, versao_mais_nova, ContextoRelatorio,
-        LadoVazio,
+        contar_itens_locais, contas_do_dump, email_do_dono, email_do_usuario, montar_relatorio,
+        resposta_para, risco_de_apagar_tudo, risco_parcial_de_apagar, versao_mais_nova,
+        ContextoRelatorio, LadoVazio,
     };
     use crate::models::{Account, ActivityEntry, Profile, Settings};
     use serde_json::json;
+
+    #[test]
+    fn contas_nao_suportadas_ficam_de_fora() {
+        let dump = std::collections::HashMap::from([
+            ("Nuvem".to_string(), json!({"type": "s3"})),
+            ("Cofre".to_string(), json!({"type": "crypt"})),
+            ("Drive".to_string(), json!({"type": "drive"})),
+            (
+                "Casa".to_string(),
+                json!({"type": "webdav", "vendor": "nextcloud"}),
+            ),
+            (
+                "Outro".to_string(),
+                json!({"type": "webdav", "vendor": "other"}),
+            ),
+        ]);
+        let contas = contas_do_dump(dump);
+        let nomes: Vec<&str> = contas.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(nomes, vec!["Casa", "Drive"]);
+        assert_eq!(contas[0].provider, "nextcloud");
+    }
 
     #[test]
     fn comparacao_de_versao_ignora_prefixo_e_complemento() {

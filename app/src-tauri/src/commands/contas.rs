@@ -351,6 +351,17 @@ pub async fn delete_account(
     state: State<'_, AppState>,
     account: String,
 ) -> AppResult<()> {
+    // O rclone.conf é compartilhado: remotes de outros tipos (s3, crypt…) não
+    // são do app e não podem ser apagados por aqui.
+    state.rclone.ensure().await?;
+    let dump = dump_da_configuracao(&state).await?;
+    if !contas_do_dump(dump).iter().any(|item| item.name == account) {
+        return Err(AppError::new(crate::idioma::texto(
+            "esta conexão não é de um provedor do BrisaSync e não pode ser removida por aqui.",
+            "this remote is not a BrisaSync provider and can't be removed here.",
+        )));
+    }
+
     let usando: Vec<String> = {
         let profiles = state.profiles.lock().await;
         profiles
@@ -412,12 +423,42 @@ pub(super) async fn limpar_cache_da_conta(state: &AppState, account: &str) {
     let Ok(entries) = std::fs::read_dir(Path::new(cache).join("bisync")) else {
         return;
     };
-    let prefixo = format!("{account}_");
-    for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().starts_with(&prefixo) {
-            let _ = std::fs::remove_file(entry.path());
-        }
+    // Nomes de todos os remotes, inclusive os que o app não lista: um remote
+    // `Drive_2` não pode perder o cache por causa da conta `Drive`.
+    let todas: Vec<String> = dump_da_configuracao(state)
+        .await
+        .map(|dump| dump.into_keys().collect())
+        .unwrap_or_default();
+    let arquivos: Vec<String> = entries
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    let pasta = Path::new(cache).join("bisync");
+    for nome in listagens_da_conta(&arquivos, account, &todas) {
+        let _ = std::fs::remove_file(pasta.join(nome));
     }
+}
+
+/// Listagens do bisync que pertencem exatamente a `conta`. O prefixo `conta_`
+/// também casa com `conta_2_…`; esses ficam de fora quando `todas` tem um
+/// remote cujo nome começa com `conta_` e cujo prefixo próprio casa o arquivo.
+pub(crate) fn listagens_da_conta(
+    arquivos: &[String],
+    conta: &str,
+    todas: &[String],
+) -> Vec<String> {
+    let prefixo = format!("{conta}_");
+    let outros: Vec<String> = todas
+        .iter()
+        .filter(|outra| outra.as_str() != conta && outra.starts_with(&prefixo))
+        .map(|outra| format!("{outra}_"))
+        .collect();
+    arquivos
+        .iter()
+        .filter(|nome| nome.starts_with(&prefixo))
+        .filter(|nome| !outros.iter().any(|outro| nome.starts_with(outro.as_str())))
+        .cloned()
+        .collect()
 }
 
 /// E-mail de cada conta, para a janela poder mostrar *qual* conta está
@@ -874,8 +915,21 @@ pub(super) fn resposta_para(opcao: &Value) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{endereco_local, normalizar_url_nextcloud, precisa_reparo};
+    use super::{endereco_local, listagens_da_conta, normalizar_url_nextcloud, precisa_reparo};
     use serde_json::json;
+
+    #[test]
+    fn limpeza_nao_apaga_conta_de_nome_parecido() {
+        let arquivos = vec![
+            "Drive_Docs..x.lst".to_string(),
+            "Drive_2_Docs..y.lst".to_string(),
+        ];
+        let todas = vec!["Drive".to_string(), "Drive_2".to_string()];
+        assert_eq!(
+            listagens_da_conta(&arquivos, "Drive", &todas),
+            vec!["Drive_Docs..x.lst".to_string()]
+        );
+    }
 
     #[test]
     fn reparo_so_para_onedrive_sem_client_id() {
