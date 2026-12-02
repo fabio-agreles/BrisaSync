@@ -75,16 +75,83 @@ pub(crate) fn risco_parcial_de_apagar(
     None
 }
 
-/// Conta quantos itens existem no topo da pasta local.
-pub(super) fn contar_itens_locais(dir: &Path) -> usize {
+/// Conta quantos itens do topo da pasta local têm conteúdo que a sincronização
+/// leva: arquivos, e subpastas com ao menos um arquivo em algum nível. O bisync
+/// não cria pastas vazias do outro lado, então contá-las faria a trava ver uma
+/// diferença que nunca some. `fora` são os nomes do topo que os filtros da rodada
+/// tiram da sincronização (Cofre Pessoal, pastas excluídas): também não contam.
+pub(super) fn contar_itens_locais(dir: &Path, fora: &[String]) -> usize {
     std::fs::read_dir(dir)
         .map(|entradas| {
             entradas
                 .filter_map(Result::ok)
-                .filter(|entrada| !e_lixo_do_sistema(&entrada.file_name().to_string_lossy()))
+                .filter(|entrada| {
+                    let nome = entrada.file_name().to_string_lossy().into_owned();
+                    !e_lixo_do_sistema(&nome) && !fora.contains(&nome)
+                })
+                .filter(|entrada| match entrada.file_type() {
+                    Ok(tipo) if tipo.is_dir() => pasta_local_tem_arquivo(&entrada.path()),
+                    _ => true,
+                })
                 .count()
         })
         .unwrap_or(1)
+}
+
+/// Há algum arquivo (que não seja lixo do sistema) nesta pasta ou abaixo dela?
+/// Para no primeiro que achar. Pasta que não deu para ler conta como cheia: na
+/// dúvida a trava vê conteúdo, como antes.
+fn pasta_local_tem_arquivo(dir: &Path) -> bool {
+    let mut fila = vec![dir.to_path_buf()];
+    while let Some(atual) = fila.pop() {
+        let Ok(entradas) = std::fs::read_dir(&atual) else {
+            return true;
+        };
+        for entrada in entradas.filter_map(Result::ok) {
+            if e_lixo_do_sistema(&entrada.file_name().to_string_lossy()) {
+                continue;
+            }
+            match entrada.file_type() {
+                Ok(tipo) if tipo.is_dir() => fila.push(entrada.path()),
+                _ => return true,
+            }
+        }
+    }
+    false
+}
+
+/// Nomes do topo da pasta que as regras de filtro da rodada tiram da
+/// sincronização (`- /Nome/**` ou `- /Nome`): o Cofre Pessoal do OneDrive, a
+/// lixeira da nuvem do app e as subpastas excluídas. Regras com curinga ou de
+/// subpastas mais fundas ficam de fora: a trava só compara o topo.
+pub(crate) fn nomes_fora_da_sincronia(filtros: &[String]) -> Vec<String> {
+    let mut nomes: Vec<String> = Vec::new();
+    for regra in filtros {
+        let Some(caminho) = regra.strip_prefix("- /") else {
+            continue;
+        };
+        let caminho = caminho.strip_suffix("/**").unwrap_or(caminho);
+        let mut nome = String::with_capacity(caminho.len());
+        let mut escapado = false;
+        let mut simples = !caminho.is_empty();
+        for c in caminho.chars() {
+            if escapado {
+                nome.push(c);
+                escapado = false;
+            } else if c == '\\' {
+                escapado = true;
+            } else if matches!(c, '/' | '*' | '?' | '[' | ']' | '{' | '}') {
+                simples = false;
+                break;
+            } else {
+                nome.push(c);
+            }
+        }
+        if simples && !escapado && !nomes.contains(&nome) {
+            nomes.push(nome);
+        }
+    }
+    nomes
 }
 
 /// Arquivos que o sistema ou o editor criam sozinhos: não são conteúdo do
@@ -98,29 +165,123 @@ fn e_lixo_do_sistema(nome: &str) -> bool {
         || nome.starts_with("~$")
 }
 
-/// Conta quantos itens existem no topo da pasta remota. `None` quando não deu
-/// para saber (sem rede, por exemplo) — nesse caso a trava não opina.
+/// Um item de uma listagem da nuvem, com o caminho a partir da raiz da conta.
+#[derive(Debug, Clone)]
+pub(super) struct ItemRemoto {
+    pub nome: String,
+    pub caminho: String,
+    pub pasta: bool,
+}
+
+/// Quantas listagens a trava pode pedir à nuvem numa conferência para saber se
+/// as subpastas têm arquivos. Passado o limite, as que faltam contam como
+/// cheias (como antes): uma conta enorme não atrasa a rodada.
+const LISTAGENS_DA_TRAVA: usize = 40;
+
+/// Conta, pela listagem da nuvem, os itens do topo de `raiz` com conteúdo que
+/// a sincronização leva — a mesma regra de `contar_itens_locais`. `None` quando
+/// o topo não deu para listar.
+pub(super) async fn contar_itens_por_listagem<F, Fut>(
+    raiz: &str,
+    fora: &[String],
+    mut listar: F,
+) -> Option<usize>
+where
+    F: FnMut(String) -> Fut,
+    Fut: std::future::Future<Output = Option<Vec<ItemRemoto>>>,
+{
+    let topo = listar(raiz.to_string()).await?;
+    let mut orcamento = LISTAGENS_DA_TRAVA;
+    let mut total = 0;
+    for item in topo {
+        if e_lixo_do_sistema(&item.nome) || fora.contains(&item.nome) {
+            continue;
+        }
+        if !item.pasta || pasta_remota_tem_arquivo(item.caminho, &mut listar, &mut orcamento).await
+        {
+            total += 1;
+        }
+    }
+    Some(total)
+}
+
+/// Há algum arquivo nesta pasta da nuvem ou abaixo dela? Para no primeiro que
+/// achar. Listagem que falhou ou orçamento esgotado contam como cheia.
+async fn pasta_remota_tem_arquivo<F, Fut>(
+    pasta: String,
+    listar: &mut F,
+    orcamento: &mut usize,
+) -> bool
+where
+    F: FnMut(String) -> Fut,
+    Fut: std::future::Future<Output = Option<Vec<ItemRemoto>>>,
+{
+    let mut fila = vec![pasta];
+    while let Some(atual) = fila.pop() {
+        if *orcamento == 0 {
+            return true;
+        }
+        *orcamento -= 1;
+        let Some(itens) = listar(atual).await else {
+            return true;
+        };
+        for item in itens {
+            if e_lixo_do_sistema(&item.nome) {
+                continue;
+            }
+            if !item.pasta {
+                return true;
+            }
+            fila.push(item.caminho);
+        }
+    }
+    false
+}
+
+/// Conta os itens do topo da pasta remota que têm conteúdo (ver
+/// `contar_itens_por_listagem`). `None` quando não deu para saber (sem rede,
+/// por exemplo) — nesse caso a trava não opina.
 pub(super) async fn contar_itens_remotos(
     state: &AppState,
     account: &str,
     remote: &str,
+    fora: &[String],
 ) -> Option<usize> {
-    let resposta = state
-        .rclone
-        .call(
-            "operations/list",
-            json!({ "fs": format!("{account}:"), "remote": remote }),
-            Duration::from_secs(30),
-        )
-        .await
-        .ok()?;
-    Some(
-        resposta
-            .get("list")
-            .and_then(Value::as_array)
-            .map(Vec::len)
-            .unwrap_or(1),
-    )
+    let fs = format!("{account}:");
+    contar_itens_por_listagem(remote, fora, |caminho| {
+        let fs = fs.clone();
+        async move {
+            let resposta = state
+                .rclone
+                .call(
+                    "operations/list",
+                    json!({ "fs": fs, "remote": caminho }),
+                    Duration::from_secs(30),
+                )
+                .await
+                .ok()?;
+            let lista = resposta.get("list").and_then(Value::as_array)?;
+            Some(
+                lista
+                    .iter()
+                    .map(|item| ItemRemoto {
+                        nome: item
+                            .get("Name")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
+                        caminho: item
+                            .get("Path")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
+                        pasta: item.get("IsDir").and_then(Value::as_bool).unwrap_or(false),
+                    })
+                    .collect(),
+            )
+        }
+    })
+    .await
 }
 
 /// Remove travas (`*.lck`) que sobraram de uma execução interrompida.
@@ -318,7 +479,7 @@ pub(super) async fn start_profile_inner(
     );
 
     if deve_conferir_lados(force_resync, resync, profile.last_sync.is_some()) {
-        conferir_lados(state, &profile, resync).await?;
+        conferir_lados(state, &profile, resync, &filters).await?;
     }
     let (bandwidth, conflict_resolve) = opcoes_da_rodada(state).await;
     // O limite de banda vai pelo daemon (`core/bwlimit`): o `sync/bisync` ignora
@@ -660,12 +821,19 @@ pub(crate) fn bloqueio_por_lado_vazio(
 /// Num resync a nuvem vazia não barra: o `bisync --resync` nunca apaga, só monta
 /// a união dos dois lados, então um destino novo e vazio apenas recebe os
 /// arquivos locais (trocar o caminho ou a conta de uma pasta que já sincronizou).
-async fn conferir_lados(state: &AppState, profile: &Profile, resync: bool) -> AppResult<()> {
-    let Some(remotos) = contar_itens_remotos(state, &profile.account, &profile.remote_path).await
+async fn conferir_lados(
+    state: &AppState,
+    profile: &Profile,
+    resync: bool,
+    filters: &[String],
+) -> AppResult<()> {
+    let fora = nomes_fora_da_sincronia(filters);
+    let Some(remotos) =
+        contar_itens_remotos(state, &profile.account, &profile.remote_path, &fora).await
     else {
         return Ok(());
     };
-    let locais = contar_itens_locais(Path::new(&profile.local_path));
+    let locais = contar_itens_locais(Path::new(&profile.local_path), &fora);
     if let Some(lado) = bloqueio_por_lado_vazio(resync, remotos == 0, locais == 0) {
         return Err(AppError::new(lado.mensagem()));
     }
@@ -1130,6 +1298,140 @@ pub async fn sync_status(state: State<'_, AppState>) -> AppResult<Snapshot> {
 
 #[cfg(test)]
 mod tests {
+    use super::{contar_itens_por_listagem, ItemRemoto};
+    use std::collections::HashMap;
+
+    fn nuvem_falsa(
+        arvore: &[(&str, &[(&str, bool)])],
+    ) -> impl FnMut(String) -> std::future::Ready<Option<Vec<ItemRemoto>>> {
+        let mapa: HashMap<String, Vec<ItemRemoto>> = arvore
+            .iter()
+            .map(|(pasta, itens)| {
+                let itens = itens
+                    .iter()
+                    .map(|(nome, e_pasta)| ItemRemoto {
+                        nome: nome.to_string(),
+                        caminho: if pasta.is_empty() {
+                            nome.to_string()
+                        } else {
+                            format!("{pasta}/{nome}")
+                        },
+                        pasta: *e_pasta,
+                    })
+                    .collect();
+                (pasta.to_string(), itens)
+            })
+            .collect();
+        move |caminho| std::future::ready(mapa.get(&caminho).cloned())
+    }
+
+    #[tokio::test]
+    async fn pastas_vazias_e_cofre_da_nuvem_nao_contam_na_trava() {
+        // O caso real de 02/12: na raiz do OneDrive, só `teste` tem arquivos;
+        // o resto são pastas vazias (que o bisync não cria no computador) e o
+        // Cofre Pessoal (que os filtros tiram da sincronização).
+        let listar = nuvem_falsa(&[
+            (
+                "",
+                &[
+                    ("Anexos", true),
+                    ("Arquivos de Microsoft Copilot Chat", true),
+                    ("Cofre Pessoal", true),
+                    ("Documentos", true),
+                    ("keystores", true),
+                    ("teste", true),
+                ],
+            ),
+            ("Anexos", &[]),
+            ("Arquivos de Microsoft Copilot Chat", &[]),
+            ("Documentos", &[("Sub", true)]),
+            ("Documentos/Sub", &[("desktop.ini", false)]),
+            ("keystores", &[]),
+            ("teste", &[("a.txt", false), ("b.txt", false)]),
+        ]);
+        let fora = vec!["Cofre Pessoal".to_string()];
+        let remotos = contar_itens_por_listagem("", &fora, listar).await;
+        assert_eq!(remotos, Some(1));
+        assert_eq!(super::risco_parcial_de_apagar(false, 1, 1), None);
+    }
+
+    #[tokio::test]
+    async fn arquivo_fundo_conta_e_duvida_conta_como_cheia() {
+        let listar = nuvem_falsa(&[
+            (
+                "",
+                &[("Fundo", true), ("solto.txt", false), ("Quebrada", true)],
+            ),
+            ("Fundo", &[("a", true)]),
+            ("Fundo/a", &[("b", true)]),
+            ("Fundo/a/b", &[("x.pdf", false)]),
+            // `Quebrada` não tem listagem: a consulta falhou.
+        ]);
+        assert_eq!(contar_itens_por_listagem("", &[], listar).await, Some(3));
+
+        // Topo que não deu para listar: a trava não opina.
+        let listar = nuvem_falsa(&[]);
+        assert_eq!(contar_itens_por_listagem("", &[], listar).await, None);
+    }
+
+    #[tokio::test]
+    async fn orcamento_de_listagens_esgotado_conta_como_cheia() {
+        let nomes: Vec<String> = (0..super::LISTAGENS_DA_TRAVA + 5)
+            .map(|i| format!("p{i}"))
+            .collect();
+        let topo: Vec<(&str, bool)> = nomes.iter().map(|n| (n.as_str(), true)).collect();
+        let mut arvore: Vec<(&str, &[(&str, bool)])> = vec![("", topo.as_slice())];
+        for nome in &nomes {
+            arvore.push((nome.as_str(), &[]));
+        }
+        let listar = nuvem_falsa(&arvore);
+        // As primeiras 40 são vistas vazias; as 5 que passam do limite contam.
+        assert_eq!(contar_itens_por_listagem("", &[], listar).await, Some(5));
+    }
+
+    #[test]
+    fn pasta_local_so_com_subpastas_vazias_nao_conta() {
+        let raiz = std::env::temp_dir().join(format!("brisa-vazias-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&raiz);
+        std::fs::create_dir_all(raiz.join("Anexos")).unwrap();
+        std::fs::create_dir_all(raiz.join("Documentos/Sub")).unwrap();
+        std::fs::write(raiz.join("Documentos/Sub/desktop.ini"), b"").unwrap();
+        std::fs::create_dir_all(raiz.join("Cofre Pessoal")).unwrap();
+        std::fs::write(raiz.join("Cofre Pessoal/x.txt"), b"x").unwrap();
+        assert_eq!(
+            super::contar_itens_locais(&raiz, &["Cofre Pessoal".into()]),
+            0
+        );
+
+        std::fs::create_dir_all(raiz.join("teste/a/b")).unwrap();
+        std::fs::write(raiz.join("teste/a/b/c.txt"), b"x").unwrap();
+        assert_eq!(
+            super::contar_itens_locais(&raiz, &["Cofre Pessoal".into()]),
+            1
+        );
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    #[test]
+    fn nomes_fora_da_sincronia_saem_das_regras_do_topo() {
+        let regras: Vec<String> = [
+            "- /Cofre Pessoal/**",
+            "- /Cofre Pessoal",
+            r"- /Fotos \[2020\]/**",
+            "- /.brisasync-lixeira/**",
+            "- *.tmp",
+            "- /Docs/Antigos/**",
+            "- /Rasc*/**",
+        ]
+        .iter()
+        .map(|r| r.to_string())
+        .collect();
+        assert_eq!(
+            super::nomes_fora_da_sincronia(&regras),
+            vec!["Cofre Pessoal", "Fotos [2020]", ".brisasync-lixeira"]
+        );
+    }
+
     #[test]
     fn pasta_so_com_lixo_do_sistema_conta_como_vazia() {
         let pasta = std::env::temp_dir().join(format!("brisa-lixo-{}", std::process::id()));
@@ -1147,9 +1449,9 @@ mod tests {
         ] {
             std::fs::write(pasta.join(nome), b"").unwrap();
         }
-        assert_eq!(super::contar_itens_locais(&pasta), 0);
+        assert_eq!(super::contar_itens_locais(&pasta, &[]), 0);
         std::fs::write(pasta.join("a.txt"), b"x").unwrap();
-        assert_eq!(super::contar_itens_locais(&pasta), 1);
+        assert_eq!(super::contar_itens_locais(&pasta, &[]), 1);
         let _ = std::fs::remove_dir_all(&pasta);
     }
 
