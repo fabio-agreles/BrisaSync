@@ -68,6 +68,14 @@
   </screenshots>
 
   <releases>
+    <release version="1.2.0-beta.5" date="2026-12-02" type="development">
+      <description>
+        <p>Quinta versão de teste (beta): o pacote Flatpak volta a abrir.</p>
+        <ul>
+          <li>Flatpak: as bibliotecas do ícone da bandeja agora vão para o lugar certo; na beta.3 e na beta.4 o app fechava ao abrir.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.2.0-beta.4" date="2026-12-01" type="development">
       <description>
         <p>Quarta versão de teste (beta): conta OneDrive que não desconecta e um pente-fino contra perda de arquivos.</p>
