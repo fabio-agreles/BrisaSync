@@ -4,18 +4,26 @@ import { Doacoes } from "../../components/Doacoes";
 import { Icon } from "../../components/Icons";
 import { api, errorMessage } from "../../lib/bridge";
 import { useT } from "../../lib/i18n";
-import type { UpdateInfo } from "../../lib/types";
+import type { Settings, UpdateInfo } from "../../lib/types";
 
 /** Aba de Ajustes: Atualizações, doações e informações do app. */
 export function AbaSobre({
+  settings,
+  atualizacao,
+  onAtualizacao: setAtualizacao,
+  onUpdate,
   notify,
 }: {
+  settings: Settings;
+  /** Versão nova já achada (pela procura automática ou pelo botão Verificar). */
+  atualizacao: UpdateInfo | null;
+  onAtualizacao: (info: UpdateInfo | null) => void;
+  onUpdate: (patch: Partial<Settings>) => Promise<boolean> | void;
   notify: (message: string, kind?: "info" | "ok" | "error") => void;
 }) {
   const t = useT();
   const [procurandoAtualizacao, setProcurandoAtualizacao] = useState(false);
   const [baixandoAtualizacao, setBaixandoAtualizacao] = useState(false);
-  const [atualizacao, setAtualizacao] = useState<UpdateInfo | null>(null);
 
   return (
     <>
@@ -113,6 +121,25 @@ export function AbaSobre({
                 <Icon name="refresh" size={14} />
                 {procurandoAtualizacao ? t("Procurando…") : t("Verificar")}
               </button>
+            </div>
+          </div>
+          <div className="row">
+            <div className="row-text">
+              <div className="row-title">{t("Procurar atualizações sozinho")}</div>
+              <div className="row-desc">
+                {settings.checkUpdates
+                  ? t("Ao abrir e uma vez por dia, o app pergunta ao GitHub a última versão e avisa quando houver uma nova.")
+                  : t("Desligado, o GitHub só é consultado quando você clica em Verificar.")}
+              </div>
+            </div>
+            <div className="row-control">
+              <button
+                className={`switch ${settings.checkUpdates ? "on" : ""}`}
+                role="switch"
+                aria-checked={settings.checkUpdates}
+                aria-label={t("Procurar atualizações sozinho")}
+                onClick={() => onUpdate({ checkUpdates: !settings.checkUpdates })}
+              />
             </div>
           </div>
           <div className="row">

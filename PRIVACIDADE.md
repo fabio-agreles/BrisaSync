@@ -1,6 +1,6 @@
 # Política de privacidade do BrisaSync
 
-Última atualização: 20 de novembro de 2026.
+Última atualização: 2 de dezembro de 2026.
 
 O BrisaSync é um aplicativo de desktop que mantém pastas deste computador em
 sincronização bidirecional com o Google Drive, OneDrive, Dropbox e Nextcloud. **Não existe servidor
@@ -33,9 +33,12 @@ usado exclusivamente para transferir os arquivos das pastas que você escolheu.
 ## O que sai do seu computador
 
 - Requisições para as APIs do **Google**, **Microsoft**, **Dropbox** ou do seu servidor **Nextcloud** (as mesmas que o seu navegador faria ao usar o serviço na web), autenticadas com o token ou credencial da sua conta.
-- Se você pedir "Verificar atualização" em Ajustes → Sobre: uma requisição para
-  `https://api.github.com` perguntando a última versão publicada. Ela não leva
-  identificador seu, arquivos, nomes de pastas nem token.
+- Uma requisição para `https://api.github.com` perguntando a última versão
+  publicada: sozinha, ao abrir o app e uma vez por dia, e quando você clica em
+  "Verificar" em Ajustes → Sobre. Ela não leva identificador seu, arquivos,
+  nomes de pastas nem token. A consulta automática desliga em Ajustes → Sobre →
+  "Procurar atualizações sozinho"; desligada, o GitHub só é consultado pelo
+  botão.
 
 Não há telemetria, análise de uso, crash reporting remoto nem publicidade.
 
@@ -127,8 +130,10 @@ did not create — the narrower `drive.file` scope would only cover app-created
 files. Data received from Google APIs is used solely to transfer the files in
 the folders you selected.
 
-Network requests go only to the Google, Microsoft, Dropbox, or your Nextcloud server APIs, and — if you press
-"Check for updates" — to `api.github.com`. There is no telemetry, analytics,
+Network requests go only to the Google, Microsoft, Dropbox, or your Nextcloud server APIs, and to
+`api.github.com` to ask for the latest release — on launch and once a day, and
+when you press "Check" in Settings → About. The automatic check can be turned
+off in Settings → About → "Check for updates automatically". There is no telemetry, analytics,
 remote crash reporting or advertising.
 
 **Cloud trash folder:** files replaced or deleted on the cloud side during a

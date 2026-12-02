@@ -686,6 +686,13 @@ const EN: Record<string, string> = {
     "Checks the latest version published in the project repository.",
   "A versão {versao} está disponível.": "Version {versao} is available.",
   "Você está na versão mais nova.": "You are on the newest version.",
+  "Atualização disponível": "Update available",
+  "Novo": "New",
+  "Procurar atualizações sozinho": "Check for updates automatically",
+  "Ao abrir e uma vez por dia, o app pergunta ao GitHub a última versão e avisa quando houver uma nova.":
+    "On launch and once a day, the app asks GitHub for the latest version and lets you know when there is a new one.",
+  "Desligado, o GitHub só é consultado quando você clica em Verificar.":
+    "When off, GitHub is only asked when you click Check.",
   Baixar: "Download",
   "Procurando…": "Checking…",
   Verificar: "Check",

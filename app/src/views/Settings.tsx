@@ -4,7 +4,12 @@ import { AbaContas } from "./settings/AbaContas";
 import { AbaGeral } from "./settings/AbaGeral";
 import { AbaSincronizacao } from "./settings/AbaSincronizacao";
 import { AbaSobre } from "./settings/AbaSobre";
-import type { Account, EngineStatus, Settings as SettingsModel } from "../lib/types";
+import type {
+  Account,
+  EngineStatus,
+  Settings as SettingsModel,
+  UpdateInfo,
+} from "../lib/types";
 
 export type SettingsTab = "geral" | "sync" | "contas" | "sobre";
 
@@ -23,6 +28,8 @@ export function Settings({
   autostart,
   autostartBusy,
   requestedTab,
+  atualizacao,
+  onAtualizacao,
   onUpdate,
   onTheme,
   onAutostart,
@@ -36,6 +43,8 @@ export function Settings({
   autostart: boolean;
   autostartBusy: boolean;
   requestedTab?: { tab: SettingsTab; nonce: number } | null;
+  atualizacao: UpdateInfo | null;
+  onAtualizacao: (info: UpdateInfo | null) => void;
   onUpdate: (patch: Partial<SettingsModel>) => Promise<boolean> | void;
   onTheme: (theme: "light" | "dark" | "system") => void;
   onAutostart: (enabled: boolean) => void;
@@ -118,7 +127,15 @@ export function Settings({
             notify={notify}
           />
         ) : null}
-        {activeTab === "sobre" ? <AbaSobre notify={notify} /> : null}
+        {activeTab === "sobre" ? (
+          <AbaSobre
+            settings={settings}
+            atualizacao={atualizacao}
+            onAtualizacao={onAtualizacao}
+            onUpdate={onUpdate}
+            notify={notify}
+          />
+        ) : null}
       </div>
     </div>
   );

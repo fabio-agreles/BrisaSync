@@ -1,7 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { Settings as SettingsModel } from "../lib/types";
+import type { Settings as SettingsModel, UpdateInfo } from "../lib/types";
 import { Settings } from "../views/Settings";
 
 const AJUSTES: SettingsModel = {
@@ -23,9 +23,13 @@ const AJUSTES: SettingsModel = {
   language: "pt",
   closeQuits: false,
   conflictPolicy: "ask",
+  checkUpdates: true,
 };
 
-function renderizar(requestedTab?: { tab: "geral" | "sync" | "contas" | "sobre"; nonce: number }) {
+function renderizar(
+  requestedTab?: { tab: "geral" | "sync" | "contas" | "sobre"; nonce: number },
+  extra: { atualizacao?: UpdateInfo | null; onUpdate?: () => void } = {},
+) {
   return render(
     <Settings
       settings={AJUSTES}
@@ -35,7 +39,9 @@ function renderizar(requestedTab?: { tab: "geral" | "sync" | "contas" | "sobre";
       autostart={false}
       autostartBusy={false}
       requestedTab={requestedTab ?? null}
-      onUpdate={vi.fn()}
+      atualizacao={extra.atualizacao ?? null}
+      onAtualizacao={vi.fn()}
+      onUpdate={extra.onUpdate ?? vi.fn()}
       onTheme={vi.fn()}
       onAutostart={vi.fn()}
       onAddAccount={vi.fn()}
@@ -103,6 +109,8 @@ describe("Ajustes em abas", () => {
         autostart={false}
         autostartBusy={false}
         requestedTab={{ tab: "contas", nonce: 1 }}
+        atualizacao={null}
+        onAtualizacao={vi.fn()}
         onUpdate={onUpdate}
         onTheme={vi.fn()}
         onAutostart={vi.fn()}
@@ -133,5 +141,23 @@ describe("Ajustes em abas", () => {
       dropboxClientId: "minha_chave",
       dropboxClientSecret: "meu_segredo",
     });
+  });
+
+  it("mostra a versão nova já achada pela procura automática e desliga a procura", () => {
+    const onUpdate = vi.fn();
+    renderizar(
+      { tab: "sobre", nonce: 1 },
+      {
+        atualizacao: { version: "1.2.0-beta.7", url: "https://github.com/x", assetUrl: null, assetName: null },
+        onUpdate,
+      },
+    );
+    expect(screen.getByText("A versão 1.2.0-beta.7 já está publicada.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Baixar" })).toBeInTheDocument();
+
+    const chave = screen.getByRole("switch", { name: "Procurar atualizações sozinho" });
+    expect(chave).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(chave);
+    expect(onUpdate).toHaveBeenCalledWith({ checkUpdates: false });
   });
 });

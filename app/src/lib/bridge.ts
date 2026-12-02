@@ -67,6 +67,8 @@ export type Backend = {
   openConfigFolder(): Promise<string>;
   saveDiagnostics(): Promise<string>;
   checkUpdate(): Promise<UpdateInfo | null>;
+  /** Versão nova que a procura automática do Rust já achou (ou null). */
+  pendingUpdate(): Promise<UpdateInfo | null>;
   installUpdate(url: string, fileName: string): Promise<string>;
   openUrl(url: string): Promise<void>;
   oauthInfo(): Promise<OAuthInfo>;
@@ -131,6 +133,7 @@ const desktop: Backend = {
   openConfigFolder: () => invoke("open_config_folder"),
   saveDiagnostics: () => invoke("save_diagnostics"),
   checkUpdate: () => invoke("check_update"),
+  pendingUpdate: () => invoke("pending_update"),
   installUpdate: (url, fileName) => invoke("install_update", { url, fileName }),
   openUrl: (url) => invoke("open_url", { url }),
   oauthInfo: () => invoke("oauth_info"),
@@ -177,6 +180,7 @@ const demo: Backend = {
   openConfigFolder: () => demoBackend.openConfigFolder(),
   saveDiagnostics: () => demoBackend.saveDiagnostics(),
   checkUpdate: () => demoBackend.checkUpdate(),
+  pendingUpdate: () => demoBackend.pendingUpdate(),
   installUpdate: () => demoBackend.installUpdate(),
   openUrl: (url) => demoBackend.openUrl(url),
   oauthInfo: () => demoBackend.oauthInfo(),
