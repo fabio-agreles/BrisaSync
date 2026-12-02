@@ -24,6 +24,7 @@ const AJUSTES: SettingsModel = {
   language: "pt",
   closeQuits: false,
   conflictPolicy: "ask",
+  checkUpdates: true,
 };
 
 describe("erroDoProxy (mesmas regras do Rust)", () => {

@@ -174,6 +174,7 @@ class DemoBackend {
     language: "pt",
     closeQuits: false,
     conflictPolicy: "ask",
+    checkUpdates: true,
   };
 
   private paused = false;
@@ -503,6 +504,10 @@ class DemoBackend {
 
   async checkUpdate() {
     await delay(300);
+    return null;
+  }
+
+  async pendingUpdate() {
     return null;
   }
 

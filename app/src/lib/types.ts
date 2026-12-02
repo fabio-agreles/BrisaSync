@@ -103,6 +103,8 @@ export type Settings = {
   closeQuits: boolean;
   /** Política de conflito: "ask" (padrão), "newer", "remote" ou "local". */
   conflictPolicy: "ask" | "newer" | "remote" | "local";
+  /** Procura atualização sozinho, ao abrir e uma vez por dia (padrão: ligado). */
+  checkUpdates: boolean;
 };
 
 export type FolderSize = {

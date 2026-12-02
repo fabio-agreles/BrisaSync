@@ -232,6 +232,13 @@ a {
   color: var(--accent);
 }
 
+/* Selo "Novo" em Ajustes: há versão nova publicada. */
+.nav-count.nav-novo,
+.nav-item.active .nav-count.nav-novo {
+  background: var(--accent);
+  color: #fff;
+}
+
 .sidebar-foot {
   margin-top: auto;
   display: flex;

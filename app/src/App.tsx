@@ -15,7 +15,7 @@ import { useProfiles } from "./hooks/useProfiles";
 import { useUsage } from "./hooks/useUsage";
 import { api, errorMessage, isDesktop, subscribe } from "./lib/bridge";
 import { definirIdioma, t as tr, useIdioma } from "./lib/i18n";
-import type { Account, Settings, Snapshot, ViewId } from "./lib/types";
+import type { Account, Settings, Snapshot, UpdateInfo, ViewId } from "./lib/types";
 import { Activity } from "./views/Activity";
 import { Conflicts } from "./views/Conflicts";
 import { Dashboard } from "./views/Dashboard";
@@ -42,6 +42,7 @@ const DEFAULT_SETTINGS: Settings = {
   language: "pt",
   closeQuits: false,
   conflictPolicy: "ask",
+  checkUpdates: true,
 };
 
 const TITLES: Record<ViewId, { title: string; subtitle: string }> = {
@@ -76,6 +77,9 @@ export default function App() {
   const [autostart, setAutostart] = useState(false);
   const [autostartBusy, setAutostartBusy] = useState(false);
   const [conflictCount, setConflictCount] = useState(0);
+  // Versão nova achada pela procura automática (Rust): selo em Ajustes e o
+  // botão de atualizar já pronto em Ajustes → Sobre.
+  const [atualizacao, setAtualizacao] = useState<UpdateInfo | null>(null);
   // Nome da conta → e-mail. Vazio quando não dá para descobrir (OneDrive, conta
   // sem token): o cartão cai para o nome do provedor.
   const [emails, setEmails] = useState<Record<string, string>>({});
@@ -238,6 +242,7 @@ export default function App() {
           .then((lista) => setConflictCount(lista.length))
           .catch(() => undefined);
       }),
+      subscribe("update://available", (payload) => setAtualizacao(payload as UpdateInfo)),
       subscribe("settings://changed", () => {
         void api.getSettings().then((value) => setSettings({ ...DEFAULT_SETTINGS, ...value }));
       }),
@@ -258,6 +263,17 @@ export default function App() {
   useEffect(() => {
     syncAllRef.current = syncAll;
   }, [syncAll]);
+
+  // O aviso do Rust pode ter saído antes de a interface abrir (app iniciado
+  // na bandeja): pergunta uma vez o que ele já achou.
+  useEffect(() => {
+    void api
+      .pendingUpdate()
+      .then((info) => {
+        if (info) setAtualizacao(info);
+      })
+      .catch(() => undefined);
+  }, []);
 
   // Só o que o backend devolveu vira estado: se salvar falhar, a tela continua
   // com o que de fato está gravado. O save fica fora do updater do
@@ -491,6 +507,7 @@ export default function App() {
         onNavigate={setView}
         folderCount={profiles.length}
         conflictCount={conflictCount}
+        updateAvailable={atualizacao !== null}
         engine={engine}
       />
 
@@ -567,6 +584,8 @@ export default function App() {
               autostart={autostart}
               autostartBusy={autostartBusy}
               requestedTab={settingsTabRequest}
+              atualizacao={atualizacao}
+              onAtualizacao={setAtualizacao}
               onUpdate={updateSettings}
               onTheme={changeTheme}
               onAutostart={(enabled) => void changeAutostart(enabled)}

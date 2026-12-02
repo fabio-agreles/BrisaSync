@@ -1,5 +1,6 @@
 // O autostart do Linux fala D-Bus com o portal do Flatpak; no Windows quem cuida
 // disso é o plugin do Tauri (chave `Run` do registro), então o módulo é outro.
+mod atualizacao;
 #[cfg(unix)]
 #[path = "autostart.rs"]
 mod autostart;
@@ -87,6 +88,7 @@ pub fn run() {
             tray::init(app)?;
             monitor::spawn(app.handle().clone());
             autosync::spawn(app.handle().clone());
+            atualizacao::spawn(app.handle().clone());
 
             if std::env::args().any(|argument| argument == "--minimized") {
                 if let Some(window) = app.get_webview_window("main") {
@@ -147,6 +149,7 @@ pub fn run() {
             commands::open_config_folder,
             commands::save_diagnostics,
             commands::check_update,
+            commands::pending_update,
             commands::install_update,
             commands::open_url,
             commands::oauth_info,

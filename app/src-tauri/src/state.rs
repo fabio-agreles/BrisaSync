@@ -1,4 +1,6 @@
-use crate::models::{now_ms, AccountUsage, ActivityEntry, FileChange, Profile, Settings};
+use crate::models::{
+    now_ms, AccountUsage, ActivityEntry, FileChange, Profile, Settings, UpdateInfo,
+};
 use crate::rclone::Rclone;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -59,6 +61,9 @@ pub struct AppState {
     /// Avisos de leitura na inicialização (JSON corrompido, backup usado). O
     /// `lib.rs` transforma cada um em uma entrada da atividade.
     pub recuperacao: Vec<String>,
+    /// Versão nova achada pela procura automática (`atualizacao.rs`), para a
+    /// interface mostrar mesmo que o aviso tenha saído antes de ela abrir.
+    pub atualizacao: Mutex<Option<UpdateInfo>>,
 }
 
 impl AppState {
@@ -100,6 +105,7 @@ impl AppState {
             attempts: Mutex::new(HashMap::new()),
             starting: Mutex::new(HashSet::new()),
             recuperacao,
+            atualizacao: Mutex::new(None),
         }
     }
 

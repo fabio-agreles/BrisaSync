@@ -648,12 +648,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("pasta temporária");
 
-        assert_eq!(contar_itens_locais(&dir), 0);
+        assert_eq!(contar_itens_locais(&dir, &[]), 0);
         std::fs::write(dir.join("TABELA CLIENTES IPTV.xlsx"), b"x").expect("arquivo");
-        assert_eq!(contar_itens_locais(&dir), 1);
+        assert_eq!(contar_itens_locais(&dir, &[]), 1);
         // Pasta que não existe não é "vazia": evita barrar por engano uma
         // pasta que ainda vai ser criada.
-        assert!(contar_itens_locais(&dir.join("nao-existe")) > 0);
+        assert!(contar_itens_locais(&dir.join("nao-existe"), &[]) > 0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

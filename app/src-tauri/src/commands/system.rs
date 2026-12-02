@@ -900,6 +900,13 @@ pub async fn install_update(app: AppHandle, url: String, file_name: String) -> A
     Ok(dest_str)
 }
 
+/// Versão nova que a procura automática já achou (ou nada). A interface pede
+/// ao abrir, porque o evento `update://available` pode ter saído antes.
+#[tauri::command]
+pub async fn pending_update(state: State<'_, AppState>) -> AppResult<Option<UpdateInfo>> {
+    Ok(state.atualizacao.lock().await.clone())
+}
+
 /// Abre um endereço no navegador (o `xdg-open` também serve para URLs).
 #[tauri::command]
 pub fn open_url(url: String) -> AppResult<()> {

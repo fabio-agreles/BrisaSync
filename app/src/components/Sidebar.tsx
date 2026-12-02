@@ -26,12 +26,14 @@ export function Sidebar({
   onNavigate,
   folderCount,
   conflictCount,
+  updateAvailable,
   engine,
 }: {
   view: ViewId;
   onNavigate: (view: ViewId) => void;
   folderCount: number;
   conflictCount: number;
+  updateAvailable: boolean;
   engine: EngineStatus | null;
 }) {
   const t = useT();
@@ -69,6 +71,11 @@ export function Sidebar({
           ) : null}
           {item.id === "conflicts" && conflictCount > 0 ? (
             <span className="nav-count">{conflictCount}</span>
+          ) : null}
+          {item.id === "settings" && updateAvailable ? (
+            <span className="nav-count nav-novo" title={t("Atualização disponível")}>
+              {t("Novo")}
+            </span>
           ) : null}
         </button>
       ))}

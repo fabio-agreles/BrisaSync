@@ -278,6 +278,10 @@ pub struct Settings {
     /// Política de conflito: "ask" (padrão), "newer", "remote" ou "local".
     #[serde(default = "default_conflict_policy")]
     pub conflict_policy: String,
+    /// Procura atualização sozinho (ao abrir e uma vez por dia). Ligado por
+    /// padrão; desligado, o GitHub só é consultado pelo botão Verificar.
+    #[serde(default = "default_true")]
+    pub check_updates: bool,
 }
 
 fn default_conflict_policy() -> String {
@@ -321,6 +325,7 @@ impl Default for Settings {
             language: default_language(),
             close_quits: false,
             conflict_policy: default_conflict_policy(),
+            check_updates: true,
         }
     }
 }
