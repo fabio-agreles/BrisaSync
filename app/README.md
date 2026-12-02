@@ -135,12 +135,12 @@ usa o backend Rust (`src-tauri/`). A UI escolhe automaticamente.
 
 | Pacote | Arquivo | Tamanho | rclone |
 | --- | --- | --- | --- |
-| `.deb` | Release `v1.2.0-beta.5`, `BrisaSync_1.2.0-beta.5_amd64.deb` | 34,1 MB | embutido em `/usr/lib/BrisaSync/rclone` |
-| `.rpm` | Release `v1.2.0-beta.5`, `BrisaSync-1.2.0-0.beta.5.x86_64.rpm` | 34,1 MB | embutido em `/usr/lib/BrisaSync/rclone` |
-| AppImage | Release `v1.2.0-beta.5`, `BrisaSync_1.2.0-beta.5_amd64.AppImage` | 109,0 MB | embutido em `usr/lib/BrisaSync/rclone` |
-| Flatpak | Release `v1.2.0-beta.5`, `BrisaSync-v1.2.0-beta.5-x86_64.flatpak` (bundle) | 23,9 MB | compilado em `/app/bin/rclone` |
+| `.deb` | Release `v1.2.0-beta.6`, `BrisaSync_1.2.0-beta.6_amd64.deb` | 34,1 MB | embutido em `/usr/lib/BrisaSync/rclone` |
+| `.rpm` | Release `v1.2.0-beta.6`, `BrisaSync-1.2.0-0.beta.6.x86_64.rpm` | 34,1 MB | embutido em `/usr/lib/BrisaSync/rclone` |
+| AppImage | Release `v1.2.0-beta.6`, `BrisaSync_1.2.0-beta.6_amd64.AppImage` | 109,0 MB | embutido em `usr/lib/BrisaSync/rclone` |
+| Flatpak | Release `v1.2.0-beta.6`, `BrisaSync-v1.2.0-beta.6-x86_64.flatpak` (bundle) | 23,9 MB | compilado em `/app/bin/rclone` |
 | Windows (portátil) | `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/windows-portatil/BrisaSync-<versão>-windows-x64.zip` (local) | ~30 MB | `rclone.exe` ao lado do `BrisaSync.exe` |
-| Windows (instalador) | Release `v1.2.0-beta.5`, `BrisaSync_1.2.0-beta.5_x64-setup.exe` | 23,5 MB | `resources/rclone.exe` dentro do NSIS |
+| Windows (instalador) | Release `v1.2.0-beta.6`, `BrisaSync_1.2.0-beta.6_x64-setup.exe` | 23,5 MB | `resources/rclone.exe` dentro do NSIS |
 
 Os pacotes do Linux também saem no CI, na página de Releases do repositório — o
 `.deb` de lá passa por `scripts/fix-deb.sh` e leva `LICENSE` em
@@ -179,7 +179,7 @@ aplica só a correção, sem reconstruir).
 Instalar o pacote:
 
 ```bash
-sudo dpkg -i src-tauri/target/release/bundle/deb/BrisaSync_1.2.0-beta.5_amd64.deb
+sudo dpkg -i src-tauri/target/release/bundle/deb/BrisaSync_1.2.0-beta.6_amd64.deb
 # se faltar alguma dependência:
 sudo apt -f install
 ```
