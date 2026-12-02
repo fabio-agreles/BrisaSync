@@ -70,9 +70,10 @@
   <releases>
     <release version="1.2.0-beta.6" date="2026-12-02" type="development">
       <description>
-        <p>Sexta versão de teste (beta): fim de um aviso que se repetia.</p>
+        <p>Sexta versão de teste (beta): aviso de versão nova e fim de um aviso que se repetia.</p>
         <ul>
           <li>O aviso "Diferença grande entre nuvem e computador" não aparece mais a cada verificação quando a nuvem tem pastas vazias ou o Cofre Pessoal do OneDrive: a conferência conta só o que a sincronização leva.</li>
+          <li>O app procura versão nova sozinho, ao abrir e uma vez por dia, e avisa com uma notificação e um selo em Ajustes. Desliga em Ajustes → Sobre.</li>
         </ul>
       </description>
     </release>
