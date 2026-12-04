@@ -33,6 +33,11 @@ pub struct JobRecord {
     /// `(profile.remote(), profile.local_path)` no início da rodada. Se a pasta
     /// for editada enquanto ela corre, o resultado não vale mais para ela.
     pub alvo: (String, String),
+    /// O app pediu `job/stop` (pausa, pasta editada, desativada ou removida).
+    /// Enquanto o rclone não confirmar a parada, a tarefa continua pendente —
+    /// e visível como ativa —, o monitor insiste no pedido e, quando ela
+    /// terminar, o resultado é descartado em silêncio.
+    pub parada_pedida: bool,
 }
 
 pub struct AppState {
@@ -64,6 +69,13 @@ pub struct AppState {
     /// Versão nova achada pela procura automática (`atualizacao.rs`), para a
     /// interface mostrar mesmo que o aviso tenha saído antes de ela abrir.
     pub atualizacao: Mutex<Option<UpdateInfo>>,
+    /// Provedor de cada conta na última leitura boa do `rclone config dump`.
+    /// Uma falha passageira da leitura não pode mudar as regras de filtro da
+    /// rodada (o Cofre Pessoal do OneDrive) e, com isso, forçar um resync.
+    pub provedores: Mutex<HashMap<String, String>>,
+    /// Quando cada cota foi lida da API (epoch ms), para não repetir a
+    /// consulta a cada atualização da tela.
+    pub usage_lido_em: Mutex<HashMap<String, u64>>,
 }
 
 impl AppState {
@@ -106,6 +118,8 @@ impl AppState {
             starting: Mutex::new(HashSet::new()),
             recuperacao,
             atualizacao: Mutex::new(None),
+            provedores: Mutex::new(HashMap::new()),
+            usage_lido_em: Mutex::new(HashMap::new()),
         }
     }
 
@@ -216,10 +230,32 @@ impl AppState {
             Some(record) if !record.done => {
                 record.done = true;
                 record.escritas_locais = escritas_locais;
-                true
+                // Terminou depois de um pedido de parada: o resultado é de uma
+                // rodada que o app já desistiu de aplicar.
+                !record.parada_pedida
             }
             _ => false,
         }
+    }
+
+    /// Anota que o app pediu a parada da tarefa. Ela segue pendente até o
+    /// rclone confirmar (ver `commands::parar_tarefa`).
+    pub async fn pedir_parada(&self, job_id: u64) {
+        if let Some(record) = self.jobs.lock().await.get_mut(&job_id) {
+            record.parada_pedida = true;
+        }
+    }
+
+    /// Tarefas com parada pedida e ainda não confirmada.
+    pub async fn paradas_pendentes(&self) -> Vec<u64> {
+        let jobs = self.jobs.lock().await;
+        let mut ids: Vec<u64> = jobs
+            .iter()
+            .filter(|(_, record)| !record.done && record.parada_pedida)
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort_unstable();
+        ids
     }
 
     /// O que a rodada concluída mais recente da pasta escreveu localmente.
@@ -621,6 +657,7 @@ mod tests {
             manual: false,
             filtros: String::new(),
             escritas_locais: None,
+            parada_pedida: false,
             alvo: ("c:".to_string(), "/x".to_string()),
         };
         assert!(state.pastas_em_andamento().await.is_empty());
@@ -719,6 +756,7 @@ mod tests {
             manual: false,
             filtros: String::new(),
             escritas_locais: None,
+            parada_pedida: false,
             alvo: ("c:".to_string(), "/x".to_string()),
         };
         state.jobs.lock().await.insert(1, registro("a"));

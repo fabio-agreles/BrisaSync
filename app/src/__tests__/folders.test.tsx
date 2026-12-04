@@ -57,3 +57,11 @@ describe("Folders: exclusões barradas", () => {
     expect(onSync).toHaveBeenCalledWith("p1", true);
   });
 });
+
+describe("Folders: botão Sincronizar", () => {
+  it("pasta marcada para ressincronizar não pede resync forçado (mantém a trava de lado vazio)", () => {
+    const onSync = montar({ ...base, lastError: null, resyncNeeded: true, lastSync: 1 });
+    fireEvent.click(screen.getByRole("button", { name: "Sincronizar Documentos" }));
+    expect(onSync).toHaveBeenCalledWith("p1", false);
+  });
+});

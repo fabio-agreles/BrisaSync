@@ -48,7 +48,9 @@ export function useEngineStatus(profiles: Profile[], notify: NotifyFn) {
       return;
     }
     const results = await Promise.allSettled(
-      targets.map((profile) => api.startSync(profile.id, profile.resyncNeeded)),
+      // Sem resync forçado: a pasta marcada para ressincronizar é ressincronizada
+      // pelo backend, que mantém a trava de lado vazio.
+      targets.map((profile) => api.startSync(profile.id, false)),
     );
     const failure = results.find((result) => result.status === "rejected");
     if (failure && failure.status === "rejected") {

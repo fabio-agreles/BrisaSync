@@ -10,6 +10,7 @@ mod autostart;
 mod autosync;
 mod commands;
 mod error;
+mod filtro;
 mod idioma;
 mod login_comum;
 mod login_dropbox;

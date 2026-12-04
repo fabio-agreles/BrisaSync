@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ask, open } from "@tauri-apps/plugin-dialog";
 import { Icon } from "../components/Icons";
@@ -26,11 +26,22 @@ export function Files({
   notify: (message: string, kind?: "info" | "ok" | "error") => void;
 }) {
   const t = useT();
-  const [entries, setEntries] = useState<RemoteEntry[]>([]);
+  /// A listagem guarda de qual conta e pasta ela veio: a lista só aparece (e
+  /// os botões só agem sobre ela) enquanto for a da conta e pasta abertas.
+  const [listagem, setListagem] = useState<{
+    account: string;
+    path: string;
+    entries: RemoteEntry[];
+    size: FolderSize | null;
+  } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
-  const [size, setSize] = useState<FolderSize | null>(null);
+  /// Cada pedido de listagem ganha um número; só a resposta do último vale.
+  const pedidoAtual = useRef(0);
+  const atual = listagem && listagem.account === account && listagem.path === path ? listagem : null;
+  const entries = useMemo(() => atual?.entries ?? [], [atual]);
+  const size = atual?.size ?? null;
   const [busy, setBusy] = useState<string | null>(null);
   const [uploadProgress, setUploadProgress] = useState<{ current: number; total: number } | null>(
     null,
@@ -40,25 +51,37 @@ export function Files({
 
   const load = useCallback(async () => {
     if (!account) return;
+    const pedido = ++pedidoAtual.current;
+    const vale = () => pedido === pedidoAtual.current;
     setLoading(true);
     setError(null);
+    let listing: RemoteEntry[];
     try {
-      const listing = await api.listRemote(account, path);
-      setEntries(listing);
+      listing = await api.listRemote(account, path);
     } catch (cause) {
-      setEntries([]);
+      if (!vale()) return;
+      setListagem({ account, path, entries: [], size: null });
       setError(errorMessage(cause));
-    } finally {
       setLoading(false);
+      return;
     }
+    // Uma resposta atrasada (de outra conta ou pasta) não substitui a atual.
+    if (!vale()) return;
+    setListagem({ account, path, entries: listing, size: null });
+    setLoading(false);
 
     // O tamanho total é uma segunda chamada (operations/size) e pode falhar
     // sozinho — não impede a listagem de aparecer.
-    setSize(null);
     try {
-      setSize(await api.folderSize(account, path));
+      const total = await api.folderSize(account, path);
+      if (!vale()) return;
+      setListagem((anterior) =>
+        anterior && anterior.account === account && anterior.path === path
+          ? { ...anterior, size: total }
+          : anterior,
+      );
     } catch {
-      setSize(null);
+      // Sem total: a listagem continua valendo.
     }
   }, [account, path]);
 
@@ -186,7 +209,10 @@ export function Files({
 
   const download = useCallback(
     async (entry: RemoteEntry) => {
-      if (!account) return;
+      // A conta é a da listagem em que a linha apareceu, não a selecionada
+      // agora: o mesmo caminho pode existir nas duas.
+      const conta = atual?.account;
+      if (!conta || !atual.entries.includes(entry)) return;
       setBusy(entry.path);
       try {
         let target = "/tmp/demonstracao";
@@ -198,7 +224,7 @@ export function Files({
           if (typeof picked !== "string") return;
           target = picked;
         }
-        const saved = await api.downloadFile(account, entry.path, target);
+        const saved = await api.downloadFile(conta, entry.path, target);
         notify(t("Baixado para {caminho}", { caminho: saved }), "ok");
       } catch (cause) {
         notify(errorMessage(cause), "error");
@@ -206,7 +232,7 @@ export function Files({
         setBusy(null);
       }
     },
-    [account, notify],
+    [atual, notify, t],
   );
 
   useEffect(() => {
@@ -247,8 +273,9 @@ export function Files({
   }, [selectableFiles]);
 
   const downloadSelected = useCallback(async () => {
-    if (!account || selected.size === 0) return;
-    const targets = entries.filter((e) => !e.isDir && selected.has(e.path));
+    const conta = atual?.account;
+    if (!conta || selected.size === 0) return;
+    const targets = atual.entries.filter((e) => !e.isDir && selected.has(e.path));
     if (targets.length === 0) return;
 
     let folder = "/tmp/demonstracao";
@@ -265,7 +292,7 @@ export function Files({
     for (const entry of targets) {
       setBusy(entry.path);
       try {
-        await api.downloadFile(account, entry.path, folder);
+        await api.downloadFile(conta, entry.path, folder);
         okCount += 1;
       } catch (cause) {
         notify(errorMessage(cause), "error");
@@ -281,7 +308,7 @@ export function Files({
         "ok",
       );
     }
-  }, [account, entries, notify, selected]);
+  }, [atual, notify, selected, t]);
 
   const segments = path.split("/").filter(Boolean);
 
@@ -578,7 +605,7 @@ export function Files({
                             onPath(entry.path);
                             setQuery("");
                           } else {
-                            const texto = `${account}:${joinPath(path, entry.name)}`;
+                            const texto = `${atual?.account ?? account}:${entry.path || joinPath(path, entry.name)}`;
                             const copiarFallback = () => {
                               try {
                                 const area = document.createElement("textarea");

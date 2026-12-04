@@ -107,7 +107,12 @@ pub(crate) async fn dump_da_configuracao(state: &AppState) -> AppResult<HashMap<
 }
 
 pub async fn list_accounts_inner(state: &AppState) -> AppResult<Vec<Account>> {
-    Ok(contas_do_dump(dump_da_configuracao(state).await?))
+    let contas = contas_do_dump(dump_da_configuracao(state).await?);
+    *state.provedores.lock().await = contas
+        .iter()
+        .map(|conta| (conta.name.clone(), conta.provider.clone()))
+        .collect();
+    Ok(contas)
 }
 
 /// O rclone.conf é da pessoa e pode ter remotes que o app não sabe operar
@@ -534,30 +539,76 @@ mod tests {
 
     #[test]
     fn trava_recente_e_respeitada() {
+        use std::collections::HashSet;
         use std::time::Duration;
 
         let dir = std::env::temp_dir().join(format!("brisasync-travas-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("pasta temporária");
         let trava = dir.join("conta_Documentos..home_Documentos.lck");
-        std::fs::write(&trava, "pid").expect("trava");
+        std::fs::write(&trava, r#"{"PID":"999999"}"#).expect("trava");
         std::fs::write(dir.join("lista.path1.lst"), "x").expect("lista");
+        let nossas = HashSet::from(["conta_Documentos..home_Documentos".to_string()]);
+        let morto = |_: u32| false;
 
         // Recém-criada: pode ser uma sincronização de verdade rodando agora.
         assert_eq!(
-            super::remover_travas_antigas(&dir, Duration::from_secs(60)),
+            super::remover_travas_antigas(&dir, Duration::from_secs(60), &nossas, None, morto),
             0
         );
         assert!(trava.exists());
 
-        // Sem idade mínima, a trava antiga sai — e só ela.
+        // Sem idade mínima, a trava antiga e morta sai — e só ela.
         assert_eq!(
-            super::remover_travas_antigas(&dir, Duration::from_secs(0)),
+            super::remover_travas_antigas(&dir, Duration::from_secs(0), &nossas, None, morto),
             1
         );
         assert!(!trava.exists());
         assert!(dir.join("lista.path1.lst").exists());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn trava_de_outro_rclone_fica() {
+        use super::trava_pode_sair;
+        use std::collections::HashSet;
+        let nossas = HashSet::from(["gd_Docs..home_a".to_string()]);
+        let trava = |pid: &str| format!(r#"{{"Session":"/c/gd_Docs..home_a","PID":"{pid}"}}"#);
+        let vivo = |pid: u32| pid == 4242;
+
+        // Par que o app não cadastrou: é de um `rclone bisync` de fora.
+        assert!(!trava_pode_sair(
+            "gd_Outra..home_b",
+            &trava("1"),
+            &nossas,
+            None,
+            vivo
+        ));
+        // Par nosso, mas outro processo vivo segura a trava.
+        assert!(!trava_pode_sair(
+            "gd_Docs..home_a",
+            &trava("4242"),
+            &nossas,
+            Some(7),
+            vivo
+        ));
+        // O dono é o nosso daemon (sem tarefa) ou já morreu: resto.
+        assert!(trava_pode_sair(
+            "gd_Docs..home_a",
+            &trava("7"),
+            &nossas,
+            Some(7),
+            vivo
+        ));
+        assert!(trava_pode_sair(
+            "gd_Docs..home_a",
+            &trava("5"),
+            &nossas,
+            Some(7),
+            vivo
+        ));
+        // Conteúdo ilegível num par nosso: escrita interrompida.
+        assert!(trava_pode_sair("gd_Docs..home_a", "", &nossas, None, vivo));
     }
 
     #[test]
@@ -648,12 +699,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("pasta temporária");
 
-        assert_eq!(contar_itens_locais(&dir, &[]), 0);
+        assert_eq!(
+            contar_itens_locais(&dir, &crate::filtro::Filtro::default()),
+            0
+        );
         std::fs::write(dir.join("TABELA CLIENTES IPTV.xlsx"), b"x").expect("arquivo");
-        assert_eq!(contar_itens_locais(&dir, &[]), 1);
+        assert_eq!(
+            contar_itens_locais(&dir, &crate::filtro::Filtro::default()),
+            1
+        );
         // Pasta que não existe não é "vazia": evita barrar por engano uma
         // pasta que ainda vai ser criada.
-        assert!(contar_itens_locais(&dir.join("nao-existe"), &[]) > 0);
+        assert!(
+            contar_itens_locais(&dir.join("nao-existe"), &crate::filtro::Filtro::default()) > 0
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

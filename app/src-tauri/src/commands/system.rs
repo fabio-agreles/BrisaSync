@@ -9,6 +9,7 @@ use crate::{
 };
 use serde_json::Value;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
@@ -76,8 +77,10 @@ pub async fn save_settings(
         if stored.proxy.trim() != settings.proxy.trim() {
             crate::rede::validar_proxy(&settings.proxy).map_err(AppError::new)?;
         }
+        // Grava antes de trocar a memória: se o disco recusar, o agendador
+        // continua com os ajustes que de fato estão salvos.
+        state.save_settings(&settings)?;
         *stored = settings.clone();
-        state.save_settings(&stored)?;
     }
     // Cópia atômica para o fechamento da janela, que não pode esperar o Mutex.
     state.guardar_close_quits(settings.close_quits);
@@ -510,8 +513,10 @@ fn sistema_legivel() -> String {
         .unwrap_or_else(|| "sistema desconhecido".to_string())
 }
 
-/// Consulta a última Release pública do repositório. Repositório privado (ou
-/// rede fora) devolve `None` em vez de erro: não é falha do app.
+/// Consulta a última Release pública do repositório. `None` só quando a
+/// resposta veio e a versão publicada não é mais nova que a instalada. Rede
+/// fora ou resposta HTTP de erro (limite da API, 403, 503…) viram erro: dizer
+/// "você está na versão mais nova" nesses casos seria afirmar o que não se sabe.
 #[tauri::command]
 pub async fn check_update() -> AppResult<Option<UpdateInfo>> {
     const URL: &str = "https://api.github.com/repos/fabio-agreles/BrisaSync/releases/latest";
@@ -534,7 +539,7 @@ pub async fn check_update() -> AppResult<Option<UpdateInfo>> {
         })?;
 
     if !resposta.status().is_success() {
-        return Ok(None);
+        return Err(erro_http_da_atualizacao(resposta.status().as_u16()));
     }
     let corpo: Value = resposta
         .json()
@@ -566,6 +571,31 @@ pub async fn check_update() -> AppResult<Option<UpdateInfo>> {
         asset_url,
         asset_name,
     }))
+}
+
+/// Mensagem para uma resposta HTTP de erro da API de releases.
+pub(crate) fn erro_http_da_atualizacao(status: u16) -> AppError {
+    let motivo = match status {
+        403 | 429 => crate::idioma::texto(
+            "o GitHub limitou as consultas por enquanto; tente de novo mais tarde",
+            "GitHub is rate-limiting requests for now; try again later",
+        ),
+        500..=599 => crate::idioma::texto(
+            "o GitHub está indisponível no momento",
+            "GitHub is unavailable right now",
+        ),
+        _ => crate::idioma::texto(
+            "resposta inesperada do GitHub",
+            "unexpected response from GitHub",
+        ),
+    };
+    AppError::com_codigo(
+        "atualizacao_indisponivel",
+        crate::idioma::escolhe(
+            format!("não foi possível verificar atualizações (HTTP {status}): {motivo}"),
+            format!("could not check for updates (HTTP {status}): {motivo}"),
+        ),
+    )
 }
 
 fn escolher_asset_da_release(assets: &[Value]) -> Option<(String, String)> {
@@ -793,8 +823,57 @@ pub(crate) fn pasta_privada_de_download() -> std::io::Result<PathBuf> {
 }
 
 /// Baixa o pacote da nova versão e inicia a instalação (ou abre o instalador).
+/// Código do erro devolvido quando há sincronização em andamento e quem pediu
+/// a atualização ainda não confirmou que ela pode ser interrompida.
+pub(crate) const SINCRONIZACAO_ATIVA: &str = "sincronizacao_ativa";
+
+/// Antes de reiniciar ou fechar para atualizar: nenhuma rodada nova começa e as
+/// em andamento são paradas. Se alguma não confirmar a parada, desfaz a pausa
+/// (se ela não existia) e recusa — fechar o app com o rclone escrevendo é o
+/// que deixaria uma trava `.lck` e listas pela metade.
+async fn parar_tudo_para_atualizar(state: &AppState, ja_instalada: bool) -> AppResult<()> {
+    let estava_pausado = state.paused.swap(true, Ordering::SeqCst);
+    let falhas = super::sincronia::stop_running_jobs(state).await;
+    if falhas > 0 {
+        if !estava_pausado {
+            state.paused.store(false, Ordering::SeqCst);
+        }
+        return Err(AppError::new(if ja_instalada {
+            crate::idioma::texto(
+                "uma sincronização não parou; a atualização foi instalada e vale na próxima vez que o app abrir",
+                "a sync did not stop; the update was installed and takes effect the next time the app starts",
+            )
+        } else {
+            crate::idioma::texto(
+                "uma sincronização não parou; tente atualizar de novo em instantes",
+                "a sync did not stop; try updating again in a moment",
+            )
+        }));
+    }
+    Ok(())
+}
+
 #[tauri::command]
-pub async fn install_update(app: AppHandle, url: String, file_name: String) -> AppResult<String> {
+pub async fn install_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    url: String,
+    file_name: String,
+    interromper: Option<bool>,
+) -> AppResult<String> {
+    // Como o "Sair" da bandeja: com sincronização em andamento, pergunta antes.
+    // No Flatpak o pacote só é aberto no instalador do sistema; o app não
+    // reinicia e não há o que interromper.
+    let vai_reiniciar = !autostart::in_flatpak();
+    if vai_reiniciar
+        && !state.pastas_em_andamento().await.is_empty()
+        && !interromper.unwrap_or(false)
+    {
+        return Err(AppError::com_codigo(
+            SINCRONIZACAO_ATIVA,
+            crate::idioma::texto("há uma sincronização em andamento", "a sync is in progress"),
+        ));
+    }
     if !url_de_atualizacao_valida(&url) {
         return Err(AppError::new("endereço de atualização não permitido"));
     }
@@ -816,6 +895,7 @@ pub async fn install_update(app: AppHandle, url: String, file_name: String) -> A
                     .map_err(|erro| {
                         AppError::new(format!("falha ao instalar atualização: {erro}"))
                     })?;
+                parar_tudo_para_atualizar(&state, true).await?;
                 app.restart();
             }
         }
@@ -884,6 +964,8 @@ pub async fn install_update(app: AppHandle, url: String, file_name: String) -> A
 
     #[cfg(target_os = "windows")]
     {
+        // O instalador fecha o app: as rodadas param antes, não no meio.
+        parar_tudo_para_atualizar(&state, false).await?;
         std::process::Command::new(&dest).spawn().map_err(|erro| {
             AppError::new(format!("não foi possível abrir o instalador: {erro}"))
         })?;
@@ -1092,5 +1174,19 @@ mod testes_atualizador {
         assert!(url_de_atualizacao_valida(base));
         assert!(!url_de_atualizacao_valida(&format!("{base}?x=1")));
         assert!(!url_de_atualizacao_valida(&format!("{base}#frag")));
+    }
+}
+
+#[cfg(test)]
+mod testes_verificacao {
+    use super::erro_http_da_atualizacao;
+
+    #[test]
+    fn erro_http_nao_vira_versao_em_dia() {
+        for status in [403, 429, 503, 404] {
+            let erro = erro_http_da_atualizacao(status);
+            assert_eq!(erro.code.as_deref(), Some("atualizacao_indisponivel"));
+            assert!(erro.message.contains(&status.to_string()));
+        }
     }
 }

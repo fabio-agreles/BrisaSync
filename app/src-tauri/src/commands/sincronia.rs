@@ -2,6 +2,8 @@
 //! início, pausa e parada.
 
 use super::*;
+use crate::filtro::Filtro;
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 /// Qual lado está vazio quando o outro não está.
@@ -75,83 +77,65 @@ pub(crate) fn risco_parcial_de_apagar(
     None
 }
 
-/// Conta quantos itens do topo da pasta local têm conteúdo que a sincronização
+/// Conta os itens do topo da pasta local que têm conteúdo que a sincronização
 /// leva: arquivos, e subpastas com ao menos um arquivo em algum nível. O bisync
 /// não cria pastas vazias do outro lado, então contá-las faria a trava ver uma
-/// diferença que nunca some. `fora` são os nomes do topo que os filtros da rodada
-/// tiram da sincronização (Cofre Pessoal, pastas excluídas): também não contam.
-pub(super) fn contar_itens_locais(dir: &Path, fora: &[String]) -> usize {
+/// diferença que nunca some. O que as regras de filtro da rodada deixam de fora
+/// (ignorar, pastas excluídas, Cofre Pessoal), em qualquer nível, não conta.
+pub(super) fn contar_itens_locais(dir: &Path, filtro: &Filtro) -> usize {
     std::fs::read_dir(dir)
         .map(|entradas| {
             entradas
                 .filter_map(Result::ok)
                 .filter(|entrada| {
                     let nome = entrada.file_name().to_string_lossy().into_owned();
-                    !e_lixo_do_sistema(&nome) && !fora.contains(&nome)
-                })
-                .filter(|entrada| match entrada.file_type() {
-                    Ok(tipo) if tipo.is_dir() => pasta_local_tem_arquivo(&entrada.path()),
-                    _ => true,
+                    if e_lixo_do_sistema(&nome) {
+                        return false;
+                    }
+                    match entrada.file_type() {
+                        Ok(tipo) if tipo.is_dir() => {
+                            !filtro.exclui_pasta(&nome)
+                                && pasta_local_tem_arquivo(&entrada.path(), &nome, filtro)
+                        }
+                        _ => !filtro.exclui(&nome, false),
+                    }
                 })
                 .count()
         })
         .unwrap_or(1)
 }
 
-/// Há algum arquivo (que não seja lixo do sistema) nesta pasta ou abaixo dela?
-/// Para no primeiro que achar. Pasta que não deu para ler conta como cheia: na
-/// dúvida a trava vê conteúdo, como antes.
-fn pasta_local_tem_arquivo(dir: &Path) -> bool {
-    let mut fila = vec![dir.to_path_buf()];
-    while let Some(atual) = fila.pop() {
+/// Há algum arquivo que a rodada leva (nem lixo do sistema, nem filtrado)
+/// nesta pasta ou abaixo dela? Para no primeiro que achar. Pasta que não deu
+/// para ler conta como cheia: na dúvida a trava vê conteúdo, como antes.
+/// `relativo` é o caminho da pasta a partir da raiz da sincronização.
+fn pasta_local_tem_arquivo(dir: &Path, relativo: &str, filtro: &Filtro) -> bool {
+    let mut fila = vec![(dir.to_path_buf(), relativo.to_string())];
+    while let Some((atual, rel)) = fila.pop() {
         let Ok(entradas) = std::fs::read_dir(&atual) else {
             return true;
         };
         for entrada in entradas.filter_map(Result::ok) {
-            if e_lixo_do_sistema(&entrada.file_name().to_string_lossy()) {
+            let nome = entrada.file_name().to_string_lossy().into_owned();
+            if e_lixo_do_sistema(&nome) {
                 continue;
             }
+            let caminho = format!("{rel}/{nome}");
             match entrada.file_type() {
-                Ok(tipo) if tipo.is_dir() => fila.push(entrada.path()),
-                _ => return true,
+                Ok(tipo) if tipo.is_dir() => {
+                    if !filtro.exclui_pasta(&caminho) {
+                        fila.push((entrada.path(), caminho));
+                    }
+                }
+                _ => {
+                    if !filtro.exclui(&caminho, false) {
+                        return true;
+                    }
+                }
             }
         }
     }
     false
-}
-
-/// Nomes do topo da pasta que as regras de filtro da rodada tiram da
-/// sincronização (`- /Nome/**` ou `- /Nome`): o Cofre Pessoal do OneDrive, a
-/// lixeira da nuvem do app e as subpastas excluídas. Regras com curinga ou de
-/// subpastas mais fundas ficam de fora: a trava só compara o topo.
-pub(crate) fn nomes_fora_da_sincronia(filtros: &[String]) -> Vec<String> {
-    let mut nomes: Vec<String> = Vec::new();
-    for regra in filtros {
-        let Some(caminho) = regra.strip_prefix("- /") else {
-            continue;
-        };
-        let caminho = caminho.strip_suffix("/**").unwrap_or(caminho);
-        let mut nome = String::with_capacity(caminho.len());
-        let mut escapado = false;
-        let mut simples = !caminho.is_empty();
-        for c in caminho.chars() {
-            if escapado {
-                nome.push(c);
-                escapado = false;
-            } else if c == '\\' {
-                escapado = true;
-            } else if matches!(c, '/' | '*' | '?' | '[' | ']' | '{' | '}') {
-                simples = false;
-                break;
-            } else {
-                nome.push(c);
-            }
-        }
-        if simples && !escapado && !nomes.contains(&nome) {
-            nomes.push(nome);
-        }
-    }
-    nomes
 }
 
 /// Arquivos que o sistema ou o editor criam sozinhos: não são conteúdo do
@@ -178,12 +162,16 @@ pub(super) struct ItemRemoto {
 /// cheias (como antes): uma conta enorme não atrasa a rodada.
 const LISTAGENS_DA_TRAVA: usize = 40;
 
+/// Tempo total que a trava pode gastar descendo nas subpastas. Esgotado, as
+/// que faltam contam como cheias (o lado seguro), como no orçamento acima.
+const PRAZO_DA_TRAVA: Duration = Duration::from_secs(45);
+
 /// Conta, pela listagem da nuvem, os itens do topo de `raiz` com conteúdo que
 /// a sincronização leva — a mesma regra de `contar_itens_locais`. `None` quando
 /// o topo não deu para listar.
 pub(super) async fn contar_itens_por_listagem<F, Fut>(
     raiz: &str,
-    fora: &[String],
+    filtro: &Filtro,
     mut listar: F,
 ) -> Option<usize>
 where
@@ -191,26 +179,59 @@ where
     Fut: std::future::Future<Output = Option<Vec<ItemRemoto>>>,
 {
     let topo = listar(raiz.to_string()).await?;
-    let mut orcamento = LISTAGENS_DA_TRAVA;
+    let mut orcamento = Orcamento {
+        listagens: LISTAGENS_DA_TRAVA,
+        prazo: std::time::Instant::now() + PRAZO_DA_TRAVA,
+    };
     let mut total = 0;
     for item in topo {
-        if e_lixo_do_sistema(&item.nome) || fora.contains(&item.nome) {
+        if e_lixo_do_sistema(&item.nome) {
             continue;
         }
-        if !item.pasta || pasta_remota_tem_arquivo(item.caminho, &mut listar, &mut orcamento).await
-        {
+        let rel = relativo_a(raiz, &item.caminho);
+        let conta = if item.pasta {
+            !filtro.exclui_pasta(&rel)
+                && pasta_remota_tem_arquivo(item.caminho, raiz, filtro, &mut listar, &mut orcamento)
+                    .await
+        } else {
+            !filtro.exclui(&rel, false)
+        };
+        if conta {
             total += 1;
         }
     }
     Some(total)
 }
 
+/// Caminho de um item da listagem (a partir da raiz da conta) relativo à raiz
+/// da sincronização, que é o que as regras de filtro enxergam.
+pub(crate) fn relativo_a(raiz: &str, caminho: &str) -> String {
+    let raiz = raiz.trim_matches('/');
+    let caminho = caminho.trim_matches('/');
+    if raiz.is_empty() {
+        return caminho.to_string();
+    }
+    caminho
+        .strip_prefix(raiz)
+        .and_then(|resto| resto.strip_prefix('/'))
+        .unwrap_or(caminho)
+        .to_string()
+}
+
+/// Quanto a trava ainda pode listar: número de listagens e prazo total.
+pub(super) struct Orcamento {
+    pub listagens: usize,
+    pub prazo: std::time::Instant,
+}
+
 /// Há algum arquivo nesta pasta da nuvem ou abaixo dela? Para no primeiro que
-/// achar. Listagem que falhou ou orçamento esgotado contam como cheia.
+/// achar. Listagem que falhou, orçamento ou prazo esgotados contam como cheia.
 async fn pasta_remota_tem_arquivo<F, Fut>(
     pasta: String,
+    raiz: &str,
+    filtro: &Filtro,
     listar: &mut F,
-    orcamento: &mut usize,
+    orcamento: &mut Orcamento,
 ) -> bool
 where
     F: FnMut(String) -> Fut,
@@ -218,10 +239,10 @@ where
 {
     let mut fila = vec![pasta];
     while let Some(atual) = fila.pop() {
-        if *orcamento == 0 {
+        if orcamento.listagens == 0 || std::time::Instant::now() >= orcamento.prazo {
             return true;
         }
-        *orcamento -= 1;
+        orcamento.listagens -= 1;
         let Some(itens) = listar(atual).await else {
             return true;
         };
@@ -229,10 +250,16 @@ where
             if e_lixo_do_sistema(&item.nome) {
                 continue;
             }
+            let rel = relativo_a(raiz, &item.caminho);
             if !item.pasta {
-                return true;
+                if !filtro.exclui(&rel, false) {
+                    return true;
+                }
+                continue;
             }
-            fila.push(item.caminho);
+            if !filtro.exclui_pasta(&rel) {
+                fila.push(item.caminho);
+            }
         }
     }
     false
@@ -245,10 +272,10 @@ pub(super) async fn contar_itens_remotos(
     state: &AppState,
     account: &str,
     remote: &str,
-    fora: &[String],
+    filtro: &Filtro,
 ) -> Option<usize> {
     let fs = format!("{account}:");
-    contar_itens_por_listagem(remote, fora, |caminho| {
+    contar_itens_por_listagem(remote, filtro, |caminho| {
         let fs = fs.clone();
         async move {
             let resposta = state
@@ -287,9 +314,15 @@ pub(super) async fn contar_itens_remotos(
 /// Remove travas (`*.lck`) que sobraram de uma execução interrompida.
 ///
 /// O bisync recusa começar com "prior lock file found" quando o app foi fechado
-/// no meio de uma sincronização. Como só chamamos isto quando o app **não** tem
-/// tarefa rodando, qualquer trava encontrada é resto — e travas com menos de um
-/// minuto são respeitadas por via das dúvidas.
+/// no meio de uma sincronização. Só é chamada quando o app **não** tem tarefa
+/// rodando, e mesmo assim só leva a trava que é dele e está morta:
+///
+/// * o nome é o de um par cadastrado no app (o cache do rclone é o padrão do
+///   sistema e pode ser usado por um `rclone bisync` de fora, com outros pares);
+/// * o processo dono (o `PID` gravado na trava) é o daemon do próprio app, que
+///   não tem tarefa, ou já não existe. Um processo vivo qualquer — outro rclone
+///   rodando o mesmo par — mantém a trava;
+/// * tem mais de um minuto, por via das dúvidas.
 pub(crate) async fn limpar_travas_do_bisync(state: &AppState) -> usize {
     let Ok(paths) = state
         .rclone
@@ -301,11 +334,88 @@ pub(crate) async fn limpar_travas_do_bisync(state: &AppState) -> usize {
     let Some(cache) = paths.get("cache").and_then(Value::as_str) else {
         return 0;
     };
-    remover_travas_antigas(&Path::new(cache).join("bisync"), Duration::from_secs(60))
+    let nossas: HashSet<String> = state
+        .profiles
+        .lock()
+        .await
+        .iter()
+        .map(|profile| nome_da_sessao_do_bisync(&profile.remote(), &profile.local_path))
+        .collect();
+    let daemon = state.rclone.pid().await;
+    remover_travas_antigas(
+        &Path::new(cache).join("bisync"),
+        Duration::from_secs(60),
+        &nossas,
+        daemon,
+        processo_vivo,
+    )
 }
 
-/// Remove `*.lck` mais velhos que `idade_minima` em `dir`.
-pub(super) fn remover_travas_antigas(dir: &Path, idade_minima: Duration) -> usize {
+/// PID gravado na trava. O rclone escreve
+/// `{"Session":…,"PID":"1234","TimeRenewed":…,"TimeExpires":…}`.
+pub(crate) fn pid_da_trava(conteudo: &str) -> Option<u32> {
+    let valor: Value = serde_json::from_str(conteudo).ok()?;
+    match valor.get("PID")? {
+        Value::String(texto) => texto.trim().parse().ok(),
+        Value::Number(numero) => numero.as_u64().and_then(|n| u32::try_from(n).ok()),
+        _ => None,
+    }
+}
+
+/// A trava pode ser removida? Ver `limpar_travas_do_bisync`.
+pub(crate) fn trava_pode_sair(
+    sessao: &str,
+    conteudo: &str,
+    nossas: &HashSet<String>,
+    pid_do_daemon: Option<u32>,
+    vivo: impl Fn(u32) -> bool,
+) -> bool {
+    if !nossas.contains(sessao) {
+        return false;
+    }
+    match pid_da_trava(conteudo) {
+        Some(pid) if Some(pid) == pid_do_daemon => true,
+        Some(pid) => !vivo(pid),
+        // Sem PID legível: trava de um par nosso escrita pela metade (o app
+        // fechou no meio). Nenhum rclone a está renovando.
+        None => true,
+    }
+}
+
+/// O processo ainda existe? Na dúvida (sistema sem como saber), sim.
+fn processo_vivo(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        Path::new("/proc").join(pid.to_string()).exists()
+    }
+    #[cfg(windows)]
+    {
+        use crate::rclone::SemConsole as _;
+        let saida = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .sem_console()
+            .output();
+        match saida {
+            Ok(saida) => String::from_utf8_lossy(&saida.stdout).contains(&format!("\"{pid}\"")),
+            Err(_) => true,
+        }
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        let _ = pid;
+        true
+    }
+}
+
+/// Remove de `dir` as travas `*.lck` mais velhas que `idade_minima` que
+/// `trava_pode_sair` libera.
+pub(super) fn remover_travas_antigas(
+    dir: &Path,
+    idade_minima: Duration,
+    nossas: &HashSet<String>,
+    pid_do_daemon: Option<u32>,
+    vivo: impl Fn(u32) -> bool,
+) -> usize {
     let Ok(entradas) = std::fs::read_dir(dir) else {
         return 0;
     };
@@ -317,6 +427,9 @@ pub(super) fn remover_travas_antigas(dir: &Path, idade_minima: Duration) -> usiz
         if caminho.extension().and_then(|ext| ext.to_str()) != Some("lck") {
             continue;
         }
+        let Some(sessao) = caminho.file_stem().and_then(|nome| nome.to_str()) else {
+            continue;
+        };
         let velha = entrada
             .metadata()
             .ok()
@@ -324,33 +437,92 @@ pub(super) fn remover_travas_antigas(dir: &Path, idade_minima: Duration) -> usiz
             .and_then(|modificado| agora.duration_since(modificado).ok())
             .map(|idade| idade >= idade_minima)
             .unwrap_or(true);
-        if velha && std::fs::remove_file(&caminho).is_ok() {
+        if !velha {
+            continue;
+        }
+        let conteudo = std::fs::read_to_string(&caminho).unwrap_or_default();
+        if trava_pode_sair(sessao, &conteudo, nossas, pid_do_daemon, &vivo)
+            && std::fs::remove_file(&caminho).is_ok()
+        {
             removidas += 1;
         }
     }
     removidas
 }
 
-pub(super) async fn stop_running_jobs(state: &AppState) {
-    // Só as tarefas
-    // Só as tarefas que o app disparou: o `job/list` do rclone inclui as próprias
-    // chamadas RC (inclusive esta), então parar tudo por ele derrubava o daemon.
-    let ids = state.running_job_ids().await;
+/// Pede ao rclone que pare a tarefa e só a dá por encerrada quando ele
+/// confirma. `true` = parou (ou já tinha terminado). `false` = o daemon não
+/// confirmou: a tarefa continua pendente e visível como ativa, marcada com
+/// `parada_pedida`, e o monitor segue insistindo a cada tique. Em qualquer
+/// caso o resultado dela é descartado (ver `AppState::concluir_job`).
+pub(crate) async fn parar_tarefa(state: &AppState, job_id: u64) -> bool {
+    // Marca antes de pedir: se o monitor ler o fim da tarefa no meio do
+    // caminho, já sabe que não deve tratá-lo como resultado da rodada.
+    state.pedir_parada(job_id).await;
+    let parou = match state
+        .rclone
+        .call(
+            "job/stop",
+            json!({ "jobid": job_id }),
+            Duration::from_secs(5),
+        )
+        .await
+    {
+        Ok(_) => true,
+        Err(erro) => {
+            eprintln!("não foi possível parar a tarefa {job_id}: {erro}");
+            tarefa_ja_terminou(state, job_id).await
+        }
+    };
+    if parou {
+        state.mark_job_done(job_id).await;
+    }
+    parou
+}
 
-    for id in ids {
-        // Interrompida pelo usuário não é falha: sai da fila sem atividade falsa.
-        state.mark_job_done(id).await;
-        let _ = state
-            .rclone
-            .call("job/stop", json!({ "jobid": id }), Duration::from_secs(5))
-            .await;
+/// O `job/stop` falhou: a tarefa talvez já tivesse terminado (ou sumido do
+/// daemon). Só nesses casos ela conta como parada.
+async fn tarefa_ja_terminou(state: &AppState, job_id: u64) -> bool {
+    // Sem daemon não há tarefa rodando: ela morreu junto com ele.
+    if !state.rclone.is_running().await {
+        return true;
+    }
+    match state
+        .rclone
+        .call(
+            "job/status",
+            json!({ "jobid": job_id }),
+            Duration::from_secs(5),
+        )
+        .await
+    {
+        Ok(status) => status
+            .get("finished")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        Err(erro) => erro.message.to_ascii_lowercase().contains("not found"),
     }
 }
 
+/// Para as tarefas que o app disparou. Devolve quantas o rclone não confirmou.
+pub(super) async fn stop_running_jobs(state: &AppState) -> usize {
+    // Só as tarefas que o app disparou: o `job/list` do rclone inclui as próprias
+    // chamadas RC (inclusive esta), então parar tudo por ele derrubava o daemon.
+    let ids = state.running_job_ids().await;
+    let mut falhas = 0;
+    for id in ids {
+        if !parar_tarefa(state, id).await {
+            falhas += 1;
+        }
+    }
+    falhas
+}
+
 /// Para as tarefas de **uma** pasta, sem tocar nas das outras. Usada quando a
-/// pasta é desativada ou removida: sem isto o rclone seguiria enviando arquivos
-/// mesmo depois de o cartão sumir da tela.
-pub async fn stop_profile_jobs(state: &AppState, profile_id: &str) {
+/// pasta é desativada, editada ou removida: sem isto o rclone seguiria enviando
+/// arquivos mesmo depois de o cartão sumir da tela. Devolve quantas o rclone
+/// não confirmou (o monitor continua tentando).
+pub async fn stop_profile_jobs(state: &AppState, profile_id: &str) -> usize {
     let ids: Vec<u64> = {
         let jobs = state.jobs.lock().await;
         jobs.iter()
@@ -358,16 +530,64 @@ pub async fn stop_profile_jobs(state: &AppState, profile_id: &str) {
             .map(|(id, _)| *id)
             .collect()
     };
+    let mut falhas = 0;
     for id in ids {
-        state.mark_job_done(id).await;
-        if let Err(erro) = state
-            .rclone
-            .call("job/stop", json!({ "jobid": id }), Duration::from_secs(5))
-            .await
-        {
-            eprintln!("não foi possível parar a tarefa {id}: {erro}");
+        if !parar_tarefa(state, id).await {
+            falhas += 1;
         }
     }
+    falhas
+}
+
+/// Registra na atividade que algumas tarefas não confirmaram a parada.
+pub(crate) async fn avisar_parada_pendente(state: &AppState, falhas: usize, pasta: Option<&str>) {
+    if falhas == 0 {
+        return;
+    }
+    state
+        .push_activity(
+            "error",
+            crate::idioma::texto("Parada não confirmada", "Stop not confirmed"),
+            &crate::idioma::escolhe(
+                format!("O motor não confirmou a parada de {falhas} tarefa(s). Elas continuam aparecendo como ativas e o app segue tentando parar."),
+                format!("The engine did not confirm stopping {falhas} job(s). They still show as active and the app keeps trying to stop them."),
+            ),
+            pasta,
+        )
+        .await;
+}
+
+/// Código do erro de uma preparação abandonada porque a pasta mudou no meio.
+pub(crate) const PASTA_ALTERADA: &str = "pasta_alterada";
+
+/// A pasta continua ativa e com a mesma configuração que a rodada leu no
+/// início? Mudar só o intervalo não conta; conta, caminhos e excluídas sim.
+pub(crate) fn mesma_configuracao(antes: &Profile, agora: &Profile) -> bool {
+    agora.enabled
+        && antes.account == agora.account
+        && antes.remote_path == agora.remote_path
+        && antes.local_path == agora.local_path
+        && antes.excluded_folders == agora.excluded_folders
+}
+
+async fn perfil_continua_igual(state: &AppState, profile: &Profile) -> bool {
+    state
+        .profiles
+        .lock()
+        .await
+        .iter()
+        .find(|agora| agora.id == profile.id)
+        .is_some_and(|agora| mesma_configuracao(profile, agora))
+}
+
+fn erro_pasta_alterada() -> AppError {
+    AppError::com_codigo(
+        PASTA_ALTERADA,
+        crate::idioma::texto(
+            "a pasta foi alterada, desativada ou removida durante a preparação",
+            "the folder was changed, disabled or removed while preparing",
+        ),
+    )
 }
 
 pub async fn start_profile(state: &AppState, id: &str, force_resync: bool) -> AppResult<Snapshot> {
@@ -420,9 +640,9 @@ pub(super) async fn start_profile_with(
 /// entre a checagem antes do `sync/bisync` e o retorno do daemon. Sem isto o
 /// job nasceria depois de "Todas as tarefas foram paradas" e rodaria escondido.
 /// Registra primeiro e confere depois, para que quem pausar em seguida já
-/// enxergue a tarefa; se a pausa está ligada, marca como concluída ANTES de
-/// pedir `job/stop` (mesma ordem de `stop_profile_jobs`, para o monitor não
-/// tratar a parada como resultado da rodada).
+/// enxergue a tarefa; se a pausa está ligada, pede a parada por
+/// `parar_tarefa`, que marca a tarefa antes do `job/stop` para o monitor não
+/// tratar a parada como resultado da rodada.
 pub(crate) async fn registrar_ou_parar(
     state: &AppState,
     job_id: u64,
@@ -430,20 +650,9 @@ pub(crate) async fn registrar_ou_parar(
 ) -> AppResult<()> {
     state.jobs.lock().await.insert(job_id, record);
     if state.paused.load(Ordering::SeqCst) {
-        state.mark_job_done(job_id).await;
-        // Melhor esforço: se o daemon não responder, o erro abaixo já impede a
-        // rodada de aparecer como ativa.
-        if let Err(erro) = state
-            .rclone
-            .call(
-                "job/stop",
-                json!({ "jobid": job_id }),
-                Duration::from_secs(5),
-            )
-            .await
-        {
-            eprintln!("não foi possível parar a tarefa {job_id}: {erro}");
-        }
+        // Sem confirmação do daemon a tarefa segue pendente (e visível); o
+        // monitor insiste na parada.
+        parar_tarefa(state, job_id).await;
         return Err(AppError::new(crate::idioma::texto(
             "a sincronização está pausada",
             "sync is paused",
@@ -468,8 +677,9 @@ pub(super) async fn start_profile_inner(
     }
     state.rclone.ensure().await?;
 
+    validar_tamanho_da_sessao(&profile.remote(), &profile.local_path)?;
     let remote = preparar_pastas(state, &profile).await?;
-    let filters = regras_de_filtro(state, &profile).await;
+    let filters = regras_de_filtro(state, &profile).await?;
     let filtros = filters.join("\n");
     let resync = precisa_ressincronizar(
         force_resync,
@@ -511,6 +721,12 @@ pub(super) async fn start_profile_inner(
             "sync is paused",
         )));
     }
+    // A preparação usa uma cópia da pasta e pode esperar várias chamadas de
+    // rede. Se nesse tempo ela foi desativada, removida ou trocou de conta,
+    // caminho ou excluídas, a rodada é da configuração antiga: desiste.
+    if !perfil_continua_igual(state, &profile).await {
+        return Err(erro_pasta_alterada());
+    }
 
     let response = state
         .rclone
@@ -539,10 +755,18 @@ pub(super) async fn start_profile_inner(
             manual,
             filtros,
             escritas_locais: None,
+            parada_pedida: false,
             alvo: (profile.remote(), profile.local_path.clone()),
         },
     )
     .await?;
+    // A edição pode ter chegado durante o `sync/bisync`. Quem edita grava o
+    // perfil e depois para as tarefas registradas; como a tarefa já está
+    // registrada, ou a edição a encontra, ou esta reconferência a encontra.
+    if !perfil_continua_igual(state, &profile).await {
+        parar_tarefa(state, job_id).await;
+        return Err(erro_pasta_alterada());
+    }
 
     // Só o que o usuário pediu (ou uma ressincronização, que muda o estado das
     // listas) entra na atividade: verificações automáticas de minuto a minuto
@@ -727,7 +951,14 @@ pub(crate) async fn validar_pasta_local_permitida(
 /// Garante as duas pastas (local e na nuvem) e devolve o caminho do rclone
 /// para a da nuvem.
 async fn preparar_pastas(state: &AppState, profile: &Profile) -> AppResult<String> {
+    // A proteção de pastas sensíveis vale a cada rodada, não só no cadastro: um
+    // link simbólico no caminho pode ter passado a apontar para a pasta pessoal
+    // inteira ou para os dados do app/rclone depois que a pasta foi criada.
+    validar_pasta_local_permitida(state, &profile.local_path).await?;
     pasta_local_disponivel(Path::new(&profile.local_path), profile.last_sync.is_some())?;
+    // `pasta_local_disponivel` pode ter criado a pasta (primeira rodada): confere
+    // de novo o destino real agora que ela existe.
+    validar_pasta_local_permitida(state, &profile.local_path).await?;
 
     if profile.remote_path.is_empty() {
         return Ok(format!("{}:", profile.account));
@@ -760,7 +991,7 @@ pub(crate) fn escapar_glob(nome: &str) -> String {
 
 /// Regras de filtro da rodada: as de ignorar dos Ajustes, as subpastas
 /// excluídas da pasta e, na raiz de um OneDrive, o Cofre Pessoal.
-async fn regras_de_filtro(state: &AppState, profile: &Profile) -> Vec<String> {
+async fn regras_de_filtro(state: &AppState, profile: &Profile) -> AppResult<Vec<String>> {
     let mut filters: Vec<String> = state
         .settings
         .lock()
@@ -780,21 +1011,109 @@ async fn regras_de_filtro(state: &AppState, profile: &Profile) -> Vec<String> {
     // API do Microsoft Graph e faz o bisync abortar com `ObjectHandle is Invalid`
     // ao sincronizar a raiz da conta.
     if profile.remote_path.is_empty() {
-        let is_onedrive = list_accounts_inner(state)
-            .await
-            .map(|accs| {
-                accs.iter()
-                    .any(|a| a.name == profile.account && a.provider == "onedrive")
-            })
-            .unwrap_or(false);
-        if is_onedrive {
-            filters.push("- /Cofre Pessoal/**".to_string());
-            filters.push("- /Cofre Pessoal".to_string());
-            filters.push("- /Personal Vault/**".to_string());
-            filters.push("- /Personal Vault".to_string());
+        let lido = list_accounts_inner(state).await.map(|contas| {
+            contas
+                .into_iter()
+                .find(|conta| conta.name == profile.account)
+                .map(|conta| conta.provider)
+        });
+        let memoria = state.provedores.lock().await.get(&profile.account).cloned();
+        let provedor = provedor_para_as_regras(lido, memoria, profile.filters_applied.as_deref())?;
+        if provedor.as_deref() == Some("onedrive") {
+            filters.extend(REGRAS_DO_COFRE.iter().map(|regra| regra.to_string()));
         }
     }
-    filters
+    Ok(filters)
+}
+
+/// Regras que tiram o Cofre Pessoal do OneDrive da rodada.
+const REGRAS_DO_COFRE: [&str; 4] = [
+    "- /Cofre Pessoal/**",
+    "- /Cofre Pessoal",
+    "- /Personal Vault/**",
+    "- /Personal Vault",
+];
+
+/// Provedor da conta para montar as regras. A leitura do `rclone config dump`
+/// é um subprocesso e pode falhar por um instante (arquivo bloqueado): aí vale
+/// a última leitura boa e, sem ela, o que a última rodada boa aplicou. Sem
+/// nenhuma das três, a rodada não começa — seguir com as regras erradas faria
+/// o bisync abortar no Cofre ou forçaria um resync completo.
+pub(crate) fn provedor_para_as_regras(
+    lido: AppResult<Option<String>>,
+    memoria: Option<String>,
+    filtros_aplicados: Option<&str>,
+) -> AppResult<Option<String>> {
+    match lido {
+        Ok(provedor) => Ok(provedor),
+        Err(erro) => {
+            if memoria.is_some() {
+                return Ok(memoria);
+            }
+            if let Some(aplicados) = filtros_aplicados {
+                let tinha_cofre = aplicados
+                    .lines()
+                    .any(|linha| linha.trim() == REGRAS_DO_COFRE[2]);
+                return Ok(tinha_cofre.then(|| "onedrive".to_string()));
+            }
+            Err(AppError::new(crate::idioma::escolhe(
+                format!("não foi possível ler a configuração das contas: {erro}"),
+                format!("could not read the account configuration: {erro}"),
+            )))
+        }
+    }
+}
+
+/// Maior nome de sessão do bisync que cabe no limite de 255 bytes por nome de
+/// arquivo: os arquivos de trabalho somam até 14 bytes de sufixo
+/// (`.path1.lst-new`), e a margem cobre as variantes `-dry`/`-err`. Medido com
+/// o rclone 1.75: 238 funciona, 242 falha.
+const MAIOR_SESSAO_DO_BISYNC: usize = 236;
+
+/// Um caminho como o rclone o põe no nome da sessão: sem barras nas pontas, e
+/// com espaço, `/`, `\`, `:`, `?` e `*` trocados por `_`.
+fn canonico_do_bisync(caminho: &str) -> String {
+    caminho
+        .trim_matches(|c| c == '/' || c == '\\')
+        .chars()
+        .map(|c| {
+            if c.is_whitespace() || matches!(c, '/' | '\\' | ':' | '?' | '*') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// Nome que o bisync dá aos arquivos de trabalho do par (listas e trava `.lck`).
+pub(crate) fn nome_da_sessao_do_bisync(remoto: &str, local: &str) -> String {
+    format!(
+        "{}..{}",
+        canonico_do_bisync(remoto),
+        canonico_do_bisync(local)
+    )
+}
+
+/// Recusa o par cujos caminhos, juntos, passam do limite do nome de arquivo.
+/// Sem isto o rclone não consegue criar a trava e responde "prior lock file
+/// found" — mensagem que manda limpar uma trava que nem existe.
+pub(crate) fn validar_tamanho_da_sessao(remoto: &str, local: &str) -> AppResult<()> {
+    let tamanho = nome_da_sessao_do_bisync(remoto, local).len();
+    if tamanho <= MAIOR_SESSAO_DO_BISYNC {
+        return Ok(());
+    }
+    Err(AppError::com_codigo(
+        "caminhos_longos",
+        crate::idioma::escolhe(
+            format!(
+                "os caminhos da pasta na nuvem e da pasta local são longos demais juntos ({tamanho} de no máximo {MAIOR_SESSAO_DO_BISYNC} caracteres): o motor de sincronização não consegue criar os arquivos de controle. Escolha uma pasta local ou na nuvem com caminho mais curto."
+            ),
+            format!(
+                "the cloud and local folder paths are too long together ({tamanho} of at most {MAIOR_SESSAO_DO_BISYNC} characters): the sync engine cannot create its control files. Choose a local or cloud folder with a shorter path."
+            ),
+        ),
+    ))
 }
 
 /// Decide se a rodada é barrada por um lado vazio. Sem resync vale a trava de
@@ -827,13 +1146,13 @@ async fn conferir_lados(
     resync: bool,
     filters: &[String],
 ) -> AppResult<()> {
-    let fora = nomes_fora_da_sincronia(filters);
+    let filtro = Filtro::novo(filters);
     let Some(remotos) =
-        contar_itens_remotos(state, &profile.account, &profile.remote_path, &fora).await
+        contar_itens_remotos(state, &profile.account, &profile.remote_path, &filtro).await
     else {
         return Ok(());
     };
-    let locais = contar_itens_locais(Path::new(&profile.local_path), &fora);
+    let locais = contar_itens_locais(Path::new(&profile.local_path), &filtro);
     if let Some(lado) = bloqueio_por_lado_vazio(resync, remotos == 0, locais == 0) {
         return Err(AppError::new(lado.mensagem()));
     }
@@ -1253,15 +1572,26 @@ pub async fn set_paused(
     state.pause_until.store(until, Ordering::SeqCst);
 
     if paused {
-        stop_running_jobs(&state).await;
+        let falhas = stop_running_jobs(&state).await;
         state
             .push_activity(
                 "info",
                 crate::idioma::texto("Sincronização pausada", "Sync paused"),
-                crate::idioma::texto("Todas as tarefas foram paradas.", "All jobs were stopped."),
+                if falhas == 0 {
+                    crate::idioma::texto(
+                        "Todas as tarefas foram paradas.",
+                        "All jobs were stopped.",
+                    )
+                } else {
+                    crate::idioma::texto(
+                        "Nenhuma rodada nova vai começar, mas há tarefa que ainda não parou.",
+                        "No new run will start, but a job has not stopped yet.",
+                    )
+                },
                 None,
             )
             .await;
+        avisar_parada_pendente(&state, falhas, None).await;
     } else {
         let profiles = state.profiles.lock().await.clone();
         for profile in profiles.into_iter().filter(|profile| profile.enabled) {
@@ -1285,7 +1615,8 @@ pub async fn set_paused(
 
 #[tauri::command]
 pub async fn stop_all(app: AppHandle, state: State<'_, AppState>) -> AppResult<Snapshot> {
-    stop_running_jobs(&state).await;
+    let falhas = stop_running_jobs(&state).await;
+    avisar_parada_pendente(&state, falhas, None).await;
     let snapshot = snapshot(&state).await;
     let _ = app.emit("sync://snapshot", snapshot.clone());
     Ok(snapshot)
@@ -1299,6 +1630,7 @@ pub async fn sync_status(state: State<'_, AppState>) -> AppResult<Snapshot> {
 #[cfg(test)]
 mod tests {
     use super::{contar_itens_por_listagem, ItemRemoto};
+    use crate::filtro::Filtro;
     use std::collections::HashMap;
 
     fn nuvem_falsa(
@@ -1349,8 +1681,8 @@ mod tests {
             ("keystores", &[]),
             ("teste", &[("a.txt", false), ("b.txt", false)]),
         ]);
-        let fora = vec!["Cofre Pessoal".to_string()];
-        let remotos = contar_itens_por_listagem("", &fora, listar).await;
+        let filtro = Filtro::novo(&["- /Cofre Pessoal/**".to_string()]);
+        let remotos = contar_itens_por_listagem("", &filtro, listar).await;
         assert_eq!(remotos, Some(1));
         assert_eq!(super::risco_parcial_de_apagar(false, 1, 1), None);
     }
@@ -1367,11 +1699,17 @@ mod tests {
             ("Fundo/a/b", &[("x.pdf", false)]),
             // `Quebrada` não tem listagem: a consulta falhou.
         ]);
-        assert_eq!(contar_itens_por_listagem("", &[], listar).await, Some(3));
+        assert_eq!(
+            contar_itens_por_listagem("", &Filtro::default(), listar).await,
+            Some(3)
+        );
 
         // Topo que não deu para listar: a trava não opina.
         let listar = nuvem_falsa(&[]);
-        assert_eq!(contar_itens_por_listagem("", &[], listar).await, None);
+        assert_eq!(
+            contar_itens_por_listagem("", &Filtro::default(), listar).await,
+            None
+        );
     }
 
     #[tokio::test]
@@ -1386,7 +1724,10 @@ mod tests {
         }
         let listar = nuvem_falsa(&arvore);
         // As primeiras 40 são vistas vazias; as 5 que passam do limite contam.
-        assert_eq!(contar_itens_por_listagem("", &[], listar).await, Some(5));
+        assert_eq!(
+            contar_itens_por_listagem("", &Filtro::default(), listar).await,
+            Some(5)
+        );
     }
 
     #[test]
@@ -1399,37 +1740,74 @@ mod tests {
         std::fs::create_dir_all(raiz.join("Cofre Pessoal")).unwrap();
         std::fs::write(raiz.join("Cofre Pessoal/x.txt"), b"x").unwrap();
         assert_eq!(
-            super::contar_itens_locais(&raiz, &["Cofre Pessoal".into()]),
+            super::contar_itens_locais(&raiz, &Filtro::novo(&["- /Cofre Pessoal/**".into()])),
             0
         );
 
         std::fs::create_dir_all(raiz.join("teste/a/b")).unwrap();
         std::fs::write(raiz.join("teste/a/b/c.txt"), b"x").unwrap();
         assert_eq!(
-            super::contar_itens_locais(&raiz, &["Cofre Pessoal".into()]),
+            super::contar_itens_locais(&raiz, &Filtro::novo(&["- /Cofre Pessoal/**".into()])),
             1
         );
         let _ = std::fs::remove_dir_all(&raiz);
     }
 
-    #[test]
-    fn nomes_fora_da_sincronia_saem_das_regras_do_topo() {
+    /// O caso do relatório: um lado só com arquivos que as regras descartam —
+    /// por curinga ou por exclusão funda — conta como vazio, dos dois lados.
+    #[tokio::test]
+    async fn trava_desconta_curingas_e_exclusoes_fundas() {
         let regras: Vec<String> = [
-            "- /Cofre Pessoal/**",
-            "- /Cofre Pessoal",
-            r"- /Fotos \[2020\]/**",
-            "- /.brisasync-lixeira/**",
             "- *.tmp",
             "- /Docs/Antigos/**",
-            "- /Rasc*/**",
+            "- node_modules/",
+            r"- /Fotos \[2020\]/**",
         ]
         .iter()
         .map(|r| r.to_string())
         .collect();
+        let filtro = Filtro::novo(&regras);
+
+        let raiz = std::env::temp_dir().join(format!("brisa-curingas-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&raiz);
+        std::fs::create_dir_all(raiz.join("Docs/Antigos/2019")).unwrap();
+        std::fs::write(raiz.join("Docs/Antigos/2019/a.pdf"), b"x").unwrap();
+        std::fs::write(raiz.join("rascunho.tmp"), b"x").unwrap();
+        std::fs::create_dir_all(raiz.join("proj/node_modules/x")).unwrap();
+        std::fs::write(raiz.join("proj/node_modules/x/i.js"), b"x").unwrap();
+        std::fs::create_dir_all(raiz.join("Fotos [2020]")).unwrap();
+        std::fs::write(raiz.join("Fotos [2020]/f.jpg"), b"x").unwrap();
+        std::fs::write(raiz.join("Docs/b.tmp"), b"x").unwrap();
+        assert_eq!(super::contar_itens_locais(&raiz, &filtro), 0);
+        std::fs::write(raiz.join("Docs/nota.txt"), b"x").unwrap();
+        assert_eq!(super::contar_itens_locais(&raiz, &filtro), 1);
+        let _ = std::fs::remove_dir_all(&raiz);
+
+        // Nuvem com a pasta sincronizada em "Pasta" (caminhos a partir da conta).
+        let listar = nuvem_falsa(&[
+            ("Pasta", &[("Docs", true), ("x.tmp", false), ("proj", true)]),
+            ("Pasta/Docs", &[("Antigos", true), ("b.tmp", false)]),
+            ("Pasta/proj", &[("node_modules", true)]),
+        ]);
         assert_eq!(
-            super::nomes_fora_da_sincronia(&regras),
-            vec!["Cofre Pessoal", "Fotos [2020]", ".brisasync-lixeira"]
+            contar_itens_por_listagem("Pasta", &filtro, listar).await,
+            Some(0)
         );
+        let listar = nuvem_falsa(&[
+            ("Pasta", &[("Docs", true)]),
+            ("Pasta/Docs", &[("Antigos", true), ("nota.txt", false)]),
+        ]);
+        assert_eq!(
+            contar_itens_por_listagem("Pasta", &filtro, listar).await,
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn relativo_a_raiz_da_sincronizacao() {
+        assert_eq!(super::relativo_a("", "Docs/a.txt"), "Docs/a.txt");
+        assert_eq!(super::relativo_a("Pasta", "Pasta/Docs/a.txt"), "Docs/a.txt");
+        assert_eq!(super::relativo_a("/Pasta/", "Pasta/a"), "a");
     }
 
     #[test]
@@ -1449,9 +1827,9 @@ mod tests {
         ] {
             std::fs::write(pasta.join(nome), b"").unwrap();
         }
-        assert_eq!(super::contar_itens_locais(&pasta, &[]), 0);
+        assert_eq!(super::contar_itens_locais(&pasta, &Filtro::default()), 0);
         std::fs::write(pasta.join("a.txt"), b"x").unwrap();
-        assert_eq!(super::contar_itens_locais(&pasta, &[]), 1);
+        assert_eq!(super::contar_itens_locais(&pasta, &Filtro::default()), 1);
         let _ = std::fs::remove_dir_all(&pasta);
     }
 
@@ -1491,6 +1869,7 @@ mod tests {
             manual: false,
             filtros: String::new(),
             escritas_locais: None,
+            parada_pedida: false,
             alvo: ("c:".to_string(), "/x".to_string()),
         };
         state.paused.store(true, Ordering::SeqCst);
@@ -1739,5 +2118,174 @@ mod tests {
                 "remote": ".brisasync-lixeira/p1/2026-10-01"
             })
         );
+    }
+
+    #[test]
+    fn mudar_conta_caminho_excluidas_ou_desativar_invalida_a_preparacao() {
+        use super::mesma_configuracao;
+        let base = crate::models::Profile {
+            id: "p".into(),
+            account: "A".into(),
+            remote_path: "Docs".into(),
+            local_path: "/home/a".into(),
+            enabled: true,
+            resync_needed: false,
+            last_sync: None,
+            last_error: None,
+            last_bytes: 0,
+            excluded_folders: vec![],
+            sync_interval_min: None,
+            filters_applied: None,
+            deletes_blocked: false,
+        };
+        let mut so_intervalo = base.clone();
+        so_intervalo.sync_interval_min = Some(5);
+        assert!(mesma_configuracao(&base, &so_intervalo));
+
+        let mut desativada = base.clone();
+        desativada.enabled = false;
+        assert!(!mesma_configuracao(&base, &desativada));
+        let mut outra_conta = base.clone();
+        outra_conta.account = "B".into();
+        assert!(!mesma_configuracao(&base, &outra_conta));
+        let mut outro_destino = base.clone();
+        outro_destino.remote_path = "Fotos".into();
+        assert!(!mesma_configuracao(&base, &outro_destino));
+        let mut outra_local = base.clone();
+        outra_local.local_path = "/home/b".into();
+        assert!(!mesma_configuracao(&base, &outra_local));
+        let mut excluidas = base.clone();
+        excluidas.excluded_folders = vec!["X".into()];
+        assert!(!mesma_configuracao(&base, &excluidas));
+    }
+
+    #[tokio::test]
+    async fn parada_sem_confirmacao_mantem_a_tarefa_e_descarta_o_resultado() {
+        use crate::state::{AppState, JobRecord};
+        let dir =
+            std::env::temp_dir().join(format!("brisasync-teste-parada-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = AppState::load(dir.clone());
+        state.jobs.lock().await.insert(
+            3,
+            JobRecord {
+                profile_id: "p".to_string(),
+                profile_name: "p".to_string(),
+                started_at: 0,
+                resync: false,
+                done: false,
+                misses: 0,
+                manual: false,
+                filtros: String::new(),
+                escritas_locais: None,
+                parada_pedida: false,
+                alvo: ("c:".to_string(), "/x".to_string()),
+            },
+        );
+        // O app pediu a parada, mas o daemon não confirmou: segue ativa.
+        state.pedir_parada(3).await;
+        assert_eq!(state.running_job_ids().await, vec![3]);
+        assert_eq!(state.paradas_pendentes().await, vec![3]);
+        // Quando o monitor vê o fim, o resultado não vale para a pasta.
+        assert!(!state.concluir_job(3, None).await);
+        assert!(state.running_job_ids().await.is_empty());
+        assert!(state.paradas_pendentes().await.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn prazo_esgotado_conta_a_subpasta_como_cheia() {
+        let arvore: Vec<(&str, &[(&str, bool)])> = vec![("Vazia", &[])];
+        let mut listar = nuvem_falsa(&arvore);
+        let mut vencido = super::Orcamento {
+            listagens: 40,
+            prazo: std::time::Instant::now(),
+        };
+        assert!(
+            super::pasta_remota_tem_arquivo(
+                "Vazia".into(),
+                "",
+                &Filtro::default(),
+                &mut listar,
+                &mut vencido
+            )
+            .await
+        );
+        let mut folgado = super::Orcamento {
+            listagens: 40,
+            prazo: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        };
+        assert!(
+            !super::pasta_remota_tem_arquivo(
+                "Vazia".into(),
+                "",
+                &Filtro::default(),
+                &mut listar,
+                &mut folgado
+            )
+            .await
+        );
+    }
+
+    #[test]
+    fn falha_ao_ler_as_contas_nao_muda_as_regras_do_cofre() {
+        use super::provedor_para_as_regras;
+        let falha = || Err(crate::error::AppError::new("config dump falhou"));
+        let onedrive = Some("onedrive".to_string());
+        // Leitura boa manda.
+        assert_eq!(
+            provedor_para_as_regras(Ok(onedrive.clone()), None, None).unwrap(),
+            onedrive
+        );
+        // Falha: vale a última leitura boa…
+        assert_eq!(
+            provedor_para_as_regras(falha(), onedrive.clone(), None).unwrap(),
+            onedrive
+        );
+        // …ou o que a última rodada boa aplicou.
+        let com_cofre = "- /.brisasync-lixeira/**\n- /Cofre Pessoal/**\n- /Cofre Pessoal\n- /Personal Vault/**\n- /Personal Vault";
+        assert_eq!(
+            provedor_para_as_regras(falha(), None, Some(com_cofre)).unwrap(),
+            onedrive
+        );
+        assert_eq!(
+            provedor_para_as_regras(falha(), None, Some("- /.brisasync-lixeira/**")).unwrap(),
+            None
+        );
+        // Sem nenhuma referência, a rodada não começa com regras inventadas.
+        assert!(provedor_para_as_regras(falha(), None, None).is_err());
+    }
+
+    #[test]
+    fn nome_da_sessao_segue_o_do_rclone() {
+        use super::nome_da_sessao_do_bisync;
+        // Nomes conferidos nos arquivos que o rclone 1.75 cria no workdir.
+        assert_eq!(
+            nome_da_sessao_do_bisync("/tmp/r1", "/tmp/Ação x[1]:é?*/l"),
+            "tmp_r1..tmp_Ação_x[1]_é___l"
+        );
+        assert_eq!(
+            nome_da_sessao_do_bisync("gd:Docs/Sub", "/home/ana/Docs"),
+            "gd_Docs_Sub..home_ana_Docs"
+        );
+        assert_eq!(nome_da_sessao_do_bisync("gd:", "/home/a"), "gd_..home_a");
+    }
+
+    #[test]
+    fn caminhos_longos_demais_sao_recusados_com_mensagem_clara() {
+        use super::{nome_da_sessao_do_bisync, validar_tamanho_da_sessao, MAIOR_SESSAO_DO_BISYNC};
+        let curto = format!("/home/{}", "a".repeat(10));
+        assert!(validar_tamanho_da_sessao("gd:Docs", &curto).is_ok());
+        // Exatamente no limite passa; um byte a mais não.
+        let base = nome_da_sessao_do_bisync("gd:Docs", "/x").len();
+        let no_limite = format!("/x{}", "b".repeat(MAIOR_SESSAO_DO_BISYNC - base));
+        assert_eq!(
+            nome_da_sessao_do_bisync("gd:Docs", &no_limite).len(),
+            MAIOR_SESSAO_DO_BISYNC
+        );
+        assert!(validar_tamanho_da_sessao("gd:Docs", &no_limite).is_ok());
+        let erro = validar_tamanho_da_sessao("gd:Docs", &format!("{no_limite}b")).unwrap_err();
+        assert_eq!(erro.code.as_deref(), Some("caminhos_longos"));
+        assert!(!erro.message.contains("lock"));
     }
 }

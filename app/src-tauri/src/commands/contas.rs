@@ -635,16 +635,38 @@ pub fn cancel_authorization() {
     crate::login_comum::cancelar();
 }
 
+/// Por quanto tempo uma cota lida com sucesso vale sem nova consulta à API.
+/// A cota muda devagar; consultar a cada atualização da tela gastava a cota da
+/// API do provedor e dividia o limite de pedidos com a sincronização.
+const VALIDADE_DA_COTA_MS: u64 = 10 * 60 * 1000;
+
+pub(crate) fn cota_ainda_vale(lido_em: Option<u64>, agora_ms: u64) -> bool {
+    lido_em.is_some_and(|lido| agora_ms.saturating_sub(lido) < VALIDADE_DA_COTA_MS)
+}
+
 #[tauri::command]
-pub async fn account_usage(state: State<'_, AppState>) -> AppResult<Vec<AccountUsage>> {
+pub async fn account_usage(
+    state: State<'_, AppState>,
+    forcar: Option<bool>,
+) -> AppResult<Vec<AccountUsage>> {
     let accounts = list_accounts_inner(&state).await?;
     if accounts.is_empty() {
         return Ok(Vec::new());
     }
-    state.rclone.ensure().await?;
 
+    let forcar = forcar.unwrap_or(false);
     let mut usages = Vec::new();
     for account in accounts {
+        if !forcar {
+            let lido_em = state.usage_lido_em.lock().await.get(&account.name).copied();
+            if cota_ainda_vale(lido_em, now_ms()) {
+                if let Some(guardada) = state.usage.lock().await.get(&account.name).cloned() {
+                    usages.push(guardada);
+                    continue;
+                }
+            }
+        }
+        state.rclone.ensure().await?;
         let lido = ler_cota(&state, &account.name).await;
         let usage = match lido {
             Ok((total, used, free)) => {
@@ -663,6 +685,11 @@ pub async fn account_usage(state: State<'_, AppState>) -> AppResult<Vec<AccountU
                     .lock()
                     .await
                     .insert(account.name.clone(), usage.clone());
+                state
+                    .usage_lido_em
+                    .lock()
+                    .await
+                    .insert(account.name.clone(), now_ms());
                 usage
             }
             Err(error) => {
@@ -1001,5 +1028,19 @@ mod tests {
             normalizar_url_nextcloud("https://nuvem.exemplo.com/remote.php/dav/files/ana", "ana")
                 .expect("dav");
         assert_eq!(url, "https://nuvem.exemplo.com/remote.php/dav/files/ana");
+    }
+}
+
+#[cfg(test)]
+mod testes_da_cota {
+    use super::cota_ainda_vale;
+
+    #[test]
+    fn cota_lida_ha_pouco_nao_e_consultada_de_novo() {
+        let agora = 100_000_000;
+        assert!(!cota_ainda_vale(None, agora));
+        assert!(cota_ainda_vale(Some(agora - 60_000), agora));
+        assert!(cota_ainda_vale(Some(agora - 9 * 60_000), agora));
+        assert!(!cota_ainda_vale(Some(agora - 10 * 60_000), agora));
     }
 }

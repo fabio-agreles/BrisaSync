@@ -532,7 +532,7 @@ export default function App() {
               activity={activity}
               usage={usage}
               emails={emails}
-              onRefreshUsage={() => void refreshUsage()}
+              onRefreshUsage={() => void refreshUsage(true)}
               onSyncAll={() => void syncAll()}
               onTogglePause={() => void togglePause()}
               onPauseFor={(mins) => void pauseFor(mins)}

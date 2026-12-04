@@ -1,8 +1,9 @@
 import { useState } from "react";
+import { ask } from "@tauri-apps/plugin-dialog";
 import { BETA, NOME, VERSAO } from "../../lib/marca";
 import { Doacoes } from "../../components/Doacoes";
 import { Icon } from "../../components/Icons";
-import { api, errorMessage } from "../../lib/bridge";
+import { api, errorCode, errorMessage, isDesktop } from "../../lib/bridge";
 import { useT } from "../../lib/i18n";
 import type { Settings, UpdateInfo } from "../../lib/types";
 
@@ -24,6 +25,33 @@ export function AbaSobre({
   const t = useT();
   const [procurandoAtualizacao, setProcurandoAtualizacao] = useState(false);
   const [baixandoAtualizacao, setBaixandoAtualizacao] = useState(false);
+
+  /** Baixa e instala. Com sincronização em andamento, pergunta antes de
+   * interrompê-la, como o "Sair" da bandeja. */
+  const instalar = async (info: UpdateInfo) => {
+    setBaixandoAtualizacao(true);
+    try {
+      let caminho: string;
+      try {
+        caminho = await api.installUpdate(info.assetUrl!, info.assetName!);
+      } catch (cause) {
+        if (errorCode(cause) !== "sincronizacao_ativa") throw cause;
+        const pergunta = t(
+          "Há uma sincronização em andamento. Atualizar agora interrompe a sincronização; ela recomeça quando o app abrir de novo. Continuar?",
+        );
+        const seguir = isDesktop
+          ? await ask(pergunta, { title: t("Atualizar agora?"), kind: "warning" })
+          : window.confirm(pergunta);
+        if (!seguir) return;
+        caminho = await api.installUpdate(info.assetUrl!, info.assetName!, true);
+      }
+      notify(t("Atualização baixada em {caminho}", { caminho }), "ok");
+    } catch (cause) {
+      notify(errorMessage(cause), "error");
+    } finally {
+      setBaixandoAtualizacao(false);
+    }
+  };
 
   return (
     <>
@@ -64,16 +92,7 @@ export function AbaSobre({
                   <button
                     className="btn sm primary"
                     disabled={baixandoAtualizacao}
-                    onClick={() => {
-                      setBaixandoAtualizacao(true);
-                      void api
-                        .installUpdate(atualizacao.assetUrl!, atualizacao.assetName!)
-                        .then((caminho) => {
-                          notify(t("Atualização baixada em {caminho}", { caminho }), "ok");
-                        })
-                        .catch((cause) => notify(errorMessage(cause), "error"))
-                        .finally(() => setBaixandoAtualizacao(false));
-                    }}
+                    onClick={() => void instalar(atualizacao)}
                   >
                     <Icon
                       name={baixandoAtualizacao ? "refresh" : "download"}
@@ -104,6 +123,8 @@ export function AbaSobre({
                   void api
                     .checkUpdate()
                     .then((info) => {
+                      // Só uma resposta de verdade do GitHub chega aqui: erro
+                      // HTTP vira exceção e a versão já achada continua na tela.
                       setAtualizacao(info);
                       notify(
                         info

@@ -64,6 +64,11 @@ struct Shared {
     watch_failed: Mutex<HashMap<PathBuf, Instant>>,
     /// Eventos recebidos durante a rodada de cada perfil.
     durante: Mutex<HashMap<String, Durante>>,
+    /// Pastas com mudança na nuvem ainda não atendida. O cursor de mudanças
+    /// avança por conta: se a pasta estava ocupada (ou na carência) quando a
+    /// consulta achou a mudança, ela fica guardada aqui em vez de se perder
+    /// até a próxima rodada por intervalo.
+    nuvem: Mutex<HashSet<String>>,
 }
 
 /// Uma pasta que passou a não poder ser observada em tempo real.
@@ -146,6 +151,25 @@ impl Shared {
             .lock()
             .ok()
             .and_then(|map| map.get(profile_id).map(Instant::elapsed))
+    }
+
+    fn marcar_nuvem(&self, profile_id: &str) {
+        if let Ok(mut nuvem) = self.nuvem.lock() {
+            nuvem.insert(profile_id.to_string());
+        }
+    }
+
+    fn tem_nuvem(&self, profile_id: &str) -> bool {
+        self.nuvem
+            .lock()
+            .map(|nuvem| nuvem.contains(profile_id))
+            .unwrap_or(false)
+    }
+
+    fn take_nuvem(&self, profile_id: &str) {
+        if let Ok(mut nuvem) = self.nuvem.lock() {
+            nuvem.remove(profile_id);
+        }
     }
 
     fn note_attempt(&self, profile_id: &str) {
@@ -345,30 +369,72 @@ pub fn spawn(app: AppHandle) {
         crate::monitor::reparar_contas_em_segundo_plano(&app);
 
         let shared = Arc::new(Shared::default());
-        let callback_shared = shared.clone();
 
-        let mut watcher = match notify::recommended_watcher(move |result: notify::Result<Event>| {
-            if let Ok(event) = result {
-                handle_event(&callback_shared, event);
-            }
-        }) {
-            Ok(watcher) => watcher,
-            Err(error) => {
-                // Sem observador o app continua funcionando: o intervalo ainda
-                // sincroniza, só que sem a reação imediata às mudanças locais.
-                eprintln!("observador de arquivos indisponível: {error}");
-                return;
-            }
-        };
+        // Sem observador (cota de instâncias do inotify esgotada, por exemplo)
+        // o laço segue: a checagem da nuvem e o intervalo continuam valendo, e
+        // uma nova tentativa de criar o observador acontece a cada RETRY_WATCH.
+        let mut watcher = criar_observador(&shared);
+        let mut ultima_tentativa = Instant::now();
+        let mut avisado = false;
 
         let mut remote_watcher = crate::remote_changes::RemoteWatcher::default();
 
         loop {
             let state = app.state::<AppState>();
-            supervise(&app, &state, &shared, &mut watcher, &mut remote_watcher).await;
+            if watcher.is_none() && ultima_tentativa.elapsed() >= RETRY_WATCH {
+                ultima_tentativa = Instant::now();
+                watcher = criar_observador(&shared);
+                if watcher.is_some() {
+                    avisado = false;
+                    // O observador novo começa sem pasta nenhuma.
+                    if let Ok(mut watched) = shared.watched.lock() {
+                        watched.clear();
+                    }
+                    if let Ok(mut falhas) = shared.watch_failed.lock() {
+                        falhas.clear();
+                    }
+                }
+            }
+            if watcher.is_none() && !avisado {
+                avisado = true;
+                avisar_sem_observador(&state).await;
+            }
+            supervise(&app, &state, &shared, watcher.as_mut(), &mut remote_watcher).await;
             tokio::time::sleep(TICK).await;
         }
     });
+}
+
+fn criar_observador(shared: &Arc<Shared>) -> Option<notify::RecommendedWatcher> {
+    let callback_shared = shared.clone();
+    match notify::recommended_watcher(move |result: notify::Result<Event>| {
+        if let Ok(event) = result {
+            handle_event(&callback_shared, event);
+        }
+    }) {
+        Ok(watcher) => Some(watcher),
+        Err(error) => {
+            eprintln!("observador de arquivos indisponível: {error}");
+            None
+        }
+    }
+}
+
+async fn avisar_sem_observador(state: &AppState) {
+    state
+        .push_activity(
+            "info",
+            crate::idioma::texto(
+                "Pastas sem acompanhamento em tempo real",
+                "Folders not watched in real time",
+            ),
+            crate::idioma::texto(
+                "O sistema recusou o observador de arquivos (limite de instâncias do inotify, fs.inotify.max_user_instances). A sincronização automática continua pelo intervalo e pela checagem da nuvem; o app tenta observar de novo a cada 10 minutos.",
+                "The system refused the file watcher (inotify instance limit, fs.inotify.max_user_instances). Automatic sync continues by interval and cloud checks; the app retries watching every 10 minutes.",
+            ),
+            None,
+        )
+        .await;
 }
 
 /// Explica na atividade por que a pasta deixou de reagir na hora às mudanças
@@ -413,7 +479,7 @@ async fn supervise<W: Watcher + ?Sized>(
     app: &AppHandle,
     state: &AppState,
     shared: &Shared,
-    watcher: &mut W,
+    mut watcher: Option<&mut W>,
     remote_watcher: &mut crate::remote_changes::RemoteWatcher,
 ) {
     if state.paused.load(Ordering::SeqCst) {
@@ -425,7 +491,9 @@ async fn supervise<W: Watcher + ?Sized>(
     if !settings.auto_sync {
         shared.clear_dirty();
         // Sem sincronização automática não há motivo para observar pastas.
-        let _ = sync_watches(watcher, shared, &HashMap::new());
+        if let Some(watcher) = watcher.as_deref_mut() {
+            let _ = sync_watches(watcher, shared, &HashMap::new());
+        }
         return;
     }
 
@@ -455,9 +523,14 @@ async fn supervise<W: Watcher + ?Sized>(
             path.is_dir().then(|| (path, profile.id.clone()))
         })
         .collect();
-    for falha in sync_watches(watcher, shared, &wanted) {
-        avisar_falha_de_watch(state, &falha).await;
+    if let Some(watcher) = watcher {
+        for falha in sync_watches(watcher, shared, &wanted) {
+            avisar_falha_de_watch(state, &falha).await;
+        }
     }
+    // Em preparação (listagem, conferência dos lados) conta como ocupada: a
+    // preparação de uma pasta roda à parte e não segura as outras.
+    let ocupadas: HashSet<String> = state.pastas_em_andamento().await.into_iter().collect();
 
     let interval = Duration::from_secs(settings.sync_interval_min.max(1) * 60);
 
@@ -474,7 +547,16 @@ async fn supervise<W: Watcher + ?Sized>(
         .iter()
         .filter(|profile| profile.enabled && !profile.deletes_blocked)
     {
-        if pending.contains(&profile.id) {
+        // Guardada antes de olhar se a pasta está ocupada: o cursor da conta
+        // já avançou, então esta é a única chance de não perder a mudança.
+        if changed_accounts
+            .get(&profile.account)
+            .is_some_and(|alcance| alcance.afeta(&profile.remote_path))
+        {
+            shared.marcar_nuvem(&profile.id);
+        }
+
+        if pending.contains(&profile.id) || ocupadas.contains(&profile.id) {
             shared.take_dirty(&profile.id);
             continue;
         }
@@ -501,45 +583,60 @@ async fn supervise<W: Watcher + ?Sized>(
             .unwrap_or(false);
         // Só a pasta que contém a mudança: um arquivo novo em outro canto da
         // conta não acorda todas as pastas dela.
-        let por_nuvem = changed_accounts
-            .get(&profile.account)
-            .is_some_and(|alcance| alcance.afeta(&profile.remote_path))
-            && ocioso >= COOLDOWN;
+        let por_nuvem = shared.tem_nuvem(&profile.id) && ocioso >= COOLDOWN;
 
         if !por_intervalo && !por_mudanca && !por_nuvem {
             continue;
         }
 
         shared.take_dirty(&profile.id);
+        shared.take_nuvem(&profile.id);
         shared.note_attempt(&profile.id);
 
-        if let Err(error) = start_profile_auto(state, &profile.id).await {
-            // Pausa que chegou durante a preparação não é falha da pasta.
-            if state.paused.load(Ordering::SeqCst) {
-                continue;
-            }
-            // Se o pedido nem chegou ao rclone, a pasta precisa mostrar o erro —
-            // senão o cartão continua “em dia” enquanto a atividade diz o contrário.
-            {
-                let mut profiles = state.profiles.lock().await;
-                if let Some(alvo) = profiles.iter_mut().find(|item| item.id == profile.id) {
-                    alvo.last_error = Some(error.to_string());
-                }
-                if let Err(erro) = state.save_profiles(&profiles) {
-                    eprintln!("autosync: não foi possível salvar as pastas: {erro}");
-                }
-            }
-            state
-                .push_activity(
-                    "error",
-                    crate::idioma::texto("Sincronização automática", "Automatic sync"),
-                    &format!("{}: {}", profile.local_path, error),
-                    Some(&profile.id),
-                )
-                .await;
-            let _ = app.emit("sync://changed", ());
+        // Cada pasta prepara a própria rodada em tarefa separada: a conferência
+        // de segurança de uma árvore lenta não atrasa as outras pastas.
+        let app = app.clone();
+        let id = profile.id.clone();
+        let local_path = profile.local_path.clone();
+        tauri::async_runtime::spawn(async move {
+            let state = app.state::<AppState>();
+            iniciar_automatica(&app, &state, &id, &local_path).await;
+        });
+    }
+}
+
+/// Uma rodada pedida pelo agendador. Erro vira aviso na pasta e na atividade.
+async fn iniciar_automatica(app: &AppHandle, state: &AppState, id: &str, local_path: &str) {
+    let Err(error) = start_profile_auto(state, id).await else {
+        return;
+    };
+    // Pausa que chegou durante a preparação não é falha da pasta, nem a pasta
+    // ter sido editada, desativada ou removida no meio do caminho.
+    if state.paused.load(Ordering::SeqCst)
+        || error.code.as_deref() == Some(crate::commands::PASTA_ALTERADA)
+    {
+        return;
+    }
+    // Se o pedido nem chegou ao rclone, a pasta precisa mostrar o erro —
+    // senão o cartão continua “em dia” enquanto a atividade diz o contrário.
+    {
+        let mut profiles = state.profiles.lock().await;
+        if let Some(alvo) = profiles.iter_mut().find(|item| item.id == id) {
+            alvo.last_error = Some(error.to_string());
+        }
+        if let Err(erro) = state.save_profiles(&profiles) {
+            eprintln!("autosync: não foi possível salvar as pastas: {erro}");
         }
     }
+    state
+        .push_activity(
+            "error",
+            crate::idioma::texto("Sincronização automática", "Automatic sync"),
+            &format!("{local_path}: {error}"),
+            Some(id),
+        )
+        .await;
+    let _ = app.emit("sync://changed", ());
 }
 
 #[cfg(test)]

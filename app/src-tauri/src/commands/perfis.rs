@@ -82,6 +82,10 @@ pub async fn create_profile(
 
     validar_pasta_local_permitida(&state, &input.local_path).await?;
     let remote_path = input.remote_path.trim().trim_matches('/').to_string();
+    super::sincronia::validar_tamanho_da_sessao(
+        &format!("{}:{}", input.account, remote_path),
+        &input.local_path,
+    )?;
     validar_sem_sobreposicao(
         &state,
         None,
@@ -117,9 +121,13 @@ pub async fn create_profile(
     };
 
     {
+        // Grava primeiro e só então troca a lista em memória: se o disco
+        // recusar, o agendador não pode enxergar uma pasta que não existe.
         let mut profiles = state.profiles.lock().await;
-        profiles.push(profile.clone());
-        state.save_profiles(&profiles)?;
+        let mut nova = profiles.clone();
+        nova.push(profile.clone());
+        state.save_profiles(&nova)?;
+        *profiles = nova;
     }
 
     state
@@ -193,6 +201,10 @@ pub async fn update_profile(
     };
     if revalidar {
         validar_pasta_local_permitida(&state, &profile.local_path).await?;
+        super::sincronia::validar_tamanho_da_sessao(
+            &format!("{}:{}", profile.account, remote_norm),
+            &profile.local_path,
+        )?;
         validar_sem_sobreposicao(
             &state,
             Some(profile.id.as_str()),
@@ -205,7 +217,9 @@ pub async fn update_profile(
 
     let (updated, desativou, mudou) = {
         let mut profiles = state.profiles.lock().await;
-        let stored = profiles
+        // Edita uma cópia e grava; a memória só muda se o disco aceitar.
+        let mut nova = profiles.clone();
+        let stored = nova
             .iter_mut()
             .find(|stored| stored.id == profile.id)
             .ok_or_else(|| AppError::new("pasta não encontrada"))?;
@@ -213,7 +227,8 @@ pub async fn update_profile(
         let estava_ativa = stored.enabled;
         let paths_changed = aplicar_edicao(stored, profile, &remote_norm);
         let updated = stored.clone();
-        state.save_profiles(&profiles)?;
+        state.save_profiles(&nova)?;
+        *profiles = nova;
         let desativou = estava_ativa && !updated.enabled;
         (updated, desativou, paths_changed)
     };
@@ -223,7 +238,8 @@ pub async fn update_profile(
     // conta, caminhos e pastas excluídas: a rodada em curso é da configuração
     // antiga.
     if desativou || mudou {
-        stop_profile_jobs(&state, &updated.id).await;
+        let falhas = stop_profile_jobs(&state, &updated.id).await;
+        super::sincronia::avisar_parada_pendente(&state, falhas, Some(&updated.id)).await;
     }
 
     let _ = app.emit("sync://changed", ());
@@ -238,12 +254,15 @@ pub async fn delete_profile(
 ) -> AppResult<()> {
     {
         let mut profiles = state.profiles.lock().await;
-        profiles.retain(|profile| profile.id != id);
-        state.save_profiles(&profiles)?;
+        let mut nova = profiles.clone();
+        nova.retain(|profile| profile.id != id);
+        state.save_profiles(&nova)?;
+        *profiles = nova;
     }
     // O cadastro sumiu; agora interrompe a sincronização que porventura esteja
     // rodando para essa pasta, senão o rclone continuaria enviando arquivos.
-    stop_profile_jobs(&state, &id).await;
+    let falhas = stop_profile_jobs(&state, &id).await;
+    super::sincronia::avisar_parada_pendente(&state, falhas, None).await;
     let _ = app.emit("sync://changed", ());
     Ok(())
 }

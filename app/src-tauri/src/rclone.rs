@@ -249,6 +249,16 @@ impl Rclone {
         })
     }
 
+    /// PID do daemon em execução, se houver.
+    pub async fn pid(&self) -> Option<u32> {
+        self.inner
+            .daemon
+            .lock()
+            .await
+            .as_ref()
+            .and_then(|daemon| daemon.child.id())
+    }
+
     pub async fn is_running(&self) -> bool {
         let mut guard = self.inner.daemon.lock().await;
         match guard.as_mut() {

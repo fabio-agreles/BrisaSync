@@ -26,6 +26,11 @@ pub fn spawn(app: AppHandle) {
 
 async fn tick(app: &AppHandle) {
     let state = app.state::<AppState>();
+    // Vale também com o app pausado: é justamente a pausa que costuma pedir
+    // a parada, e uma tarefa que não parou não pode ficar esquecida.
+    if state.rclone.is_running().await {
+        insistir_nas_paradas(app, &state).await;
+    }
     if !retomar_pausa_vencida(app, &state).await {
         set_status(
             app,
@@ -168,6 +173,10 @@ async fn reconciliar_jobs_orfaos(app: &AppHandle, state: &AppState) {
     }
     for (job_id, record) in pendentes {
         state.mark_job_done(job_id).await;
+        // O app já tinha pedido a parada: o daemon ter caído só a confirma.
+        if record.parada_pedida {
+            continue;
+        }
         {
             let mut profiles = state.profiles.lock().await;
             if let Some(profile) = profiles.iter_mut().find(|p| p.id == record.profile_id) {
@@ -197,6 +206,26 @@ async fn reconciliar_jobs_orfaos(app: &AppHandle, state: &AppState) {
     }
     let _ = app.emit("sync://changed", ());
     let _ = app.emit("sync://snapshot", snapshot(state).await);
+}
+
+/// Tarefas cuja parada o rclone ainda não confirmou: repete o pedido. Quando
+/// ele confirma (ou a tarefa já terminou), ela sai da lista de ativas sem que
+/// o resultado seja aplicado.
+async fn insistir_nas_paradas(app: &AppHandle, state: &AppState) {
+    let ids = state.paradas_pendentes().await;
+    if ids.is_empty() {
+        return;
+    }
+    let mut paradas = 0;
+    for id in ids {
+        if crate::commands::parar_tarefa(state, id).await {
+            paradas += 1;
+        }
+    }
+    if paradas > 0 {
+        let _ = app.emit("sync://changed", ());
+        let _ = app.emit("sync://snapshot", snapshot(state).await);
+    }
 }
 
 /// O que `job/status` disse de uma tarefa.
@@ -703,6 +732,7 @@ mod tests {
             manual: true,
             filtros: "- x/**".to_string(),
             escritas_locais: None,
+            parada_pedida: false,
             alvo: (alvo.0.to_string(), alvo.1.to_string()),
         }
     }

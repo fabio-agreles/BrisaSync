@@ -229,7 +229,10 @@ export function Folders({
                     pasta: profile.remotePath || profile.account,
                   })}
                   disabled={!profile.enabled}
-                  onClick={() => onSync(profile.id, profile.resyncNeeded)}
+                  // Só sincroniza: se a pasta precisa de resync, o backend faz o
+                  // resync com a trava de lado vazio. `true` aqui seria um
+                  // resync forçado, que pula essa conferência.
+                  onClick={() => onSync(profile.id, false)}
                 >
                   <Icon name="refresh" size={15} />
                 </button>

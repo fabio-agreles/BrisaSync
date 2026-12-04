@@ -2,6 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { api } from "../lib/bridge";
+import type { Account } from "../lib/types";
 import { Files } from "../views/Files";
 
 describe("Files: erro de listagem", () => {
@@ -23,5 +24,39 @@ describe("Files: erro de listagem", () => {
     );
     await waitFor(() => expect(screen.getByText(/a autorização da conta expirou/)).toBeInTheDocument());
     expect(screen.queryByText("Pasta vazia")).toBeNull();
+  });
+});
+
+describe("Files: troca de conta com listagem lenta", () => {
+  it("a resposta atrasada da conta anterior não substitui a lista atual", async () => {
+    const pendentes: Record<string, (lista: unknown) => void> = {};
+    vi.spyOn(api, "listRemote").mockImplementation(
+      (conta: string) => new Promise((resolve) => (pendentes[conta] = resolve as never)),
+    );
+    vi.spyOn(api, "folderSize").mockRejectedValue(new Error("x"));
+    const contas: Account[] = [
+      { name: "a", provider: "drive", label: "A", clientOrigem: "brisasync" },
+      { name: "b", provider: "drive", label: "B", clientOrigem: "brisasync" },
+    ];
+    const props = {
+      accounts: contas,
+      path: "",
+      onAccount: () => {},
+      onPath: () => {},
+      onAddAccount: () => {},
+      notify: () => {},
+    };
+    const { rerender } = render(<Files {...props} account="a" />);
+    await waitFor(() => expect(pendentes.a).toBeDefined());
+    rerender(<Files {...props} account="b" />);
+    await waitFor(() => expect(pendentes.b).toBeDefined());
+
+    pendentes.b([{ name: "da-conta-b.txt", path: "da-conta-b.txt", isDir: false, size: 1 }]);
+    expect(await screen.findByText("da-conta-b.txt")).toBeInTheDocument();
+    // A conta A responde por último: a lista exibida continua sendo a da B.
+    pendentes.a([{ name: "da-conta-a.txt", path: "da-conta-a.txt", isDir: false, size: 1 }]);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByText("da-conta-a.txt")).toBeNull();
+    expect(screen.getByText("da-conta-b.txt")).toBeInTheDocument();
   });
 });

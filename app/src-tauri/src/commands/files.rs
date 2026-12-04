@@ -335,6 +335,60 @@ async fn existe_na_nuvem(state: &AppState, fs: &str, remote: &str, pasta: bool) 
     existe_no_stat(resposta, pasta)
 }
 
+/// O item de `operations/stat` (com hashes), ou `None` se não existe ou não
+/// deu para ler.
+async fn ler_stat(state: &AppState, fs: &str, remote: &str) -> Option<Value> {
+    let resposta = state
+        .rclone
+        .call(
+            "operations/stat",
+            json!({ "fs": fs, "remote": remote, "opt": { "showHash": true } }),
+            Duration::from_secs(30),
+        )
+        .await
+        .ok()?;
+    resposta.get("item").filter(|item| !item.is_null()).cloned()
+}
+
+/// O original continua igual à cópia de segurança? Mesmo tamanho e, se houver
+/// um hash em comum, mesmo hash; sem hash, mesma data de modificação. Faltando
+/// qualquer um dos dois, ou na dúvida, não.
+pub(crate) fn original_igual_a_copia(original: Option<&Value>, copia: Option<&Value>) -> bool {
+    let (Some(original), Some(copia)) = (original, copia) else {
+        return false;
+    };
+    let arquivo = |item: &Value| !item.get("IsDir").and_then(Value::as_bool).unwrap_or(false);
+    let tamanho = |item: &Value| item.get("Size").and_then(Value::as_i64);
+    if !arquivo(original) || !arquivo(copia) {
+        return false;
+    }
+    match (tamanho(original), tamanho(copia)) {
+        (Some(a), Some(b)) if a == b && a >= 0 => {}
+        _ => return false,
+    }
+    let hashes = |item: &Value| item.get("Hashes").and_then(Value::as_object).cloned();
+    if let (Some(a), Some(b)) = (hashes(original), hashes(copia)) {
+        let comuns: Vec<_> = a
+            .iter()
+            .filter_map(|(tipo, valor)| {
+                let outro = b.get(tipo)?.as_str()?;
+                let valor = valor.as_str()?;
+                (!valor.is_empty() && !outro.is_empty()).then_some(valor == outro)
+            })
+            .collect();
+        if !comuns.is_empty() {
+            return comuns.iter().all(|&igual| igual);
+        }
+    }
+    match (
+        original.get("ModTime").and_then(Value::as_str),
+        copia.get("ModTime").and_then(Value::as_str),
+    ) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
 /// Pasta de segurança do `sync/copy`: irmã do destino (nunca dentro dele, o
 /// rclone recusa `BackupDir` sobreposto) e na mesma conta, para que os arquivos
 /// substituídos sejam movidos em vez de apagados.
@@ -406,6 +460,7 @@ pub async fn upload_file(
         // sumia sem cópia). Só sobrescreve quando o usuário confirma, e mesmo
         // assim a versão anterior é preservada com sufixo `.anterior-…`.
         let conta_fs = format!("{account}:");
+        let mut anterior = None;
         if existe_na_nuvem(&state, &conta_fs, &remote_path, false).await? {
             if !overwrite.unwrap_or(false) {
                 return Err(AppError::com_codigo(
@@ -413,23 +468,29 @@ pub async fn upload_file(
                     format!("já existe \"{name}\" nessa pasta da nuvem"),
                 ));
             }
-            let anterior = format!("{remote_path}.anterior-{}", now_ms());
+            // A versão atual é *copiada* para `.anterior-…` (no servidor,
+            // quando o provedor permite) e o original fica no lugar até o
+            // envio novo terminar. Antes ela era movida primeiro: se o envio
+            // falhasse, o caminho original ficava vazio e uma sincronização
+            // bidirecional podia propagar o sumiço.
+            let copia = format!("{remote_path}.anterior-{}", now_ms());
             state
                 .rclone
                 .call(
-                    "operations/movefile",
+                    "operations/copyfile",
                     json!({
                         "srcFs": conta_fs,
                         "srcRemote": remote_path,
                         "dstFs": conta_fs,
-                        "dstRemote": anterior
+                        "dstRemote": copia
                     }),
-                    Duration::from_secs(120),
+                    Duration::from_secs(3600),
                 )
                 .await?;
+            anterior = Some(copia);
         }
 
-        state
+        let envio = state
             .rclone
             .call(
                 "operations/copyfile",
@@ -441,7 +502,33 @@ pub async fn upload_file(
                 }),
                 Duration::from_secs(3600),
             )
-            .await?;
+            .await;
+        if let Err(erro) = envio {
+            let Some(copia) = anterior else {
+                return Err(erro);
+            };
+            // Uma falha no envio não garante que o original ficou como estava:
+            // o rclone pode ter gravado direto no destino e apagado o objeto
+            // quando a verificação falhou. A cópia só sai se o original ainda
+            // existe e é comprovadamente igual a ela; em qualquer dúvida, fica.
+            let original = ler_stat(&state, &conta_fs, &remote_path).await;
+            let guardada = ler_stat(&state, &conta_fs, &copia).await;
+            if original_igual_a_copia(original.as_ref(), guardada.as_ref()) {
+                let _ = state
+                    .rclone
+                    .call(
+                        "operations/deletefile",
+                        json!({ "fs": conta_fs, "remote": copia }),
+                        Duration::from_secs(60),
+                    )
+                    .await;
+                return Err(erro);
+            }
+            return Err(AppError::new(crate::idioma::escolhe(
+                format!("{erro}. A versão anterior está guardada em {account}:{copia}."),
+                format!("{erro}. The previous version is kept at {account}:{copia}."),
+            )));
+        }
     }
 
     state
@@ -1465,5 +1552,53 @@ mod tests {
 
         assert_eq!(found.len(), 1);
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod testes_da_copia_de_seguranca {
+    use super::original_igual_a_copia;
+    use serde_json::json;
+
+    #[test]
+    fn copia_so_sai_com_o_original_comprovadamente_igual() {
+        let item = |size: i64, md5: &str, mod_time: &str| json!({"IsDir": false, "Size": size, "Hashes": {"md5": md5}, "ModTime": mod_time});
+        let copia = item(10, "abc", "2026-01-01T00:00:00Z");
+        // Original sumiu (o rclone apagou o destino após a verificação falhar).
+        assert!(!original_igual_a_copia(None, Some(&copia)));
+        // Original gravado pela metade ou com outro conteúdo.
+        assert!(!original_igual_a_copia(
+            Some(&item(4, "abc", "x")),
+            Some(&copia)
+        ));
+        assert!(!original_igual_a_copia(
+            Some(&item(10, "def", "2026-01-01T00:00:00Z")),
+            Some(&copia)
+        ));
+        // Igual de fato: a cópia pode sair.
+        assert!(original_igual_a_copia(
+            Some(&item(10, "abc", "2026-05-05T00:00:00Z")),
+            Some(&copia)
+        ));
+        // Sem hash em comum, vale a data; sem data, fica.
+        let sem_hash = |mod_time: Option<&str>| {
+            let mut v = json!({"IsDir": false, "Size": 10});
+            if let Some(m) = mod_time {
+                v["ModTime"] = json!(m);
+            }
+            v
+        };
+        assert!(original_igual_a_copia(
+            Some(&sem_hash(Some("t1"))),
+            Some(&sem_hash(Some("t1")))
+        ));
+        assert!(!original_igual_a_copia(
+            Some(&sem_hash(Some("t1"))),
+            Some(&sem_hash(Some("t2")))
+        ));
+        assert!(!original_igual_a_copia(
+            Some(&sem_hash(None)),
+            Some(&sem_hash(None))
+        ));
     }
 }

@@ -679,6 +679,9 @@ const EN: Record<string, string> = {
   Sobre: "About",
   "Atualizações": "Updates",
   "Atualizar agora": "Update now",
+  "Atualizar agora?": "Update now?",
+  "Há uma sincronização em andamento. Atualizar agora interrompe a sincronização; ela recomeça quando o app abrir de novo. Continuar?":
+    "A sync is in progress. Updating now interrupts it; it starts again when the app reopens. Continue?",
   "Baixando…": "Downloading…",
   "Atualização baixada em {caminho}": "Update downloaded to {caminho}",
   "A versão {versao} já está publicada.": "Version {versao} is already published.",
