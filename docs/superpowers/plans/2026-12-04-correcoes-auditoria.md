@@ -91,7 +91,7 @@ Legenda: **C** = confirmado no código; **C-lógica** = caminho confirmado, ocor
 
 ## Onda 0 — preparação (sequencial, agente único)
 
-### Tarefa 0: base limpa
+### Task 0: base limpa
 
 - [ ] **Passo 1:** o diretório de trabalho tem 22 arquivos alterados sem commit (correções do plano de 2026-12-02). Commitar esse estado em `melhorias/revisao` (o usuário decide a mensagem) **antes** de qualquer agente começar — senão as ondas paralelas misturam diffs.
 - [ ] **Passo 2:** criar worktree `../brisasync-auditoria` no branch novo `correcoes/auditoria-2026-12` (superpowers:using-git-worktrees).
@@ -103,7 +103,7 @@ Legenda: **C** = confirmado no código; **C-lógica** = caminho confirmado, ocor
 
 ## Onda 1 — backend independente (paralelo: T1, T2, T3, T4, T5, T6, T7)
 
-### Tarefa 1: perfis — sobreposição e validação de edição (A1.1, A1.9, parte de A1.17)
+### Task 1: perfis — sobreposição e validação de edição (A1.1, A1.9, parte de A1.17)
 
 **Arquivos:** Modificar `app/src-tauri/src/commands/perfis.rs:5-62, 69-131, 183-268`.
 
@@ -121,7 +121,7 @@ Legenda: **C** = confirmado no código; **C-lógica** = caminho confirmado, ocor
 - [ ] **Passo 4:** `cargo test testes_caminhos` → PASSA.
 - [ ] **Passo 5:** commit `perfis: sobreposição resolve symlink/.. e pasta nova; edição valida conta e caminho`.
 
-### Tarefa 2: contas — Nextcloud, cache do bisync, conexão concorrente, OneDrive, e-mails (A1.2, M7, B1, A1.5, A1.16, S3, A1.28)
+### Task 2: contas — Nextcloud, cache do bisync, conexão concorrente, OneDrive, e-mails (A1.2, M7, B1, A1.5, A1.16, S3, A1.28)
 
 **Arquivos:** Modificar `app/src-tauri/src/commands/contas.rs:107-146, 175-345, 450-600, 852-901`; `app/src-tauri/src/login_comum.rs:14-27` (só o comentário); `app/src-tauri/src/state.rs` (campo novo `conexao: tokio::sync::Mutex<()>` em `AppState`).
 
@@ -143,7 +143,7 @@ Legenda: **C** = confirmado no código; **C-lógica** = caminho confirmado, ocor
 - [ ] **Passo 4:** `cargo test contas` → PASSA.
 - [ ] **Passo 5:** commit `contas: Nextcloud local por host real, usuário codificado, limpeza do bisync com espaço, conexão única`.
 
-### Tarefa 3: daemon do rclone — porta, prontidão, parada graciosa, binário, geração (A1.4, A1.8-back, B12, S4-base)
+### Task 3: daemon do rclone — porta, prontidão, parada graciosa, binário, geração (A1.4, A1.8-back, B12, S4-base)
 
 **Arquivos:** Modificar `app/src-tauri/src/rclone.rs:151-169, 270-400, 404-482`.
 
@@ -163,7 +163,7 @@ Legenda: **C** = confirmado no código; **C-lógica** = caminho confirmado, ocor
 - [ ] **Passo 4:** `cargo test rclone::` (inclui `daemon_sobe_autenticado` com rclone real) → PASSA.
 - [ ] **Passo 5:** commit `rclone: porta escolhida pelo próprio daemon, prontidão validada, parada graciosa`.
 
-### Tarefa 4: mudanças remotas e token da Microsoft (A1.6, A2.2)
+### Task 4: mudanças remotas e token da Microsoft (A1.6, A2.2)
 
 **Arquivos:** Modificar `app/src-tauri/src/remote_changes.rs:277-433, 706-742`; `app/src-tauri/src/login_microsoft.rs:44-59`.
 
@@ -182,7 +182,7 @@ Legenda: **C** = confirmado no código; **C-lógica** = caminho confirmado, ocor
 - [ ] **Passo 4:** `cargo test remote_changes login_microsoft` → PASSA.
 - [ ] **Passo 5:** commit `mudanças remotas: esquece conta removida, grava refresh_token rotacionado, acorda a pasta de origem`.
 
-### Tarefa 5: autosync — filtros no observador, checagem remota fora do supervisor, eventos na preparação (A1.12, B8, M3, A2.4)
+### Task 5: autosync — filtros no observador, checagem remota fora do supervisor, eventos na preparação (A1.12, B8, M3, A2.4)
 
 **Arquivos:** Modificar `app/src-tauri/src/autosync.rs:84-120, 240-345, 495-570`.
 
@@ -202,7 +202,7 @@ Legenda: **C** = confirmado no código; **C-lógica** = caminho confirmado, ocor
 - [ ] **Passo 4:** `cargo test autosync` → PASSA.
 - [ ] **Passo 5:** commit `autosync: observador respeita filtros, checagem da nuvem não segura o agendador`.
 
-### Tarefa 6: sincronia — retomar, contagem fora do executor, pastas protegidas, travas, glob, regras, poda (A1.13-back, M4, S2, M5-trava, A1.24, B9, A1.17-nuvem)
+### Task 6: sincronia — retomar, contagem fora do executor, pastas protegidas, travas, glob, regras, poda (A1.13-back, M4, S2, M5-trava, A1.24, B9, A1.17-nuvem)
 
 **Arquivos:** Modificar `app/src-tauri/src/commands/sincronia.rs:85-139, 326-383, 870-1010, 1140-1160, 1407-1462, 1557-1614`; `app/src-tauri/src/filtro.rs:180-275`.
 
@@ -228,7 +228,7 @@ Legenda: **C** = confirmado no código; **C-lógica** = caminho confirmado, ocor
 - [ ] **Passo 4:** `cargo test sincronia filtro` → PASSA.
 - [ ] **Passo 5:** commit `sincronia: retomada em segundo plano sem pastas barradas, contagem fora do executor, travas e pastas protegidas mais seguras`.
 
-### Tarefa 7: arquivos, conflitos e lixeira local — coordenação com o bisync (M1, A1.7-back, A1.20-back, A1.21, B7, A2.3, A1.17-local)
+### Task 7: arquivos, conflitos e lixeira local — coordenação com o bisync (M1, A1.7-back, A1.20-back, A1.21, B7, A2.3, A1.17-local)
 
 **Arquivos:** Modificar `app/src-tauri/src/commands/files.rs:300-600, 670-1010, 1100-1226`; `app/src-tauri/src/commands/mod.rs:57-69`.
 
@@ -257,7 +257,7 @@ Legenda: **C** = confirmado no código; **C-lógica** = caminho confirmado, ocor
 
 ## Onda 2 — backend dependente (paralelo: T8, T9; depois T1-passo-7)
 
-### Tarefa 8: sistema — saída, atualização, segredos, ajustes, estado, autostart (A1.8, A2.1/S6, B10, A1.29/B11, A1.30, A1.23, B9-salvar)
+### Task 8: sistema — saída, atualização, segredos, ajustes, estado, autostart (A1.8, A2.1/S6, B10, A1.29/B11, A1.30, A1.23, B9-salvar)
 
 **Arquivos:** Modificar `app/src-tauri/src/lib.rs:101-176`; `app/src-tauri/src/tray.rs:203-240`; `app/src-tauri/src/commands/system.rs:36-99, 370-405, 830-905`; `app/src-tauri/src/state.rs:455-540`; `app/src-tauri/src/autostart.rs:157-170`; `app/src-tauri/src/models.rs:29, 247-270, 316-317`.
 
@@ -280,7 +280,7 @@ Legenda: **C** = confirmado no código; **C-lógica** = caminho confirmado, ocor
 - [ ] **Passo 4:** `cargo test` (todo) → PASSA.
 - [ ] **Passo 5:** commit `sistema: sair pergunta e para com calma, atualização para antes de instalar e usa o proxy, segredos não vão ao webview`.
 
-### Tarefa 9: monitor, retentativas e jobs (A1.14, A1.15, M5, S4, A1.22-bandeja, A1.17-local agendada)
+### Task 9: monitor, retentativas e jobs (A1.14, A1.15, M5, S4, A1.22-bandeja, A1.17-local agendada)
 
 **Arquivos:** Modificar `app/src-tauri/src/monitor/mod.rs:60-170, 280-310, 405-440, 595-667`; `app/src-tauri/src/retry.rs:14-55`; `app/src-tauri/src/state.rs:200-310` (structs `JobRecord`/métodos de job — T8 não toca nessas linhas).
 
@@ -313,7 +313,7 @@ Legenda: **C** = confirmado no código; **C-lógica** = caminho confirmado, ocor
 
 ## Onda 3 — frontend (paralelo: T10, T11, T12) e mensagens (T13 depois)
 
-### Tarefa 10: i18n, formatação e aba Arquivos (A1.3, A1.27, A1.26, A1.10, A1.20-front, M1-front)
+### Task 10: i18n, formatação e aba Arquivos (A1.3, A1.27, A1.26, A1.10, A1.20-front, M1-front)
 
 **Arquivos:** `app/src/lib/i18n.ts:52-79`; `app/src/lib/format.ts:5-32`; `app/src/views/Files.tsx`; testes `app/src/__tests__/i18n.test.ts`, `format.test.ts`, `files-view.test.tsx`, `upload.test.tsx`.
 
@@ -329,7 +329,7 @@ Legenda: **C** = confirmado no código; **C-lógica** = caminho confirmado, ocor
 - [ ] **Passo 4:** mesmos testes → PASSA; `npm run i18n:check` → PASSA.
 - [ ] **Passo 5:** commit `arquivos: arrastar e soltar estável, toasts honestos, formatação corrigida`.
 
-### Tarefa 11: App e hooks — inicialização, eventos, ajustes, polling, atalhos (M6, A1.18, A1.19/M2, A1.25-atalhos, A1.11-perfil, A1.13-front, A2.5)
+### Task 11: App e hooks — inicialização, eventos, ajustes, polling, atalhos (M6, A1.18, A1.19/M2, A1.25-atalhos, A1.11-perfil, A1.13-front, A2.5)
 
 **Arquivos:** `app/src/App.tsx:172-310, 376-414`; `app/src/hooks/useEngineStatus.ts`; `app/src/hooks/useProfiles.ts`; `app/src/hooks/useUsage.ts`; teste novo `app/src/__tests__/app-eventos.test.tsx`.
 
@@ -348,7 +348,7 @@ Legenda: **C** = confirmado no código; **C-lógica** = caminho confirmado, ocor
 - [ ] **Passo 4:** `npx vitest run` → PASSA.
 - [ ] **Passo 5:** commit `app: abre mesmo sem rclone, ajustes sem corrida, menos varreduras e polling`.
 
-### Tarefa 12: telas e componentes (A1.22, B4, B5, A1.7-front, A1.11-telas, A1.25-menu, B2, B10-front, A2.5-front)
+### Task 12: telas e componentes (A1.22, B4, B5, A1.7-front, A1.11-telas, A1.25-menu, B2, B10-front, A2.5-front)
 
 **Arquivos:** `app/src/views/Dashboard.tsx`, `views/Conflicts.tsx`, `views/Folders.tsx`, `views/settings/AbaSincronizacao.tsx`, `AbaContas.tsx`, `AvancadoDropbox.tsx`, `components/TopBar.tsx`, `components/Sidebar.tsx`, `components/AddFolderModal.tsx`, `lib/estadoDaPasta.ts`; testes em `topbar.test.tsx`, `folders.test.tsx`, `settings.test.tsx`, `views.smoke.test.tsx`.
 
