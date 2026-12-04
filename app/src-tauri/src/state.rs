@@ -76,6 +76,8 @@ pub struct AppState {
     /// Quando cada cota foi lida da API (epoch ms), para não repetir a
     /// consulta a cada atualização da tela.
     pub usage_lido_em: Mutex<HashMap<String, u64>>,
+    /// Uma conexão de conta por vez (`connect_account`).
+    pub conexao: Mutex<()>,
 }
 
 impl AppState {
@@ -120,6 +122,7 @@ impl AppState {
             atualizacao: Mutex::new(None),
             provedores: Mutex::new(HashMap::new()),
             usage_lido_em: Mutex::new(HashMap::new()),
+            conexao: Mutex::new(()),
         }
     }
 

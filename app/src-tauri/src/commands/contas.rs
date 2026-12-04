@@ -122,27 +122,36 @@ pub(super) fn normalizar_url_nextcloud(raw_url: &str, user: &str) -> AppResult<S
         ));
     }
     if trimmed.contains("/remote.php/dav") {
-        Ok(trimmed.to_string())
-    } else {
-        Ok(format!("{trimmed}/remote.php/dav/files/{}/", user.trim()))
+        return Ok(trimmed.to_string());
     }
+    let mut url = reqwest::Url::parse(trimmed)
+        .map_err(|_| AppError::new("o endereço do Nextcloud não é válido"))?;
+    // O usuário vai como UM segmento do caminho: espaço, `#`, `?` e `/` são
+    // codificados em vez de quebrar (ou redirecionar) o endereço.
+    url.path_segments_mut()
+        .map_err(|_| AppError::new("o endereço do Nextcloud não é válido"))?
+        .pop_if_empty()
+        .extend(["remote.php", "dav", "files", user.trim(), ""]);
+    Ok(url.to_string())
 }
 
 /// `true` quando o host é a própria máquina — único caso em que http:// é
-/// tolerado para o Nextcloud, já que o tráfego não sai do computador.
+/// tolerado para o Nextcloud, já que o tráfego não sai do computador. Olha o
+/// host de verdade (e recusa `usuario@`): `http://localhost:80@evil.com` aponta
+/// para `evil.com`.
 fn endereco_local(url: &str) -> bool {
-    let resto = url
-        .strip_prefix("http://")
-        .or_else(|| url.strip_prefix("https://"))
-        .unwrap_or(url)
-        .to_ascii_lowercase();
-    resto == "localhost"
-        || resto.starts_with("localhost:")
-        || resto.starts_with("localhost/")
-        || resto == "127.0.0.1"
-        || resto.starts_with("127.0.0.1:")
-        || resto.starts_with("127.0.0.1/")
-        || resto.starts_with("[::1]")
+    use reqwest::Url;
+    let Ok(url) = Url::parse(url) else {
+        return false;
+    };
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    // `host_str` já vem normalizado pelo parser (`127.1` vira `127.0.0.1`).
+    matches!(
+        url.host_str().map(str::to_ascii_lowercase).as_deref(),
+        Some("localhost" | "127.0.0.1" | "[::1]")
+    )
 }
 
 /// Nome da conta nova. Nome digitado que já existe (de qualquer tipo) é
@@ -189,6 +198,11 @@ pub async fn connect_account(
         return Err(AppError::new("provedor não suportado nesta versão"));
     }
 
+    // Uma conexão por vez: o nome da conta é escolhido antes da autorização (que
+    // pode levar minutos) e a trava impede que duas conexões disputem o mesmo
+    // nome ou o mesmo navegador.
+    let _conexao = state.conexao.lock().await;
+
     state.rclone.ensure().await?;
 
     // A colisão de nome vale contra TODOS os remotes do rclone.conf (inclusive
@@ -199,8 +213,9 @@ pub async fn connect_account(
         .iter()
         .filter(|account| account.provider == provider)
         .count();
-    let account_name =
-        escolher_nome_da_conta(provider_label(&provider), name.trim(), do_provedor, &todos)?;
+    // Só para recusar cedo um nome digitado que já existe; o nome definitivo sai
+    // de novo, com o dump fresco, logo antes do `config/create`.
+    escolher_nome_da_conta(provider_label(&provider), name.trim(), do_provedor, &todos)?;
 
     // Contas Google podem ser autorizadas por um projeto OAuth do próprio
     // usuário: a cota de requisições passa a ser só dele, sem a fila mundial do
@@ -289,6 +304,18 @@ pub async fn connect_account(
         opcoes = json!({ "nonInteractive": true, "obscure": true });
     }
 
+    // A autorização demora: o `rclone.conf` pode ter mudado desde a primeira
+    // leitura. Relê e refaz a escolha — `config/create` com nome em uso
+    // sobrescreveria o remote de outra conta.
+    let dump = dump_da_configuracao(&state).await?;
+    let todos: Vec<String> = dump.keys().cloned().collect();
+    let do_provedor = contas_do_dump(dump)
+        .iter()
+        .filter(|account| account.provider == provider)
+        .count();
+    let account_name =
+        escolher_nome_da_conta(provider_label(&provider), name.trim(), do_provedor, &todos)?;
+
     state
         .rclone
         .call(
@@ -309,30 +336,23 @@ pub async fn connect_account(
         })?;
 
     if provider == "onedrive" {
-        // Sem isso a conta fica só com o token: listar ou sincronizar falha com
-        // "unable to get drive_id and drive_type".
+        // Sem `drive_id`, listar arquivos e sincronizar falham sempre. Um remote
+        // pela metade não pode ficar no `rclone.conf`: o próximo nome "OneDrive N"
+        // o pularia e a conta apareceria quebrada na lista.
         if let Err(error) = completar_onedrive(&state, &account_name).await {
             eprintln!("onedrive: não foi possível concluir a configuração: {error}");
-        }
-        // O `completar_onedrive` engole o erro (a conta pode ficar utilizável
-        // depois, na próxima sincronização). Aqui a checagem é explícita: sem
-        // `drive_id`, listar arquivos e sincronizar falham sempre.
-        let pronto = dump_da_configuracao(&state)
-            .await
-            .ok()
-            .and_then(|dump| dump.get(&account_name).cloned())
-            .map(|config| {
-                !config
-                    .get("drive_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .is_empty()
-            })
-            .unwrap_or(false);
-        if !pronto {
-            return Err(AppError::new(
-                "a conta foi autorizada, mas não foi possível descobrir qual drive usar. Remova a conta em Visão geral → Contas e conecte de novo.",
-            ));
+            let _ = state
+                .rclone
+                .call(
+                    "config/delete",
+                    json!({ "name": account_name }),
+                    Duration::from_secs(20),
+                )
+                .await;
+            return Err(AppError::new(crate::idioma::texto(
+                "a conta foi autorizada, mas não foi possível descobrir qual drive usar. Tente conectar de novo.",
+                "the account was authorized, but the drive to use could not be determined. Try connecting again.",
+            )));
         }
     }
 
@@ -457,11 +477,13 @@ pub(crate) fn listagens_da_conta(
     conta: &str,
     todas: &[String],
 ) -> Vec<String> {
-    let prefixo = format!("{conta}_");
+    // O bisync troca espaço e `/ \ : ? *` por `_` nos nomes dos arquivos.
+    let prefixo = format!("{}_", super::sincronia::canonico_do_bisync(conta));
     let outros: Vec<String> = todas
         .iter()
-        .filter(|outra| outra.as_str() != conta && outra.starts_with(&prefixo))
-        .map(|outra| format!("{outra}_"))
+        .filter(|outra| outra.as_str() != conta)
+        .map(|outra| format!("{}_", super::sincronia::canonico_do_bisync(outra)))
+        .filter(|outro| outro.starts_with(&prefixo))
         .collect();
     arquivos
         .iter()
@@ -481,10 +503,6 @@ pub(crate) fn listagens_da_conta(
 pub async fn account_emails(state: State<'_, AppState>) -> AppResult<HashMap<String, String>> {
     static CACHE: OnceLock<Mutex<HashMap<String, (String, String)>>> = OnceLock::new();
     let dump = dump_da_configuracao(&state).await?;
-    // Sem par embutido (build sem `.env.oauth`), os campos vazios mandam o
-    // Google recusar — e aí a interface só não mostra e-mail.
-    let (id_do_app, segredo_do_app) = oauth::do_build().unwrap_or_default();
-
     let mut emails = HashMap::new();
     for (nome, config) in dump {
         let provider = config
@@ -522,21 +540,29 @@ pub async fn account_emails(state: State<'_, AppState>) -> AppResult<HashMap<Str
             }
         }
 
-        let client_id = config
-            .get("client_id")
-            .and_then(Value::as_str)
-            .filter(|valor| !valor.is_empty())
-            .unwrap_or(&id_do_app);
-        let client_secret = config
-            .get("client_secret")
-            .and_then(Value::as_str)
-            .filter(|valor| !valor.is_empty())
-            .unwrap_or(&segredo_do_app);
-
         let achado = if provider == "onedrive" {
-            email_do_onedrive(&token).await
+            // Só leitura: o token renovado não é gravado (quem grava é o rclone).
+            match email_do_onedrive(&token).await {
+                Some(email) => Some(email),
+                None => {
+                    let client_id = config
+                        .get("client_id")
+                        .and_then(Value::as_str)
+                        .filter(|valor| !valor.is_empty())
+                        .unwrap_or(crate::login_microsoft::CLIENTE);
+                    match crate::login_microsoft::renovar_token_json(&token, client_id).await {
+                        Some(novo) => email_do_onedrive(&novo).await,
+                        None => None,
+                    }
+                }
+            }
         } else {
-            crate::login_google::email_da_conta(&token, client_id, client_secret).await
+            // Mesma regra de `remote_changes::client_para_renovar`: sem
+            // `client_id` próprio gravado, o projeto embutido não é o que
+            // autorizou a conta e o Google recusaria a renovação.
+            let (client_id, client_secret) =
+                crate::remote_changes::client_para_renovar(&config).unwrap_or_default();
+            crate::login_google::email_da_conta(&token, &client_id, &client_secret).await
         };
 
         if let Some(email) = achado {
@@ -871,13 +897,13 @@ pub(crate) async fn completar_onedrive(state: &AppState, name: &str) -> AppResul
             .unwrap_or_default()
             .to_string();
         if estado.is_empty() {
-            return Ok(());
+            break;
         }
         let Some(opcao) = resposta.get("Option").filter(|opcao| !opcao.is_null()) else {
-            return Ok(());
+            break;
         };
         let Some(escolha) = resposta_para(opcao) else {
-            return Ok(());
+            break;
         };
         resposta = state
             .rclone
@@ -897,7 +923,19 @@ pub(crate) async fn completar_onedrive(state: &AppState, name: &str) -> AppResul
             )
             .await?;
     }
-    Ok(())
+
+    // Qualquer que tenha sido a saída do laço, o que vale é o resultado.
+    let pronto = dump_da_configuracao(state)
+        .await?
+        .get(name)
+        .and_then(|config| config.get("drive_id"))
+        .and_then(Value::as_str)
+        .is_some_and(|id| !id.is_empty());
+    if pronto {
+        Ok(())
+    } else {
+        Err(AppError::new("onedrive sem drive_id"))
+    }
 }
 
 /// Que resposta dar a cada pergunta da configuração do OneDrive.
@@ -1020,6 +1058,47 @@ mod tests {
         assert!(normalizar_url_nextcloud("http://localhost:8080", "ana").is_ok());
         assert!(normalizar_url_nextcloud("http://127.0.0.1", "ana").is_ok());
         assert!(endereco_local("http://[::1]:8080"));
+    }
+
+    #[test]
+    fn userinfo_nao_e_local() {
+        for url in [
+            "http://localhost:8080@evil.com",
+            "http://127.0.0.1:1@evil.com",
+            "http://[::1].evil.com",
+            "http://[::1]@evil.com",
+        ] {
+            assert!(normalizar_url_nextcloud(url, "ana").is_err(), "{url}");
+        }
+        assert!(normalizar_url_nextcloud("http://localhost:8080", "ana").is_ok());
+        assert!(normalizar_url_nextcloud("http://[::1]:8080/nc", "ana").is_ok());
+    }
+
+    #[test]
+    fn usuario_codificado() {
+        assert_eq!(
+            normalizar_url_nextcloud("https://nc.ex", "Ana Souza#1").unwrap(),
+            "https://nc.ex/remote.php/dav/files/Ana%20Souza%231/"
+        );
+    }
+
+    #[test]
+    fn listagens_com_espaco() {
+        let arquivos = vec!["Google_Drive_1_Docs..home_u_Docs.path1.lst".to_string()];
+        let todas = vec!["Google Drive 1".to_string()];
+        assert_eq!(
+            listagens_da_conta(&arquivos, "Google Drive 1", &todas),
+            arquivos
+        );
+        let arquivos = vec![
+            "Google_Drive_1_Docs..y.lst".to_string(),
+            "Google_Drive_10_X..y.lst".to_string(),
+        ];
+        let todas = vec!["Google Drive 1".to_string(), "Google Drive 10".to_string()];
+        assert_eq!(
+            listagens_da_conta(&arquivos, "Google Drive 1", &todas),
+            vec!["Google_Drive_1_Docs..y.lst".to_string()]
+        );
     }
 
     #[test]

@@ -13,8 +13,8 @@ pub(crate) const PRAZO_DO_NAVEGADOR: Duration = Duration::from_secs(600);
 
 /// Pedido de cancelamento da janela “aguardando autorização”.
 ///
-/// Só existe uma autorização por vez (a segunda conexão espera a trava do
-/// `connect_account`), então um sinal global basta: o laço local desiste na
+/// Só existe uma autorização por vez (a segunda conexão espera a trava
+/// `AppState::conexao` em `connect_account`), então um sinal global basta: o laço local desiste na
 /// hora em vez de deixar a pessoa esperando até o prazo acabar.
 static CANCELAR: AtomicBool = AtomicBool::new(false);
 
