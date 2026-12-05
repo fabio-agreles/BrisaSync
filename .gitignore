@@ -43,3 +43,15 @@ graphify-out/
 # Credenciais do projeto OAuth usadas no build (scripts/oauth-google.sh e
 # scripts/build-flatpak.sh). Mantido explícito para leitura rápida.
 /app/.env.oauth
+
+# Pacotes Arch gerados (o PKGBUILD fica versionado; o binário vai para a Release)
+*.pkg.tar.zst
+/packaging/arch/src/
+/packaging/arch/pkg/
+
+# Site BrisaSync (rc.1)
+/site/node_modules/
+/site/dist/
+/site/dist-build/
+.superpowers/
+/app/dist-capturas-*/

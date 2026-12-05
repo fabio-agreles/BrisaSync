@@ -1,0 +1,39 @@
+import { describe, expect, it } from "vitest";
+import { PACKAGES, RELEASE_BASE, VERSION, formatSize, rpmVersion } from "./release";
+
+describe("release", () => {
+  it("converte a versão para o formato rpm", () => {
+    expect(rpmVersion("1.2.0-rc.1")).toBe("1.2.0-0.rc.1");
+  });
+  it("formata tamanhos por idioma", () => {
+    expect(formatSize(34.2, "pt")).toBe("34,2 MB");
+    expect(formatSize(34.2, "en")).toBe("34.2 MB");
+  });
+  it("lista os pacotes na ordem esperada", () => {
+    expect(VERSION).toBe("1.2.0-rc.1");
+    expect(PACKAGES.map((p) => p.id)).toEqual(["exe", "deb", "rpm", "arch", "flatpak", "appimage"]);
+  });
+  it("usa os nomes de arquivo reais do release", () => {
+    const f = (id: string) => PACKAGES.find((p) => p.id === id)!.file;
+    expect(f("exe")).toBe("BrisaSync_1.2.0-rc.1_x64-setup.exe");
+    expect(f("deb")).toBe("BrisaSync_1.2.0-rc.1_amd64.deb");
+    expect(f("rpm")).toBe("BrisaSync-1.2.0-0.rc.1.x86_64.rpm");
+    expect(f("flatpak")).toBe("BrisaSync-v1.2.0-rc.1-x86_64.flatpak");
+    expect(f("appimage")).toBe("BrisaSync_1.2.0-rc.1_amd64.AppImage");
+  });
+  it("arch aponta para o PKGBUILD e usa makepkg", () => {
+    const arch = PACKAGES.find((p) => p.id === "arch")!;
+    expect(arch.href).toBe("https://github.com/fabio-agreles/BrisaSync/blob/main/packaging/arch/PKGBUILD");
+    expect(arch.cmd).toContain("makepkg -si");
+  });
+  it("os demais href começam por RELEASE_BASE", () => {
+    for (const p of PACKAGES.filter((p) => p.id !== "arch")) expect(p.href.startsWith(RELEASE_BASE)).toBe(true);
+  });
+  it("tamanhos e comando do exe", () => {
+    expect(PACKAGES.map((p) => p.sizeMB)).toEqual([23.6, 34.2, 34.2, 26.5, 24.1, 109.1]);
+    expect(PACKAGES[0].cmd).toBeNull();
+  });
+  it("nenhum campo contém beta", () => {
+    expect(JSON.stringify(PACKAGES).toLowerCase()).not.toContain("beta");
+  });
+});

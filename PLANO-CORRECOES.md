@@ -57,7 +57,7 @@ Resultado: 239 testes Rust e 39 de front; clippy, fmt, i18n e `git diff --check`
 
 ## Auditoria 2026-12-04 (Antigravity + OpenCode)
 
-Plano, verificação item a item e decisões: `docs/superpowers/plans/2026-12-04-correcoes-auditoria.md`.
+Plano, verificação item a item e decisões: `superpowers/plans/2026-12-04-correcoes-auditoria.md`.
 Branch `correcoes/auditoria-2026-12` (base `80f4a36`): 13 tarefas em 4 ondas, cada uma revisada
 por um agente independente, mais uma revisão final do branch inteiro e uma rodada de correção.
 Resultado: 313 testes Rust (antes 239) com o rclone 1.75.2 real, 88 testes de front (antes 39),
