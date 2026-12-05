@@ -156,10 +156,13 @@ pub async fn request(enable: bool) -> AppResult<bool> {
 
     // Desligar: o arquivo é nosso, então apagá-lo basta. O portal fica como
     // segunda tentativa caso o sandbox não deixe mexer no arquivo.
-    if let Some(path) = desktop_file() {
-        let _ = std::fs::remove_file(path);
-    }
-    if aguardar(false).await {
+    // Só um erro de verdade (permissão, sandbox) pula direto ao portal; "não
+    // existe" é o objetivo já cumprido.
+    let apagou = match desktop_file().map(std::fs::remove_file) {
+        Some(Err(erro)) => erro.kind() == std::io::ErrorKind::NotFound,
+        _ => true,
+    };
+    if apagou && aguardar(false).await {
         return Ok(false);
     }
 

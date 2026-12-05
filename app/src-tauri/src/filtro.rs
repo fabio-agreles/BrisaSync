@@ -132,8 +132,6 @@ fn compilar(exclui: bool, padrao: &str) -> (Regra, Option<SemPar>) {
 /// Confere uma regra de ignorar dos Ajustes (o padrão, sem o `- `) antes de
 /// salvá-la. O rclone recusa a lista inteira de filtros por uma regra com
 /// `[`/`]` ou `{`/`}` sem par — e aí nenhuma pasta sincroniza.
-// Chamada pelo `save_settings` (tarefa paralela); tirar o `allow` na junção.
-#[allow(dead_code)]
 pub(crate) fn validar_regra(regra: &str) -> Result<(), String> {
     let padrao = regra.trim();
     if padrao.is_empty() {

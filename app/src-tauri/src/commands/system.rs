@@ -35,7 +35,45 @@ pub async fn clear_activity(app: AppHandle, state: State<'_, AppState>) -> AppRe
 
 #[tauri::command]
 pub async fn get_settings(state: State<'_, AppState>) -> AppResult<Settings> {
-    Ok(state.settings.lock().await.clone())
+    Ok(mascarar(&*state.settings.lock().await))
+}
+
+/// Cópia dos ajustes para o webview: os segredos OAuth ficam no Rust, e a
+/// interface só descobre, pelas flags, que existe um gravado.
+fn mascarar(ajustes: &Settings) -> Settings {
+    let mut visto = ajustes.clone();
+    visto.drive_secret_salvo = !visto.drive_client_secret.is_empty();
+    visto.dropbox_secret_salvo = !visto.dropbox_client_secret.is_empty();
+    visto.drive_client_secret.clear();
+    visto.dropbox_client_secret.clear();
+    visto
+}
+
+/// Inverso de `mascarar` ao salvar: segredo vazio com a flag ligada significa
+/// "não mexi" e mantém o gravado; com a flag desligada, a pessoa o apagou.
+/// Um segredo digitado vale sempre. As flags guardadas refletem o resultado.
+fn mesclar_segredos(novo: &mut Settings, gravado: &Settings) {
+    if novo.drive_client_secret.is_empty() && novo.drive_secret_salvo {
+        novo.drive_client_secret = gravado.drive_client_secret.clone();
+    }
+    if novo.dropbox_client_secret.is_empty() && novo.dropbox_secret_salvo {
+        novo.dropbox_client_secret = gravado.dropbox_client_secret.clone();
+    }
+    novo.drive_secret_salvo = !novo.drive_client_secret.is_empty();
+    novo.dropbox_secret_salvo = !novo.dropbox_client_secret.is_empty();
+}
+
+/// Recusa regras de ignorar que o rclone rejeitaria (e aí nenhuma pasta
+/// sincroniza).
+fn validar_ajustes(novo: &Settings) -> AppResult<()> {
+    for regra in &novo.ignore_rules {
+        // Linhas em branco são descartadas na hora de montar o filtro.
+        if regra.trim().is_empty() {
+            continue;
+        }
+        crate::filtro::validar_regra(regra).map_err(AppError::new)?;
+    }
+    Ok(())
 }
 
 /// Recusa um limite de banda inválido, mas só quando o campo mudou: versões
@@ -67,16 +105,22 @@ pub(crate) fn reiniciar_por_proxy(mudou: bool, pendentes: usize) -> bool {
 pub async fn save_settings(
     app: AppHandle,
     state: State<'_, AppState>,
-    settings: Settings,
+    mut settings: Settings,
 ) -> AppResult<Settings> {
     {
         let mut stored = state.settings.lock().await;
         validar_limites(&stored, &settings)?;
+        // Só quando as regras mudaram: uma regra velha inválida já gravada não
+        // pode impedir de salvar os outros ajustes.
+        if stored.ignore_rules != settings.ignore_rules {
+            validar_ajustes(&settings)?;
+        }
         // Só quando o proxy mudou: um valor antigo inválido não pode impedir
         // de salvar os outros ajustes.
         if stored.proxy.trim() != settings.proxy.trim() {
             crate::rede::validar_proxy(&settings.proxy).map_err(AppError::new)?;
         }
+        mesclar_segredos(&mut settings, &stored);
         // Grava antes de trocar a memória: se o disco recusar, o agendador
         // continua com os ajustes que de fato estão salvos.
         state.save_settings(&settings)?;
@@ -95,7 +139,7 @@ pub async fn save_settings(
     crate::idioma::definir(&settings.language);
     crate::tray::aplicar_idioma(&app);
     let _ = app.emit("settings://changed", ());
-    Ok(settings)
+    Ok(mascarar(&settings))
 }
 
 #[tauri::command]
@@ -391,15 +435,6 @@ pub(super) fn montar_relatorio(ctx: &ContextoRelatorio<'_>) -> String {
     texto.push_str(&format!(
         "- regras de ignorar: {}\n",
         settings.ignore_rules.len()
-    ));
-    texto.push_str(&format!(
-        "- conversão de docs Google: {}, symlinks: {}\n",
-        if settings.docs_conversion {
-            "sim"
-        } else {
-            "não"
-        },
-        if settings.symlinks { "sim" } else { "não" }
     ));
     let credenciais = oauth::efetivas((&settings.drive_client_id, &settings.drive_client_secret));
     texto.push_str(&format!(
@@ -853,6 +888,39 @@ async fn parar_tudo_para_atualizar(state: &AppState, ja_instalada: bool) -> AppR
     Ok(())
 }
 
+/// Endereço do proxy de Ajustes como `Url` para o updater; sem esquema vale
+/// `http://`, como no resto do app. Vazio ou ilegível = sem proxy próprio.
+fn url_do_proxy(proxy: &str) -> Option<tauri::Url> {
+    let proxy = proxy.trim();
+    if proxy.is_empty() {
+        return None;
+    }
+    let endereco = if proxy.contains("://") {
+        proxy.to_string()
+    } else {
+        format!("http://{proxy}")
+    };
+    tauri::Url::parse(&endereco).ok()
+}
+
+/// Antes de o app sair: para as tarefas que ele disparou (prazo de 5 s, para
+/// não prender a saída com o rclone travado) e depois o rclone, com 3 s para
+/// ele terminar de gravar o estado do bisync.
+pub async fn parar_ao_sair(state: &AppState) {
+    let _ = tokio::time::timeout(
+        Duration::from_secs(5),
+        super::sincronia::stop_running_jobs(state),
+    )
+    .await;
+    // Teto também para a parada do daemon: sair durante uma subida lenta não
+    // pode passar do limite antigo de 5 s.
+    let _ = tokio::time::timeout(
+        Duration::from_secs(5),
+        state.rclone.stop_gracioso(Duration::from_secs(3)),
+    )
+    .await;
+}
+
 #[tauri::command]
 pub async fn install_update(
     app: AppHandle,
@@ -887,15 +955,27 @@ pub async fn install_update(
 
     if !autostart::in_flatpak() {
         use tauri_plugin_updater::UpdaterExt as _;
-        if let Ok(updater) = app.updater() {
+        // Com proxy em Ajustes, o updater (que tem o próprio cliente HTTP) o usa.
+        let proxy = state.settings.lock().await.proxy.trim().to_string();
+        let mut construtor = app.updater_builder();
+        if let Some(url) = url_do_proxy(&proxy) {
+            construtor = construtor.proxy(url);
+        }
+        if let Ok(updater) = construtor.build() {
             if let Ok(Some(update)) = updater.check().await {
-                update
-                    .download_and_install(|_, _| {}, || {})
-                    .await
-                    .map_err(|erro| {
-                        AppError::new(format!("falha ao instalar atualização: {erro}"))
-                    })?;
-                parar_tudo_para_atualizar(&state, true).await?;
+                // Para as rodadas antes de baixar e instalar: o instalador
+                // substitui o app, e um bisync no meio deixaria trava e listas
+                // pela metade.
+                let estava_pausado = state.paused.load(Ordering::SeqCst);
+                parar_tudo_para_atualizar(&state, false).await?;
+                if let Err(erro) = update.download_and_install(|_, _| {}, || {}).await {
+                    if !estava_pausado {
+                        state.paused.store(false, Ordering::SeqCst);
+                    }
+                    return Err(AppError::new(format!(
+                        "falha ao instalar atualização: {erro}"
+                    )));
+                }
                 app.restart();
             }
         }
@@ -1188,5 +1268,84 @@ mod testes_verificacao {
             assert_eq!(erro.code.as_deref(), Some("atualizacao_indisponivel"));
             assert!(erro.message.contains(&status.to_string()));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{mascarar, mesclar_segredos, url_do_proxy, validar_ajustes};
+    use crate::models::Settings;
+
+    #[test]
+    fn segredos_mascarados() {
+        let ajustes = Settings {
+            drive_client_secret: "gs".into(),
+            dropbox_client_secret: "ds".into(),
+            ..Settings::default()
+        };
+        let visto = mascarar(&ajustes);
+        assert!(visto.drive_client_secret.is_empty());
+        assert!(visto.dropbox_client_secret.is_empty());
+        assert!(visto.drive_secret_salvo && visto.dropbox_secret_salvo);
+        // O JSON que vai ao webview não carrega o segredo.
+        let json = serde_json::to_string(&visto).unwrap();
+        assert!(!json.contains("\"gs\"") && !json.contains("\"ds\""));
+        assert!(json.contains("driveSecretSalvo\":true"));
+        assert!(json.contains("dropboxSecretSalvo\":true"));
+
+        // Vazio com a flag ligada: mantém o gravado.
+        let mut novo = visto.clone();
+        mesclar_segredos(&mut novo, &ajustes);
+        assert_eq!(novo.drive_client_secret, "gs");
+        assert_eq!(novo.dropbox_client_secret, "ds");
+
+        // Flag desligada: a pessoa apagou o segredo.
+        let mut novo = visto.clone();
+        novo.drive_secret_salvo = false;
+        novo.dropbox_secret_salvo = false;
+        mesclar_segredos(&mut novo, &ajustes);
+        assert!(novo.drive_client_secret.is_empty());
+        assert!(novo.dropbox_client_secret.is_empty());
+
+        // Segredo novo digitado vale, com ou sem flag.
+        let mut novo = visto.clone();
+        novo.drive_client_secret = "outro".into();
+        mesclar_segredos(&mut novo, &ajustes);
+        assert_eq!(novo.drive_client_secret, "outro");
+    }
+
+    #[test]
+    fn regras_invalidas_nao_salvam() {
+        let ruim = Settings {
+            ignore_rules: vec!["[".into()],
+            ..Settings::default()
+        };
+        assert!(validar_ajustes(&ruim).is_err());
+        assert!(validar_ajustes(&Settings::default()).is_ok());
+    }
+
+    #[test]
+    fn settings_antigo_com_campos_removidos_ainda_le() {
+        let antigo =
+            r#"{"theme":"dark","docsConversion":true,"symlinks":true,"driveClientSecret":"x"}"#;
+        let ajustes: Settings = serde_json::from_str(antigo).expect("json antigo");
+        assert_eq!(ajustes.theme, "dark");
+        assert_eq!(ajustes.drive_client_secret, "x");
+        assert!(!ajustes.drive_secret_salvo && !ajustes.dropbox_secret_salvo);
+    }
+
+    #[test]
+    fn proxy_do_updater() {
+        assert_eq!(
+            url_do_proxy("host:3128").map(|u| u.to_string()),
+            Some("http://host:3128/".to_string())
+        );
+        assert!(url_do_proxy("").is_none());
+        assert!(url_do_proxy("   ").is_none());
+        assert!(url_do_proxy("http://[").is_none());
+        let u = url_do_proxy("http://user:pw@h:1").expect("url");
+        assert_eq!(u.username(), "user");
+        assert_eq!(u.password(), Some("pw"));
+        assert_eq!(u.host_str(), Some("h"));
     }
 }
