@@ -39,13 +39,13 @@ pub(super) async fn parametros_do_provedor(state: &AppState, provider: &str) -> 
         (false, false) => {
             if !id.ends_with(oauth::SUFIXO_CLIENT_ID) {
                 return Err(AppError::new(
-                    "o client_id do Google termina em .apps.googleusercontent.com — confira se colou o valor certo.",
+                    crate::idioma::texto("o client_id do Google termina em .apps.googleusercontent.com — confira se colou o valor certo.", "the Google client_id ends in .apps.googleusercontent.com — check that you pasted the right value."),
                 ));
             }
             Ok(json!({ "client_id": id, "client_secret": secret }))
         }
         _ => Err(AppError::new(
-            "preencha o client_id e o client_secret do Google — ou deixe os dois em branco para usar o projeto do BrisaSync.",
+            crate::idioma::texto("preencha o client_id e o client_secret do Google — ou deixe os dois em branco para usar o projeto do BrisaSync.", "fill in the Google client_id and client_secret — or leave both blank to use the BrisaSync project."),
         )),
     }
 }
@@ -67,11 +67,11 @@ async fn parametros_do_dropbox(state: &AppState) -> AppResult<Value> {
         (false, false) => match crate::login_dropbox::par_valido(&id, &secret) {
             Some((id, secret)) => Ok(json!({ "client_id": id, "client_secret": secret })),
             None => Err(AppError::new(
-                "o app key e o app secret do Dropbox não podem ter espaços — confira se colou só os valores.",
+                crate::idioma::texto("o app key e o app secret do Dropbox não podem ter espaços — confira se colou só os valores.", "the Dropbox app key and app secret cannot contain spaces — check that you pasted only the values."),
             )),
         },
         _ => Err(AppError::new(
-            "preencha o app key e o app secret do Dropbox — ou deixe os dois em branco para usar o app do BrisaSync.",
+            crate::idioma::texto("preencha o app key e o app secret do Dropbox — ou deixe os dois em branco para usar o app do BrisaSync.", "fill in the Dropbox app key and app secret — or leave both blank to use the BrisaSync app."),
         )),
     }
 }
@@ -109,27 +109,37 @@ pub(super) fn normalizar_url_nextcloud(raw_url: &str, user: &str) -> AppResult<S
     let eh_https = trimmed.starts_with("https://");
     let eh_http = trimmed.starts_with("http://");
     if !eh_https && !eh_http {
-        return Err(AppError::new(
+        return Err(AppError::new(crate::idioma::texto(
             "o endereço do Nextcloud precisa começar com https:// ou http://",
-        ));
+            "the Nextcloud address must start with https:// or http://",
+        )));
     }
     // Por http:// o usuário e a senha de aplicativo trafegam em texto puro. Só
     // toleramos isso para um servidor na própria máquina (desenvolvimento);
     // qualquer outro endereço precisa de https://.
     if eh_http && !endereco_local(trimmed) {
         return Err(AppError::new(
-            "use https:// no endereço do Nextcloud: por http:// o usuário e a senha de aplicativo trafegam sem proteção. http:// só é aceito para um servidor local (localhost).",
+            crate::idioma::texto("use https:// no endereço do Nextcloud: por http:// o usuário e a senha de aplicativo trafegam sem proteção. http:// só é aceito para um servidor local (localhost).", "use https:// in the Nextcloud address: over http:// the username and app password travel unprotected. http:// is only accepted for a local server (localhost)."),
         ));
     }
     if trimmed.contains("/remote.php/dav") {
         return Ok(trimmed.to_string());
     }
-    let mut url = reqwest::Url::parse(trimmed)
-        .map_err(|_| AppError::new("o endereço do Nextcloud não é válido"))?;
+    let mut url = reqwest::Url::parse(trimmed).map_err(|_| {
+        AppError::new(crate::idioma::texto(
+            "o endereço do Nextcloud não é válido",
+            "the Nextcloud address is not valid",
+        ))
+    })?;
     // O usuário vai como UM segmento do caminho: espaço, `#`, `?` e `/` são
     // codificados em vez de quebrar (ou redirecionar) o endereço.
     url.path_segments_mut()
-        .map_err(|_| AppError::new("o endereço do Nextcloud não é válido"))?
+        .map_err(|_| {
+            AppError::new(crate::idioma::texto(
+                "o endereço do Nextcloud não é válido",
+                "the Nextcloud address is not valid",
+            ))
+        })?
         .pop_if_empty()
         .extend(["remote.php", "dav", "files", user.trim(), ""]);
     Ok(url.to_string())
@@ -218,7 +228,10 @@ pub async fn connect_account(
         provider.as_str(),
         "drive" | "onedrive" | "dropbox" | "nextcloud"
     ) {
-        return Err(AppError::new("provedor não suportado nesta versão"));
+        return Err(AppError::new(crate::idioma::texto(
+            "provedor não suportado nesta versão",
+            "provider not supported in this version",
+        )));
     }
 
     // Uma conexão por vez: o nome da conta é escolhido antes da autorização (que
@@ -307,9 +320,10 @@ pub async fn connect_account(
         let nc_pass = pass.unwrap_or_default();
         let nc_url = url.unwrap_or_default();
         if nc_url.trim().is_empty() || nc_user.is_empty() || nc_pass.is_empty() {
-            return Err(AppError::new(
+            return Err(AppError::new(crate::idioma::texto(
                 "informe o endereço do servidor, usuário e senha de aplicativo do Nextcloud",
-            ));
+                "enter the Nextcloud server address, username and app password",
+            )));
         }
         let endpoint = normalizar_url_nextcloud(&nc_url, &nc_user)?;
         rclone_type = "webdav".to_string();
@@ -343,9 +357,11 @@ pub async fn connect_account(
         )
         .await
         .map_err(|error| {
-            AppError::new(format!(
+            AppError::new(crate::idioma::escolhe(format!(
                 "não foi possível conectar a conta. Autorize no navegador e tente novamente. ({error})"
-            ))
+            ), format!(
+                "could not connect the account. Authorize in the browser and try again. ({error})"
+            )))
         })?;
 
     if provider == "onedrive" {
@@ -376,7 +392,12 @@ pub async fn connect_account(
     let account = accounts
         .into_iter()
         .find(|account| account.name == account_name)
-        .ok_or_else(|| AppError::new("a conta não apareceu na configuração do rclone"))?;
+        .ok_or_else(|| {
+            AppError::new(crate::idioma::texto(
+                "a conta não apareceu na configuração do rclone",
+                "the account did not show up in the rclone configuration",
+            ))
+        })?;
 
     state
         .push_activity(
@@ -427,8 +448,9 @@ pub async fn delete_account(
             .map(|path| format!("“{path}”"))
             .collect::<Vec<_>>()
             .join(", ");
-        return Err(AppError::new(format!(
-            "remova antes a pasta {lista} — ela ainda usa esta conta."
+        return Err(AppError::new(crate::idioma::escolhe(
+            format!("remova antes a pasta {lista} — ela ainda usa esta conta."),
+            format!("first remove the folder {lista} — it still uses this account."),
         )));
     }
 
@@ -802,7 +824,12 @@ pub(super) async fn ler_cota(
             }
         }
     }
-    Err(ultimo.unwrap_or_else(|| AppError::new("não foi possível ler a cota")))
+    Err(ultimo.unwrap_or_else(|| {
+        AppError::new(crate::idioma::texto(
+            "não foi possível ler a cota",
+            "could not read the quota",
+        ))
+    }))
 }
 
 /// Conta OneDrive criada pelo fluxo antigo: sem `client_id` no `rclone.conf`, o
@@ -950,7 +977,10 @@ pub(crate) async fn completar_onedrive(state: &AppState, name: &str) -> AppResul
     if pronto {
         Ok(())
     } else {
-        Err(AppError::new("onedrive sem drive_id"))
+        Err(AppError::new(crate::idioma::texto(
+            "onedrive sem drive_id",
+            "OneDrive has no drive_id",
+        )))
     }
 }
 

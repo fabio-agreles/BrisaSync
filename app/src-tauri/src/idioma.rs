@@ -74,3 +74,113 @@ mod tests {
         definir("pt");
     }
 }
+
+/// Guarda: nenhuma mensagem de `AppError` pode ficar só em português.
+#[cfg(test)]
+mod guarda_mensagens {
+    use std::path::{Path, PathBuf};
+
+    /// Trechos que não são texto ao usuário (arquivo:trecho). Vazia de propósito.
+    const EXCECOES: &[&str] = &[];
+
+    fn fontes(dir: &Path, saida: &mut Vec<PathBuf>) {
+        for entrada in std::fs::read_dir(dir).unwrap().flatten() {
+            let caminho = entrada.path();
+            if caminho.is_dir() {
+                fontes(&caminho, saida);
+            } else if caminho.extension().is_some_and(|e| e == "rs") {
+                let nome = caminho.file_name().unwrap().to_string_lossy().to_string();
+                if !nome.starts_with("teste_") {
+                    saida.push(caminho);
+                }
+            }
+        }
+    }
+
+    /// Avança até a vírgula de nível 0 e devolve o que vem depois (sem espaços).
+    fn depois_da_virgula(s: &str) -> Option<&str> {
+        let mut nivel = 0i32;
+        let mut em_texto = false;
+        let mut anterior = ' ';
+        for (i, c) in s.char_indices() {
+            if em_texto {
+                if c == '"' && anterior != '\\' {
+                    em_texto = false;
+                }
+            } else {
+                match c {
+                    '"' => em_texto = true,
+                    '(' | '[' | '{' => nivel += 1,
+                    ')' | ']' | '}' => {
+                        nivel -= 1;
+                        if nivel < 0 {
+                            return None;
+                        }
+                    }
+                    ',' if nivel == 0 => return Some(s[i + 1..].trim_start()),
+                    _ => {}
+                }
+            }
+            anterior = if anterior == '\\' && c == '\\' {
+                ' '
+            } else {
+                c
+            };
+        }
+        None
+    }
+
+    fn mensagem_fixa(msg: &str) -> bool {
+        msg.starts_with('"')
+            || msg.starts_with("format!(")
+            || msg.starts_with("&format!(")
+            || msg.starts_with("String::from(\"")
+    }
+
+    #[test]
+    fn nenhum_apperror_fixo() {
+        let raiz = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut arquivos = Vec::new();
+        fontes(&raiz, &mut arquivos);
+        let mut achados = Vec::new();
+        for arquivo in arquivos {
+            let texto = std::fs::read_to_string(&arquivo).unwrap();
+            let corte = texto.find("#[cfg(test)]").unwrap_or(texto.len());
+            let codigo = &texto[..corte];
+            for (padrao, tem_codigo) in [("AppError::new(", false), ("com_codigo(", true)] {
+                for (pos, _) in codigo.match_indices(padrao) {
+                    if codigo[..pos].ends_with("fn ") {
+                        continue;
+                    }
+                    let resto = codigo[pos + padrao.len()..].trim_start();
+                    let msg = if tem_codigo {
+                        match depois_da_virgula(resto) {
+                            Some(m) => m,
+                            None => continue,
+                        }
+                    } else {
+                        resto
+                    };
+                    if mensagem_fixa(msg) {
+                        let linha = codigo[..pos].matches('\n').count() + 1;
+                        let nome = arquivo
+                            .strip_prefix(&raiz)
+                            .unwrap()
+                            .to_string_lossy()
+                            .replace('\\', "/");
+                        let marca = format!("{nome}:{linha}");
+                        if !EXCECOES.iter().any(|e| marca.starts_with(e)) {
+                            achados.push(marca);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            achados.is_empty(),
+            "{} mensagens de AppError sem idioma::texto/escolhe:\n{}",
+            achados.len(),
+            achados.join("\n")
+        );
+    }
+}

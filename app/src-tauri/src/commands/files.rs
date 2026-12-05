@@ -50,7 +50,12 @@ pub async fn list_remote(
         .find(|item| item.name == account)
     {
         Some(conta) => conta.provider,
-        None => return Err(AppError::new("conta não encontrada")),
+        None => {
+            return Err(AppError::new(crate::idioma::texto(
+                "conta não encontrada",
+                "account not found",
+            )))
+        }
     };
     state.rclone.ensure().await?;
 
@@ -519,14 +524,20 @@ pub async fn upload_file(
     let source = PathBuf::from(&local_path);
     let is_dir = source.is_dir();
     if !source.is_file() && !is_dir {
-        return Err(AppError::new(format!(
-            "arquivo ou pasta local não encontrado: {local_path}"
+        return Err(AppError::new(crate::idioma::escolhe(
+            format!("arquivo ou pasta local não encontrado: {local_path}"),
+            format!("local file or folder not found: {local_path}"),
         )));
     }
     let name = source
         .file_name()
         .map(|value| value.to_string_lossy().to_string())
-        .ok_or_else(|| AppError::new("nome de arquivo inválido"))?;
+        .ok_or_else(|| {
+            AppError::new(crate::idioma::texto(
+                "nome de arquivo inválido",
+                "invalid file name",
+            ))
+        })?;
 
     let remote_path = if remote_dir.trim_matches('/').is_empty() {
         name.clone()
@@ -555,7 +566,10 @@ pub async fn upload_file(
                 if !overwrite.unwrap_or(false) {
                     return Err(AppError::com_codigo(
                         "pasta_existe",
-                        format!("já existe a pasta \"{name}\" na nuvem"),
+                        crate::idioma::escolhe(
+                            format!("já existe a pasta \"{name}\" na nuvem"),
+                            format!("the folder \"{name}\" already exists in the cloud"),
+                        ),
                     ));
                 }
                 corpo["_config"] = json!({
@@ -570,7 +584,12 @@ pub async fn upload_file(
             let parent = source
                 .parent()
                 .map(|value| value.to_string_lossy().to_string())
-                .ok_or_else(|| AppError::new("arquivo sem pasta de origem"))?;
+                .ok_or_else(|| {
+                    AppError::new(crate::idioma::texto(
+                        "arquivo sem pasta de origem",
+                        "file has no source folder",
+                    ))
+                })?;
             let destination = remote_fs(&account, &remote_dir);
 
             // Já existe um arquivo com esse nome na nuvem? Sem esta checagem o upload
@@ -585,7 +604,10 @@ pub async fn upload_file(
                 if !overwrite.unwrap_or(false) {
                     return Err(AppError::com_codigo(
                         "arquivo_existe",
-                        format!("já existe \"{name}\" nessa pasta da nuvem"),
+                        crate::idioma::escolhe(
+                            format!("já existe \"{name}\" nessa pasta da nuvem"),
+                            format!("\"{name}\" already exists in that cloud folder"),
+                        ),
                     ));
                 }
                 // A versão atual é *copiada* para a lixeira da nuvem (no
@@ -720,8 +742,9 @@ pub async fn download_file(
 
     let target_dir = PathBuf::from(&local_dir);
     std::fs::create_dir_all(&target_dir).map_err(|error| {
-        AppError::new(format!(
-            "não foi possível criar a pasta {local_dir}: {error}"
+        AppError::new(crate::idioma::escolhe(
+            format!("não foi possível criar a pasta {local_dir}: {error}"),
+            format!("could not create the folder {local_dir}: {error}"),
         ))
     })?;
     let target = target_dir.join(&name);
@@ -729,9 +752,9 @@ pub async fn download_file(
         colisao_de_tipo(Some(true), false)?;
     }
     if target.exists() {
-        return Err(AppError::new(format!(
-            "já existe um arquivo em {}",
-            target.display()
+        return Err(AppError::new(crate::idioma::escolhe(
+            format!("já existe um arquivo em {}", target.display()),
+            format!("a file already exists at {}", target.display()),
         )));
     }
 
@@ -810,7 +833,10 @@ pub async fn resolve_conflict(
     path2: Option<String>,
 ) -> AppResult<Vec<Conflict>> {
     if !matches!(action.as_str(), "remote" | "local" | "both") {
-        return Err(AppError::new("ação de resolução inválida"));
+        return Err(AppError::new(crate::idioma::texto(
+            "ação de resolução inválida",
+            "invalid resolution action",
+        )));
     }
 
     let base = Path::new(&base_name);
@@ -821,11 +847,18 @@ pub async fn resolve_conflict(
             .unwrap_or(true)
         || base_name.contains(['/', '\\'])
     {
-        return Err(AppError::new("nome de arquivo inválido"));
+        return Err(AppError::new(crate::idioma::texto(
+            "nome de arquivo inválido",
+            "invalid file name",
+        )));
     }
 
-    let folder = std::fs::canonicalize(&local_folder)
-        .map_err(|_| AppError::new("a pasta local do conflito não existe mais"))?;
+    let folder = std::fs::canonicalize(&local_folder).map_err(|_| {
+        AppError::new(crate::idioma::texto(
+            "a pasta local do conflito não existe mais",
+            "the conflict's local folder no longer exists",
+        ))
+    })?;
 
     // Raiz canônica e remoto do perfil dono da pasta: o espelho na nuvem
     // precisa saber onde, dentro do remoto, fica a pasta do conflito.
@@ -840,7 +873,10 @@ pub async fn resolve_conflict(
                     .then(|| (profile.id.clone(), raiz, profile.remote()))
             })
             .ok_or_else(|| {
-                AppError::new("a pasta não pertence a nenhuma sincronização do BrisaSync")
+                AppError::new(crate::idioma::texto(
+                    "a pasta não pertence a nenhuma sincronização do BrisaSync",
+                    "the folder does not belong to any BrisaSync sync",
+                ))
             })?
     };
 
@@ -901,8 +937,11 @@ async fn resolver_com_a_pasta_reservada(
 ) -> AppResult<()> {
     let target = folder.join(base_name);
     if target.exists() {
-        return Err(AppError::new(format!(
-            "já existe \"{base_name}\" nesta pasta; mova ou renomeie antes de resolver"
+        return Err(AppError::new(crate::idioma::escolhe(
+            format!("já existe \"{base_name}\" nesta pasta; mova ou renomeie antes de resolver"),
+            format!(
+                "\"{base_name}\" already exists in this folder; move or rename it before resolving"
+            ),
         )));
     }
 
@@ -911,15 +950,23 @@ async fn resolver_com_a_pasta_reservada(
     // conflito pode ter sido criado por esta versão (`..path1`) ou por uma
     // anterior (`.conflict1`).
     let verify = |candidate: &Option<String>, lado: LadoDoConflito| -> AppResult<PathBuf> {
-        let raw = candidate
-            .as_ref()
-            .ok_or_else(|| AppError::new("a versão escolhida não está mais disponível"))?;
-        let path = std::fs::canonicalize(raw)
-            .map_err(|_| AppError::new("a versão escolhida não está mais disponível"))?;
+        let raw = candidate.as_ref().ok_or_else(|| {
+            AppError::new(crate::idioma::texto(
+                "a versão escolhida não está mais disponível",
+                "the chosen version is no longer available",
+            ))
+        })?;
+        let path = std::fs::canonicalize(raw).map_err(|_| {
+            AppError::new(crate::idioma::texto(
+                "a versão escolhida não está mais disponível",
+                "the chosen version is no longer available",
+            ))
+        })?;
         if path.parent() != Some(folder) {
-            return Err(AppError::new(
+            return Err(AppError::new(crate::idioma::texto(
                 "a versão escolhida não está na pasta esperada",
-            ));
+                "the chosen version is not in the expected folder",
+            )));
         }
         let name = path
             .file_name()
@@ -933,7 +980,10 @@ async fn resolver_com_a_pasta_reservada(
             name.ends_with(sufixo)
         });
         if !conhecido {
-            return Err(AppError::new("arquivo de conflito inesperado"));
+            return Err(AppError::new(crate::idioma::texto(
+                "arquivo de conflito inesperado",
+                "unexpected conflict file",
+            )));
         }
         Ok(path)
     };
@@ -1062,7 +1112,12 @@ pub(crate) fn plano_de_resolucao(
     path2: &str,
     variantes: (&str, &str),
 ) -> AppResult<Vec<Passo>> {
-    let indisponivel = || AppError::new("a versão escolhida não está mais disponível");
+    let indisponivel = || {
+        AppError::new(crate::idioma::texto(
+            "a versão escolhida não está mais disponível",
+            "the chosen version is no longer available",
+        ))
+    };
     let manter = |vencedora: &str, perdedora: &str| -> AppResult<Vec<Passo>> {
         if vencedora.is_empty() {
             return Err(indisponivel());
@@ -1094,7 +1149,10 @@ pub(crate) fn plano_de_resolucao(
                 },
             ])
         }
-        _ => Err(AppError::new("ação de resolução inválida")),
+        _ => Err(AppError::new(crate::idioma::texto(
+            "ação de resolução inválida",
+            "invalid resolution action",
+        ))),
     }
 }
 
@@ -1193,9 +1251,11 @@ pub(crate) async fn espelhar_na_nuvem(
                     )
                     .await?;
                 if !destino["item"].is_null() {
-                    return Err(AppError::new(format!(
+                    return Err(AppError::new(crate::idioma::escolhe(format!(
                         "já existe \"{para}\" na nuvem; a resolução não foi repetida lá"
-                    )));
+                    ), format!(
+                        "\"{para}\" already exists in the cloud; the resolution was not repeated there"
+                    ))));
                 }
                 state
                     .rclone
@@ -1450,25 +1510,42 @@ pub async fn list_trash(state: State<'_, AppState>) -> AppResult<Vec<TrashItem>>
 fn restaurar_da_lixeira(lixeira: &Path, id: &str, destino: &Path) -> AppResult<PathBuf> {
     let root = lixeira
         .canonicalize()
-        .map_err(|_| AppError::new("lixeira vazia"))?;
-    let candidate = root
-        .join(id)
-        .canonicalize()
-        .map_err(|_| AppError::new("item não encontrado na lixeira"))?;
+        .map_err(|_| AppError::new(crate::idioma::texto("lixeira vazia", "trash is empty")))?;
+    let candidate = root.join(id).canonicalize().map_err(|_| {
+        AppError::new(crate::idioma::texto(
+            "item não encontrado na lixeira",
+            "item not found in the trash",
+        ))
+    })?;
     if !candidate.starts_with(&root) || !candidate.is_file() {
-        return Err(AppError::new("caminho inválido na lixeira"));
+        return Err(AppError::new(crate::idioma::texto(
+            "caminho inválido na lixeira",
+            "invalid path in the trash",
+        )));
     }
     if !destino.is_dir() {
-        return Err(AppError::new("pasta de destino inválida"));
+        return Err(AppError::new(crate::idioma::texto(
+            "pasta de destino inválida",
+            "invalid destination folder",
+        )));
     }
     let file_name = candidate
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
-        .ok_or_else(|| AppError::new("nome de arquivo inválido"))?;
+        .ok_or_else(|| {
+            AppError::new(crate::idioma::texto(
+                "nome de arquivo inválido",
+                "invalid file name",
+            ))
+        })?;
     let target = unique_path(destino, &file_name)?;
     if std::fs::rename(&candidate, &target).is_err() {
-        std::fs::copy(&candidate, &target)
-            .map_err(|e| AppError::new(format!("não foi possível restaurar: {e}")))?;
+        std::fs::copy(&candidate, &target).map_err(|e| {
+            AppError::new(crate::idioma::escolhe(
+                format!("não foi possível restaurar: {e}"),
+                format!("could not restore: {e}"),
+            ))
+        })?;
         let _ = std::fs::remove_file(&candidate);
     }
     Ok(target)

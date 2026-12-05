@@ -266,10 +266,17 @@ pub fn reveal_path(path: String) -> AppResult<()> {
     // `explorer`) também abririam um endereço ou entenderiam `-algo` como opção.
     let alvo = std::path::Path::new(&path);
     if !alvo.is_absolute() || !alvo.exists() {
-        return Err(AppError::new(format!("caminho local inválido: {path}")));
+        return Err(AppError::new(crate::idioma::escolhe(
+            format!("caminho local inválido: {path}"),
+            format!("invalid local path: {path}"),
+        )));
     }
-    abrir_no_sistema(alvo)
-        .map_err(|error| AppError::new(format!("não foi possível abrir {path}: {error}")))?;
+    abrir_no_sistema(alvo).map_err(|error| {
+        AppError::new(crate::idioma::escolhe(
+            format!("não foi possível abrir {path}: {error}"),
+            format!("could not open {path}: {error}"),
+        ))
+    })?;
     Ok(())
 }
 
@@ -297,8 +304,12 @@ pub fn hide_window(app: AppHandle) {
 #[tauri::command]
 pub async fn open_config_folder(state: State<'_, AppState>) -> AppResult<String> {
     let path = state.dir.display().to_string();
-    abrir_no_sistema(&state.dir)
-        .map_err(|error| AppError::new(format!("não foi possível abrir {path}: {error}")))?;
+    abrir_no_sistema(&state.dir).map_err(|error| {
+        AppError::new(crate::idioma::escolhe(
+            format!("não foi possível abrir {path}: {error}"),
+            format!("could not open {path}: {error}"),
+        ))
+    })?;
     Ok(path)
 }
 
@@ -570,7 +581,10 @@ pub async fn check_update() -> AppResult<Option<UpdateInfo>> {
         .send()
         .await
         .map_err(|erro| {
-            AppError::new(format!("não foi possível consultar a atualização: {erro}"))
+            AppError::new(crate::idioma::escolhe(
+                format!("não foi possível consultar a atualização: {erro}"),
+                format!("could not check for the update: {erro}"),
+            ))
         })?;
 
     if !resposta.status().is_success() {
@@ -677,7 +691,10 @@ async fn verificar_assinatura(url: &str, file_name: &str, bytes: &[u8]) -> AppRe
 
     let sig_url = format!("{url}.sig");
     if !url_de_atualizacao_valida(&sig_url) {
-        return Err(AppError::new("endereço de assinatura não permitido"));
+        return Err(AppError::new(crate::idioma::texto(
+            "endereço de assinatura não permitido",
+            "signature address not allowed",
+        )));
     }
     let cliente = crate::rede::construtor()
         .timeout(Duration::from_secs(60))
@@ -691,19 +708,31 @@ async fn verificar_assinatura(url: &str, file_name: &str, bytes: &[u8]) -> AppRe
         )
         .send()
         .await
-        .map_err(|erro| AppError::new(format!("não foi possível baixar a assinatura: {erro}")))?;
+        .map_err(|erro| {
+            AppError::new(crate::idioma::escolhe(
+                format!("não foi possível baixar a assinatura: {erro}"),
+                format!("could not download the signature: {erro}"),
+            ))
+        })?;
     if !resposta.status().is_success() {
-        return Err(AppError::new(
+        return Err(AppError::new(crate::idioma::texto(
             "esta versão não tem assinatura publicada; instale pela página de versões",
-        ));
+            "this version has no published signature; install from the releases page",
+        )));
     }
-    let assinatura_texto = resposta
-        .text()
-        .await
-        .map_err(|erro| AppError::new(format!("erro ao ler a assinatura: {erro}")))?;
+    let assinatura_texto = resposta.text().await.map_err(|erro| {
+        AppError::new(crate::idioma::escolhe(
+            format!("erro ao ler a assinatura: {erro}"),
+            format!("error reading the signature: {erro}"),
+        ))
+    })?;
 
-    let chave = PublicKey::from_base64(CHAVE_PUBLICA_ATUALIZACAO)
-        .map_err(|erro| AppError::new(format!("chave pública inválida: {erro}")))?;
+    let chave = PublicKey::from_base64(CHAVE_PUBLICA_ATUALIZACAO).map_err(|erro| {
+        AppError::new(crate::idioma::escolhe(
+            format!("chave pública inválida: {erro}"),
+            format!("invalid public key: {erro}"),
+        ))
+    })?;
     // O `.sig` publicado é o texto minisign em base64 (como o updater do Tauri lê).
     let assinatura_texto = decodificar_assinatura(&assinatura_texto).map_err(|erro| {
         AppError::new(crate::idioma::escolhe(
@@ -718,7 +747,10 @@ async fn verificar_assinatura(url: &str, file_name: &str, bytes: &[u8]) -> AppRe
         ))
     })?;
     chave.verify(bytes, &assinatura, false).map_err(|_| {
-        AppError::new("a assinatura da atualização não confere; instalação cancelada")
+        AppError::new(crate::idioma::texto(
+            "a assinatura da atualização não confere; instalação cancelada",
+            "the update signature does not match; installation cancelled",
+        ))
     })?;
     // A assinatura vale para os bytes, mas não diz sozinha qual pacote é: sem esta
     // conferência, um pacote antigo (com assinatura válida) poderia ser trocado
@@ -943,14 +975,20 @@ pub async fn install_update(
         ));
     }
     if !url_de_atualizacao_valida(&url) {
-        return Err(AppError::new("endereço de atualização não permitido"));
+        return Err(AppError::new(crate::idioma::texto(
+            "endereço de atualização não permitido",
+            "update address not allowed",
+        )));
     }
     if file_name.is_empty()
         || file_name == "."
         || file_name == ".."
         || file_name.contains(['/', '\\'])
     {
-        return Err(AppError::new("nome de arquivo inválido"));
+        return Err(AppError::new(crate::idioma::texto(
+            "nome de arquivo inválido",
+            "invalid file name",
+        )));
     }
 
     if !autostart::in_flatpak() {
@@ -972,8 +1010,9 @@ pub async fn install_update(
                     if !estava_pausado {
                         state.paused.store(false, Ordering::SeqCst);
                     }
-                    return Err(AppError::new(format!(
-                        "falha ao instalar atualização: {erro}"
+                    return Err(AppError::new(crate::idioma::escolhe(
+                        format!("falha ao instalar atualização: {erro}"),
+                        format!("failed to install the update: {erro}"),
                     )));
                 }
                 app.restart();
@@ -994,19 +1033,26 @@ pub async fn install_update(
         )
         .send()
         .await
-        .map_err(|erro| AppError::new(format!("não foi possível baixar a atualização: {erro}")))?;
+        .map_err(|erro| {
+            AppError::new(crate::idioma::escolhe(
+                format!("não foi possível baixar a atualização: {erro}"),
+                format!("could not download the update: {erro}"),
+            ))
+        })?;
 
     if !resposta.status().is_success() {
-        return Err(AppError::new(format!(
-            "falha ao baixar atualização (HTTP {})",
-            resposta.status()
+        return Err(AppError::new(crate::idioma::escolhe(
+            format!("falha ao baixar atualização (HTTP {})", resposta.status()),
+            format!("failed to download the update (HTTP {})", resposta.status()),
         )));
     }
 
-    let bytes = resposta
-        .bytes()
-        .await
-        .map_err(|erro| AppError::new(format!("erro ao ler pacote baixado: {erro}")))?;
+    let bytes = resposta.bytes().await.map_err(|erro| {
+        AppError::new(crate::idioma::escolhe(
+            format!("erro ao ler pacote baixado: {erro}"),
+            format!("error reading the downloaded package: {erro}"),
+        ))
+    })?;
 
     // Caminho alternativo (updater do Tauri indisponível — p.ex. no Flatpak, ou
     // quando o manifesto não respondeu): antes de gravar e abrir o pacote, exigir
@@ -1015,15 +1061,19 @@ pub async fn install_update(
     verificar_assinatura(&url, &file_name, bytes.as_ref()).await?;
 
     let pasta = pasta_privada_de_download().map_err(|erro| {
-        AppError::new(format!(
-            "não foi possível criar a pasta do instalador: {erro}"
+        AppError::new(crate::idioma::escolhe(
+            format!("não foi possível criar a pasta do instalador: {erro}"),
+            format!("could not create the installer folder: {erro}"),
         ))
     })?;
     let dest = pasta.join(&file_name);
     {
         use std::io::Write as _;
         let erro_ao_salvar = |erro: std::io::Error| {
-            AppError::new(format!("não foi possível salvar o instalador: {erro}"))
+            AppError::new(crate::idioma::escolhe(
+                format!("não foi possível salvar o instalador: {erro}"),
+                format!("could not save the installer: {erro}"),
+            ))
         };
         // `create_new`: nunca reaproveita nem segue um arquivo que já exista.
         let mut arquivo = std::fs::OpenOptions::new()
@@ -1047,7 +1097,10 @@ pub async fn install_update(
         // O instalador fecha o app: as rodadas param antes, não no meio.
         parar_tudo_para_atualizar(&state, false).await?;
         std::process::Command::new(&dest).spawn().map_err(|erro| {
-            AppError::new(format!("não foi possível abrir o instalador: {erro}"))
+            AppError::new(crate::idioma::escolhe(
+                format!("não foi possível abrir o instalador: {erro}"),
+                format!("could not open the installer: {erro}"),
+            ))
         })?;
         app.exit(0);
     }
@@ -1055,8 +1108,12 @@ pub async fn install_update(
     #[cfg(not(target_os = "windows"))]
     {
         let _ = app;
-        abrir_endereco(&dest_str)
-            .map_err(|erro| AppError::new(format!("não foi possível abrir o pacote: {erro}")))?;
+        abrir_endereco(&dest_str).map_err(|erro| {
+            AppError::new(crate::idioma::escolhe(
+                format!("não foi possível abrir o pacote: {erro}"),
+                format!("could not open the package: {erro}"),
+            ))
+        })?;
     }
 
     Ok(dest_str)
@@ -1073,10 +1130,17 @@ pub async fn pending_update(state: State<'_, AppState>) -> AppResult<Option<Upda
 #[tauri::command]
 pub fn open_url(url: String) -> AppResult<()> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return Err(AppError::new("só abro endereços http(s)"));
+        return Err(AppError::new(crate::idioma::texto(
+            "só abro endereços http(s)",
+            "only http(s) addresses can be opened",
+        )));
     }
-    abrir_endereco(&url)
-        .map_err(|erro| AppError::new(format!("não foi possível abrir {url}: {erro}")))?;
+    abrir_endereco(&url).map_err(|erro| {
+        AppError::new(crate::idioma::escolhe(
+            format!("não foi possível abrir {url}: {erro}"),
+            format!("could not open {url}: {erro}"),
+        ))
+    })?;
     Ok(())
 }
 

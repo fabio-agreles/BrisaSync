@@ -71,12 +71,12 @@ fn validar_sem_sobreposicao_em(
         }
         if locais_se_sobrepoem(&local_novo, &caminho_normalizado(&outro.local_path)) {
             return Err(AppError::new(
-                "esta pasta local já está em outra sincronização (ela contém ou está dentro da pasta de outra). Escolha uma pasta que não se sobreponha.",
+                crate::idioma::texto("esta pasta local já está em outra sincronização (ela contém ou está dentro da pasta de outra). Escolha uma pasta que não se sobreponha.", "this local folder is already in another sync (it contains or is inside another's folder). Choose a folder that does not overlap."),
             ));
         }
         if outro.account == account && remotos_se_sobrepoem(remote_path, &outro.remote_path) {
             return Err(AppError::new(
-                "este caminho na nuvem se sobrepõe ao de outra pasta da mesma conta. Escolha outro caminho.",
+                crate::idioma::texto("este caminho na nuvem se sobrepõe ao de outra pasta da mesma conta. Escolha outro caminho.", "this cloud path overlaps another folder of the same account. Choose a different path."),
             ));
         }
     }
@@ -87,10 +87,16 @@ fn validar_sem_sobreposicao_em(
 /// preenchido e, quando `contas` é `Some`, conta ainda conectada.
 fn validar_edicao(profile: &Profile, contas: Option<&[String]>) -> AppResult<()> {
     if profile.local_path.trim().is_empty() {
-        return Err(AppError::new("escolha uma pasta local"));
+        return Err(AppError::new(crate::idioma::texto(
+            "escolha uma pasta local",
+            "choose a local folder",
+        )));
     }
     if contas.is_some_and(|contas| !contas.contains(&profile.account)) {
-        return Err(AppError::new("selecione uma conta conectada"));
+        return Err(AppError::new(crate::idioma::texto(
+            "selecione uma conta conectada",
+            "select a connected account",
+        )));
     }
     Ok(())
 }
@@ -115,10 +121,16 @@ pub async fn create_profile(
 ) -> AppResult<Profile> {
     let accounts = list_accounts_inner(&state).await?;
     if !accounts.iter().any(|account| account.name == input.account) {
-        return Err(AppError::new("selecione uma conta conectada"));
+        return Err(AppError::new(crate::idioma::texto(
+            "selecione uma conta conectada",
+            "select a connected account",
+        )));
     }
     if input.local_path.trim().is_empty() {
-        return Err(AppError::new("escolha uma pasta local"));
+        return Err(AppError::new(crate::idioma::texto(
+            "escolha uma pasta local",
+            "choose a local folder",
+        )));
     }
 
     validar_pasta_local_permitida(&state, &input.local_path).await?;
@@ -158,9 +170,15 @@ pub async fn create_profile(
         // Só depois da validação: recusar por sobreposição não pode deixar uma
         // pasta criada para trás.
         std::fs::create_dir_all(&profile.local_path).map_err(|error| {
-            AppError::new(format!(
-                "não foi possível criar a pasta local {}: {error}",
-                profile.local_path
+            AppError::new(crate::idioma::escolhe(
+                format!(
+                    "não foi possível criar a pasta local {}: {error}",
+                    profile.local_path
+                ),
+                format!(
+                    "could not create the local folder {}: {error}",
+                    profile.local_path
+                ),
             ))
         })?;
         // Grava primeiro e só então troca a lista em memória: se o disco
@@ -237,7 +255,12 @@ pub async fn update_profile(
         let stored = profiles
             .iter()
             .find(|stored| stored.id == profile.id)
-            .ok_or_else(|| AppError::new("pasta não encontrada"))?;
+            .ok_or_else(|| {
+                AppError::new(crate::idioma::texto(
+                    "pasta não encontrada",
+                    "folder not found",
+                ))
+            })?;
         (
             stored.account != profile.account || caminhos_mudaram(stored, &profile, &remote_norm),
             precisa_conferir_conta(stored, &profile),
@@ -281,7 +304,12 @@ pub async fn update_profile(
         let stored = nova
             .iter_mut()
             .find(|stored| stored.id == profile.id)
-            .ok_or_else(|| AppError::new("pasta não encontrada"))?;
+            .ok_or_else(|| {
+                AppError::new(crate::idioma::texto(
+                    "pasta não encontrada",
+                    "folder not found",
+                ))
+            })?;
 
         let estava_ativa = stored.enabled;
         let paths_changed = aplicar_edicao(stored, profile, &remote_norm);

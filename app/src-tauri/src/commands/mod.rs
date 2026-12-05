@@ -49,7 +49,10 @@ pub(super) async fn require_account(state: &AppState, account: &str) -> AppResul
     if known {
         Ok(())
     } else {
-        Err(AppError::new("conta não encontrada"))
+        Err(AppError::new(crate::idioma::texto(
+            "conta não encontrada",
+            "account not found",
+        )))
     }
 }
 
@@ -125,15 +128,22 @@ pub(crate) async fn dump_da_configuracao(state: &AppState) -> AppResult<HashMap<
     let mut command = tokio::process::Command::new(binary);
     command.args(["config", "dump"]).sem_console();
     let output = command.output().await.map_err(|error| {
-        AppError::new(format!(
-            "não foi possível ler a configuração do rclone: {error}"
+        AppError::new(crate::idioma::escolhe(
+            format!("não foi possível ler a configuração do rclone: {error}"),
+            format!("could not read the rclone configuration: {error}"),
         ))
     })?;
 
     if !output.status.success() {
-        return Err(AppError::new(format!(
-            "rclone config dump falhou: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
+        return Err(AppError::new(crate::idioma::escolhe(
+            format!(
+                "rclone config dump falhou: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+            format!(
+                "rclone config dump failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
         )));
     }
 

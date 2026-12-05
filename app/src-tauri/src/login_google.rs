@@ -401,9 +401,15 @@ async fn email_em(endereco: &str, acesso: &str) -> AppResult<Option<String>> {
 
     let situacao = resposta.status();
     if !situacao.is_success() {
-        return Err(AppError::new(format!(
-            "o Google respondeu {} ao perguntar pela conta",
-            situacao.as_u16()
+        return Err(AppError::new(crate::idioma::escolhe(
+            format!(
+                "o Google respondeu {} ao perguntar pela conta",
+                situacao.as_u16()
+            ),
+            format!(
+                "Google answered {} when asked about the account",
+                situacao.as_u16()
+            ),
         )));
     }
 

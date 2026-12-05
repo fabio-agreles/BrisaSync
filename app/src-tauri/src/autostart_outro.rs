@@ -24,8 +24,9 @@ pub fn enabled() -> bool {
 
 /// No Windows o pedido nunca chega neste módulo — quem escreve é o plugin.
 pub async fn request(_enable: bool) -> AppResult<bool> {
-    Err(AppError::new(
+    Err(AppError::new(crate::idioma::texto(
         "o início automático no Windows é controlado pelo registro do sistema; \
          use o comando do aplicativo.",
-    ))
+        "start at login on Windows is controlled by the system registry; use the app's command.",
+    )))
 }

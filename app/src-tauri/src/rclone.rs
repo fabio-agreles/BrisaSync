@@ -44,8 +44,9 @@ impl Daemon {
 fn credenciais() -> AppResult<(String, String)> {
     let mut bytes = [0u8; 24];
     getrandom::fill(&mut bytes).map_err(|error| {
-        AppError::new(format!(
-            "não foi possível sortear a senha do motor de sincronização: {error}"
+        AppError::new(crate::idioma::escolhe(
+            format!("não foi possível sortear a senha do motor de sincronização: {error}"),
+            format!("could not generate the sync engine password: {error}"),
         ))
     })?;
     let senha = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -239,7 +240,7 @@ impl Rclone {
     pub async fn binary(&self) -> AppResult<PathBuf> {
         Self::find_binary().ok_or_else(|| {
             AppError::new(
-                "rclone não encontrado. Instale o rclone ou defina BRISASYNC_RCLONE com o caminho do executável.",
+                crate::idioma::texto("rclone não encontrado. Instale o rclone ou defina BRISASYNC_RCLONE com o caminho do executável.", "rclone not found. Install rclone or set BRISASYNC_RCLONE to the executable's path."),
             )
         })
     }
@@ -309,14 +310,18 @@ impl Rclone {
         let proxy = self.current_proxy();
         let mut command = comando_do_daemon(&binary, &usuario, &senha, &proxy);
         let mut child = command.spawn().map_err(|error| {
-            AppError::new(format!("não foi possível iniciar o rclone: {error}"))
+            AppError::new(crate::idioma::escolhe(
+                format!("não foi possível iniciar o rclone: {error}"),
+                format!("could not start rclone: {error}"),
+            ))
         })?;
 
         let Some(stderr) = child.stderr.take() else {
             let _ = child.start_kill();
-            return Err(AppError::new(
+            return Err(AppError::new(crate::idioma::texto(
                 "não foi possível ler a saída do motor de sincronização",
-            ));
+                "could not read the sync engine output",
+            )));
         };
         let (aviso_porta, porta_lida) = oneshot::channel();
         tokio::spawn(drenar_stderr(stderr, aviso_porta));
@@ -327,11 +332,13 @@ impl Rclone {
             // não é uma versão que a imprime).
             Ok(Err(_)) => {
                 let erro = match child.try_wait() {
-                    Ok(Some(status)) => AppError::new(format!(
+                    Ok(Some(status)) => AppError::new(crate::idioma::escolhe(format!(
                         "o rclone encerrou durante a inicialização ({status})"
-                    )),
+                    ), format!(
+                        "rclone exited during startup ({status})"
+                    ))),
                     _ => AppError::new(
-                        "o motor de sincronização não informou a porta. Verifique a instalação do rclone.",
+                        crate::idioma::texto("o motor de sincronização não informou a porta. Verifique a instalação do rclone.", "the sync engine did not report its port. Check the rclone installation."),
                     ),
                 };
                 let _ = child.start_kill();
@@ -339,9 +346,10 @@ impl Rclone {
             }
             Err(_) => {
                 let _ = child.start_kill();
-                return Err(AppError::new(
+                return Err(AppError::new(crate::idioma::texto(
                     "o motor de sincronização não respondeu. Verifique a instalação do rclone.",
-                ));
+                    "the sync engine did not respond. Check the rclone installation.",
+                )));
             }
         };
 
@@ -360,8 +368,9 @@ impl Rclone {
             // O processo tem de estar vivo *e* a resposta tem de ser do rclone:
             // outro serviço que atenda na porta não conta como pronto.
             if let Ok(Some(status)) = child.try_wait() {
-                return Err(AppError::new(format!(
-                    "o rclone encerrou durante a inicialização ({status})"
+                return Err(AppError::new(crate::idioma::escolhe(
+                    format!("o rclone encerrou durante a inicialização ({status})"),
+                    format!("rclone exited during startup ({status})"),
                 )));
             }
             if resposta.is_ok_and(|versao| resposta_de_versao_valida(&versao)) {
@@ -373,9 +382,10 @@ impl Rclone {
 
         if !ready {
             let _ = child.start_kill();
-            return Err(AppError::new(
+            return Err(AppError::new(crate::idioma::texto(
                 "o motor de sincronização não respondeu. Verifique a instalação do rclone.",
-            ));
+                "the sync engine did not respond. Check the rclone installation.",
+            )));
         }
 
         self.inner.geracao.fetch_add(1, Ordering::SeqCst);
@@ -396,8 +406,12 @@ impl Rclone {
                 .as_ref()
                 .map(|daemon| (daemon.port, daemon.credenciais()))
         };
-        let (port, (usuario, senha)) =
-            atual.ok_or_else(|| AppError::new("motor de sincronização não está em execução"))?;
+        let (port, (usuario, senha)) = atual.ok_or_else(|| {
+            AppError::new(crate::idioma::texto(
+                "motor de sincronização não está em execução",
+                "the sync engine is not running",
+            ))
+        })?;
         self.call_at(port, &usuario, &senha, method, params, timeout)
             .await
     }
@@ -429,9 +443,9 @@ impl Rclone {
             // Nunca repetir o corpo cru: numa falha de `config/create` o rclone
             // ecoa em `input` os parâmetros recebidos (senha, `client_secret`,
             // tokens). `mensagem_de_erro_rc` extrai só o campo `error`.
-            return Err(AppError::new(format!(
-                "rclone {method}: {}",
-                mensagem_de_erro_rc(&body)
+            return Err(AppError::new(crate::idioma::escolhe(
+                format!("rclone {method}: {}", mensagem_de_erro_rc(&body)),
+                format!("rclone {method}: {}", mensagem_de_erro_rc(&body)),
             )));
         }
         if body.trim().is_empty() {
@@ -443,7 +457,10 @@ impl Rclone {
             value.get("error").and_then(Value::as_str),
             value.get("path").and_then(Value::as_str),
         ) {
-            return Err(AppError::new(format!("rclone {method}: {error}")));
+            return Err(AppError::new(crate::idioma::escolhe(
+                format!("rclone {method}: {error}"),
+                format!("rclone {method}: {error}"),
+            )));
         }
         Ok(value)
     }
