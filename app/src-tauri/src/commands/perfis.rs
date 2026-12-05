@@ -84,15 +84,22 @@ fn validar_sem_sobreposicao_em(
 }
 
 /// Validações de uma edição que não dependem das outras pastas: caminho local
-/// preenchido e conta ainda conectada.
-fn validar_edicao(profile: &Profile, contas: &[String]) -> AppResult<()> {
+/// preenchido e, quando `contas` é `Some`, conta ainda conectada.
+fn validar_edicao(profile: &Profile, contas: Option<&[String]>) -> AppResult<()> {
     if profile.local_path.trim().is_empty() {
         return Err(AppError::new("escolha uma pasta local"));
     }
-    if !contas.contains(&profile.account) {
+    if contas.is_some_and(|contas| !contas.contains(&profile.account)) {
         return Err(AppError::new("selecione uma conta conectada"));
     }
     Ok(())
+}
+
+/// A conta só precisa existir quando a edição troca de conta ou liga a pasta.
+/// Desativar ou mudar o intervalo tem de funcionar mesmo com a conta sumida do
+/// rclone.conf ou com o rclone indisponível.
+fn precisa_conferir_conta(guardado: &Profile, novo: &Profile) -> bool {
+    guardado.account != novo.account || (!guardado.enabled && novo.enabled)
 }
 
 #[tauri::command]
@@ -222,25 +229,33 @@ pub async fn update_profile(
 ) -> AppResult<Profile> {
     let remote_norm = profile.remote_path.trim().trim_matches('/').to_string();
 
-    // Chama o rclone: tem de vir antes de segurar o lock da lista.
-    let contas: Vec<String> = list_accounts_inner(&state)
-        .await?
-        .into_iter()
-        .map(|conta| conta.name)
-        .collect();
-    validar_edicao(&profile, &contas)?;
-
     // Só revalida sobreposição quando conta/caminhos mudaram: alternar "ativada"
     // ou ajustar o intervalo de uma pasta que já existe não deve esbarrar numa
     // sobreposição herdada de dados antigos.
-    let revalidar = {
+    let (revalidar, conferir_conta) = {
         let profiles = state.profiles.lock().await;
         let stored = profiles
             .iter()
             .find(|stored| stored.id == profile.id)
             .ok_or_else(|| AppError::new("pasta não encontrada"))?;
-        stored.account != profile.account || caminhos_mudaram(stored, &profile, &remote_norm)
+        (
+            stored.account != profile.account || caminhos_mudaram(stored, &profile, &remote_norm),
+            precisa_conferir_conta(stored, &profile),
+        )
     };
+    // Chama o rclone: tem de vir antes de segurar o lock que grava.
+    let contas: Option<Vec<String>> = if conferir_conta {
+        Some(
+            list_accounts_inner(&state)
+                .await?
+                .into_iter()
+                .map(|conta| conta.name)
+                .collect(),
+        )
+    } else {
+        None
+    };
+    validar_edicao(&profile, contas.as_deref())?;
     if revalidar {
         validar_pasta_local_permitida(&state, &profile.local_path).await?;
         super::sincronia::validar_tamanho_da_sessao(
@@ -457,10 +472,33 @@ mod testes_caminhos {
     #[test]
     fn update_recusa_caminho_vazio_e_conta_inexistente() {
         let contas = vec!["A".to_string()];
-        assert!(validar_edicao(&perfil("Docs", "/home/a"), &contas).is_ok());
-        assert!(validar_edicao(&perfil("Docs", "  "), &contas).is_err());
+        assert!(validar_edicao(&perfil("Docs", "/home/a"), Some(&contas)).is_ok());
+        assert!(validar_edicao(&perfil("Docs", "  "), Some(&contas)).is_err());
+        // Sem conferir contas, só o caminho vazio é recusado.
+        assert!(validar_edicao(&perfil("Docs", "  "), None).is_err());
+        assert!(validar_edicao(&perfil("Docs", "/home/a"), None).is_ok());
         let mut outra = perfil("Docs", "/home/a");
         outra.account = "Fantasma".into();
-        assert!(validar_edicao(&outra, &contas).is_err());
+        assert!(validar_edicao(&outra, Some(&contas)).is_err());
+    }
+
+    #[test]
+    fn so_confere_conta_ao_trocar_de_conta_ou_ligar_a_pasta() {
+        let mut ativa = perfil("Docs", "/home/a");
+        ativa.enabled = true;
+        let mut desligada = ativa.clone();
+        desligada.enabled = false;
+        // Desativar: não confere.
+        assert!(!precisa_conferir_conta(&ativa, &desligada));
+        // Ligar: confere.
+        assert!(precisa_conferir_conta(&desligada, &ativa));
+        // Trocar de conta: confere.
+        let mut outra = ativa.clone();
+        outra.account = "B".into();
+        assert!(precisa_conferir_conta(&ativa, &outra));
+        // Só o intervalo: não confere.
+        let mut intervalo = ativa.clone();
+        intervalo.sync_interval_min = Some(30);
+        assert!(!precisa_conferir_conta(&ativa, &intervalo));
     }
 }
