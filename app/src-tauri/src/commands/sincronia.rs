@@ -991,7 +991,10 @@ pub(crate) fn escapar_glob(nome: &str) -> String {
 
 /// Regras de filtro da rodada: as de ignorar dos Ajustes, as subpastas
 /// excluídas da pasta e, na raiz de um OneDrive, o Cofre Pessoal.
-async fn regras_de_filtro(state: &AppState, profile: &Profile) -> AppResult<Vec<String>> {
+pub(crate) async fn regras_de_filtro(
+    state: &AppState,
+    profile: &Profile,
+) -> AppResult<Vec<String>> {
     let mut filters: Vec<String> = state
         .settings
         .lock()
