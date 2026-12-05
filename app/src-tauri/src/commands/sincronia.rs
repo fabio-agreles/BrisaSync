@@ -5,6 +5,7 @@ use super::*;
 use crate::filtro::Filtro;
 use std::collections::HashSet;
 use std::path::PathBuf;
+use tauri::Manager;
 
 /// Qual lado está vazio quando o outro não está.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -320,8 +321,9 @@ pub(super) async fn contar_itens_remotos(
 /// * o nome é o de um par cadastrado no app (o cache do rclone é o padrão do
 ///   sistema e pode ser usado por um `rclone bisync` de fora, com outros pares);
 /// * o processo dono (o `PID` gravado na trava) é o daemon do próprio app, que
-///   não tem tarefa, ou já não existe. Um processo vivo qualquer — outro rclone
-///   rodando o mesmo par — mantém a trava;
+///   não tem tarefa (nem do app nem nenhuma que o `job/list` mostre rodando),
+///   ou já não existe. Um processo vivo qualquer — outro rclone rodando o
+///   mesmo par — mantém a trava;
 /// * tem mais de um minuto, por via das dúvidas.
 pub(crate) async fn limpar_travas_do_bisync(state: &AppState) -> usize {
     let Ok(paths) = state
@@ -341,7 +343,7 @@ pub(crate) async fn limpar_travas_do_bisync(state: &AppState) -> usize {
         .iter()
         .map(|profile| nome_da_sessao_do_bisync(&profile.remote(), &profile.local_path))
         .collect();
-    let daemon = state.rclone.pid().await;
+    let daemon = pid_do_daemon_ocioso(state.rclone.pid().await, daemon_tem_job(state).await);
     remover_travas_antigas(
         &Path::new(cache).join("bisync"),
         Duration::from_secs(60),
@@ -349,6 +351,80 @@ pub(crate) async fn limpar_travas_do_bisync(state: &AppState) -> usize {
         daemon,
         processo_vivo,
     )
+}
+
+/// PID do daemon para `trava_pode_sair` decidir. Com job rodando nele (um que
+/// o app não registrou: pedido que sobreviveu a um erro, por exemplo) o daemon
+/// não vale como dono ocioso: sem o PID, a trava dele cai na regra do processo
+/// vivo e fica.
+pub(crate) fn pid_do_daemon_ocioso(pid: Option<u32>, job_rodando: bool) -> Option<u32> {
+    if job_rodando {
+        None
+    } else {
+        pid
+    }
+}
+
+/// O daemon tem algum job rodando? Na dúvida (falha ao perguntar), sim: a
+/// trava fica para a próxima.
+async fn daemon_tem_job(state: &AppState) -> bool {
+    let listar = || async {
+        state
+            .rclone
+            .call("job/list", json!({}), Duration::from_secs(10))
+            .await
+    };
+    let (Ok(primeira), Ok(segunda)) = (listar().await, listar().await) else {
+        return true;
+    };
+    if let Some(rodando) = ha_job_rodando(&primeira, &segunda) {
+        return rodando;
+    }
+    // rclone sem `runningIds`: confere um a um os jobs das duas listas.
+    for id in ids_nas_duas(&primeira, &segunda, "jobids") {
+        let Ok(status) = state
+            .rclone
+            .call(
+                "job/status",
+                json!({ "jobid": id }),
+                Duration::from_secs(10),
+            )
+            .await
+        else {
+            return true;
+        };
+        if status.get("finished").and_then(Value::as_bool) != Some(true) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Ids de `campo` presentes nas duas respostas do `job/list`.
+fn ids_nas_duas(primeira: &Value, segunda: &Value, campo: &str) -> Vec<u64> {
+    let ids = |valor: &Value| -> Vec<u64> {
+        valor
+            .get(campo)
+            .and_then(Value::as_array)
+            .map(|lista| lista.iter().filter_map(Value::as_u64).collect())
+            .unwrap_or_default()
+    };
+    let segunda = ids(segunda);
+    ids(primeira)
+        .into_iter()
+        .filter(|id| segunda.contains(id))
+        .collect()
+}
+
+/// Lê duas respostas seguidas do `job/list`. Toda chamada ao daemon é um job,
+/// e o próprio `job/list` aparece em `runningIds` da sua resposta (conferido
+/// no rclone 1.75). Um job de verdade aparece rodando nas duas; o de cada
+/// listagem, só na sua. `None` quando o rclone não informa `runningIds`.
+pub(crate) fn ha_job_rodando(primeira: &Value, segunda: &Value) -> Option<bool> {
+    if primeira.get("runningIds").is_none() || segunda.get("runningIds").is_none() {
+        return None;
+    }
+    Some(!ids_nas_duas(primeira, segunda, "runningIds").is_empty())
 }
 
 /// PID gravado na trava. O rclone escreve
@@ -905,28 +981,95 @@ pub(crate) fn canonico_com_ancestral(caminho: &Path) -> PathBuf {
 }
 
 /// Pastas protegidas em disco: a do app e a `config`/`cache` do rclone.
+/// Sobe o daemon se preciso (cadastrar uma pasta pode vir antes de qualquer
+/// rodada); se mesmo assim ele não responde, valem as pastas padrão do rclone
+/// — a proteção nunca some só porque o daemon não está de pé.
 pub(crate) async fn pastas_protegidas(state: &AppState) -> Vec<PathBuf> {
-    let mut lista = vec![canonico_com_ancestral(&state.dir)];
-    if let Ok(paths) = state
-        .rclone
-        .call("config/paths", json!({}), Duration::from_secs(15))
-        .await
-    {
-        for campo in ["config", "cache"] {
-            let Some(valor) = paths.get(campo).and_then(Value::as_str) else {
-                continue;
-            };
-            let mut caminho = PathBuf::from(valor);
-            // `config` é o arquivo rclone.conf: o que se protege é a pasta dele.
-            if campo == "config" {
-                if let Some(pai) = caminho.parent() {
-                    caminho = pai.to_path_buf();
-                }
+    let paths = match state.rclone.ensure().await {
+        Ok(_) => state
+            .rclone
+            .call("config/paths", json!({}), Duration::from_secs(15))
+            .await
+            .ok(),
+        Err(_) => None,
+    };
+    pastas_protegidas_de(paths.as_ref(), &state.dir)
+}
+
+/// `pastas_protegidas` a partir da resposta do `config/paths` (`None` sem
+/// daemon: usa as pastas padrão do rclone).
+pub(crate) fn pastas_protegidas_de(paths: Option<&Value>, dir: &Path) -> Vec<PathBuf> {
+    let mut lista = vec![canonico_com_ancestral(dir)];
+    let Some(paths) = paths else {
+        lista.extend(
+            [rclone_conf_padrao(), cache_padrao()]
+                .into_iter()
+                .flatten()
+                .map(|caminho| canonico_com_ancestral(&caminho)),
+        );
+        return lista;
+    };
+    for campo in ["config", "cache"] {
+        let Some(valor) = paths.get(campo).and_then(Value::as_str) else {
+            continue;
+        };
+        let mut caminho = PathBuf::from(valor);
+        // `config` é o arquivo rclone.conf: o que se protege é a pasta dele.
+        if campo == "config" {
+            if let Some(pai) = caminho.parent() {
+                caminho = pai.to_path_buf();
             }
-            lista.push(canonico_com_ancestral(&caminho));
         }
+        lista.push(canonico_com_ancestral(&caminho));
     }
     lista
+}
+
+/// Pasta do `rclone.conf` que o daemon usa (ele roda sem `--config`).
+pub(crate) fn rclone_conf_padrao() -> Option<PathBuf> {
+    conf_padrao_de(|nome: &str| std::env::var_os(nome))
+}
+
+/// Pasta de cache padrão do rclone (onde ficam as travas do bisync).
+pub(crate) fn cache_padrao() -> Option<PathBuf> {
+    cache_padrao_de(|nome: &str| std::env::var_os(nome))
+}
+
+/// Variável de ambiente preenchida, como caminho.
+fn variavel(var: &impl Fn(&str) -> Option<std::ffi::OsString>, nome: &str) -> Option<PathBuf> {
+    var(nome)
+        .filter(|valor| !valor.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Regra do rclone: `RCLONE_CONFIG` manda; senão `%APPDATA%\rclone` no
+/// Windows e `$XDG_CONFIG_HOME/rclone` ou `~/.config/rclone` nos outros.
+pub(crate) fn conf_padrao_de(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    if let Some(arquivo) = variavel(&var, "RCLONE_CONFIG") {
+        return arquivo.parent().map(Path::to_path_buf);
+    }
+    let base = if cfg!(windows) {
+        variavel(&var, "APPDATA")
+    } else {
+        variavel(&var, "XDG_CONFIG_HOME")
+            .or_else(|| variavel(&var, "HOME").map(|home| home.join(".config")))
+    };
+    base.map(|pasta| pasta.join("rclone"))
+}
+
+/// O `os.UserCacheDir` do Go, que o rclone usa: `%LOCALAPPDATA%\rclone` no
+/// Windows, `~/Library/Caches/rclone` no macOS e `$XDG_CACHE_HOME/rclone` ou
+/// `~/.cache/rclone` nos outros.
+pub(crate) fn cache_padrao_de(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let base = if cfg!(windows) {
+        variavel(&var, "LOCALAPPDATA")
+    } else if cfg!(target_os = "macos") {
+        variavel(&var, "HOME").map(|home| home.join("Library").join("Caches"))
+    } else {
+        variavel(&var, "XDG_CACHE_HOME")
+            .or_else(|| variavel(&var, "HOME").map(|home| home.join(".cache")))
+    };
+    base.map(|pasta| pasta.join("rclone"))
 }
 
 /// Recusa (com mensagem bilíngue) uma pasta local proibida.
@@ -1152,7 +1295,16 @@ async fn conferir_lados(
     else {
         return Ok(());
     };
-    let locais = contar_itens_locais(Path::new(&profile.local_path), &filtro);
+    // Percorrer a árvore local é I/O que bloqueia (pode levar segundos numa
+    // pasta grande ou num disco de rede): fora do executor assíncrono, para não
+    // travar o monitor, a bandeja e as outras pastas.
+    let locais = {
+        let local = PathBuf::from(&profile.local_path);
+        let filtro = filtro.clone();
+        tokio::task::spawn_blocking(move || contar_itens_locais(&local, &filtro))
+            .await
+            .map_err(|erro| AppError::new(format!("falha ao contar a pasta local: {erro}")))?
+    };
     if let Some(lado) = bloqueio_por_lado_vazio(resync, remotos == 0, locais == 0) {
         return Err(AppError::new(lado.mensagem()));
     }
@@ -1462,6 +1614,73 @@ pub(crate) async fn podar_lixeira_da_nuvem(state: &AppState, account: &str, prof
     }
 }
 
+/// Id que pode virar nome de pasta da lixeira: vazio, `.`/`..` ou com barra
+/// apontaria para a lixeira de todas as pastas (ou para fora dela).
+fn id_de_lixeira_valido(profile_id: &str) -> bool {
+    !profile_id.is_empty()
+        && profile_id != "."
+        && profile_id != ".."
+        && !profile_id.contains(['/', '\\'])
+}
+
+/// Pedido de `operations/purge` para a lixeira inteira de uma pasta, no mesmo
+/// lugar que `lixeira_da_nuvem` e `podar_lixeira_da_nuvem` usam.
+pub(crate) fn parametros_da_poda_inteira(account: &str, profile_id: &str) -> Option<Value> {
+    if !id_de_lixeira_valido(profile_id) {
+        return None;
+    }
+    let completo = lixeira_da_nuvem(account, profile_id);
+    let remoto = completo.strip_prefix(&format!("{account}:"))?;
+    Some(json!({ "fs": format!("{account}:"), "remote": remoto }))
+}
+
+/// Lixeira local de uma pasta (`<dados>/lixeira/<id>`), a mesma da rodada.
+pub(crate) fn lixeira_local_do_perfil(dir: &Path, profile_id: &str) -> Option<PathBuf> {
+    id_de_lixeira_valido(profile_id).then(|| dir.join("lixeira").join(profile_id))
+}
+
+/// Pasta removida do app: apaga a lixeira dela inteira, na nuvem
+/// (`.brisasync-lixeira/<id>`) e no disco (`lixeira/<id>`). Sem a pasta
+/// cadastrada nada mais a podaria. Melhor-esforço: falha só vira log.
+// Chamada pelo `delete_profile` (tarefa paralela); tirar o `allow` na junção.
+#[allow(dead_code)]
+pub(crate) async fn podar_lixeira_inteira(state: &AppState, conta: &str, profile_id: &str) {
+    if let Some(parametros) = parametros_da_poda_inteira(conta, profile_id) {
+        let resposta = match state.rclone.ensure().await {
+            Ok(_) => {
+                state
+                    .rclone
+                    .call("operations/purge", parametros, Duration::from_secs(300))
+                    .await
+            }
+            Err(erro) => Err(erro),
+        };
+        match resposta {
+            Ok(_) => {}
+            // Lixeira que nunca foi criada: nada a apagar.
+            Err(erro)
+                if erro.to_string().contains("not found")
+                    || erro.to_string().contains("no such file") => {}
+            Err(erro) => {
+                eprintln!("lixeira da nuvem: não foi possível apagar a de {profile_id} em {conta}: {erro}");
+            }
+        }
+        if let Ok(mut ultimas) = ULTIMA_PODA_DA_NUVEM.lock() {
+            ultimas.remove(profile_id);
+        }
+    }
+    if let Some(pasta) = lixeira_local_do_perfil(&state.dir, profile_id) {
+        match tokio::fs::remove_dir_all(&pasta).await {
+            Ok(()) => {}
+            Err(erro) if erro.kind() == std::io::ErrorKind::NotFound => {}
+            Err(erro) => eprintln!(
+                "lixeira local: não foi possível apagar {}: {erro}",
+                pasta.display()
+            ),
+        }
+    }
+}
+
 /// Só quando a pasta sincronizada é a raiz da conta o `backupDir1` cai dentro do
 /// `path1`, e o rclone recusa essa sobreposição a menos que o filtro a exclua
 /// (de quebra, a lixeira não é sincronizada de volta para o computador). Com
@@ -1593,24 +1812,65 @@ pub async fn set_paused(
             .await;
         avisar_parada_pendente(&state, falhas, None).await;
     } else {
-        let profiles = state.profiles.lock().await.clone();
-        for profile in profiles.into_iter().filter(|profile| profile.enabled) {
-            if let Err(error) = start_profile(&state, &profile.id, false).await {
-                state
-                    .push_activity(
-                        "error",
-                        crate::idioma::texto("Falha ao retomar", "Could not resume"),
-                        &error.message,
-                        Some(&profile.id),
-                    )
-                    .await;
-            }
-        }
+        // A janela recebe o estado já sem pausa; as rodadas (com a conferência
+        // de segurança de cada pasta) começam em segundo plano.
+        disparar_retomada(&app, &state);
     }
 
     let snapshot = snapshot(&state).await;
     let _ = app.emit("sync://snapshot", snapshot.clone());
     Ok(snapshot)
+}
+
+/// Pastas que voltam a rodar quando a pausa acaba: as ativas que não estão
+/// esperando o usuário confirmar exclusões barradas.
+pub(crate) fn perfis_para_retomar(perfis: &[Profile]) -> Vec<String> {
+    perfis
+        .iter()
+        .filter(|perfil| perfil.enabled && !perfil.deletes_blocked)
+        .map(|perfil| perfil.id.clone())
+        .collect()
+}
+
+/// Fim da pausa (pelo usuário ou pelo prazo): dispara, em segundo plano, uma
+/// rodada automática para cada pasta de `perfis_para_retomar`. Cada pasta roda
+/// em tarefa própria, como no agendador: uma conferência lenta não atrasa as
+/// outras. Falha vira aviso na atividade.
+pub(crate) fn disparar_retomada(app: &AppHandle, state: &AppState) {
+    if state.paused.load(Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        let ids = perfis_para_retomar(&state.profiles.lock().await);
+        for id in ids {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let state = app.state::<AppState>();
+                retomar_perfil(&state, &id).await;
+                let _ = app.emit("sync://changed", ());
+            });
+        }
+    });
+}
+
+async fn retomar_perfil(state: &AppState, id: &str) {
+    let Err(error) = start_profile_auto(state, id).await else {
+        return;
+    };
+    // Pausado de novo no meio, ou a pasta mudou/sumiu: não é falha.
+    if state.paused.load(Ordering::SeqCst) || error.code.as_deref() == Some(PASTA_ALTERADA) {
+        return;
+    }
+    state
+        .push_activity(
+            "error",
+            crate::idioma::texto("Falha ao retomar", "Could not resume"),
+            &error.message,
+            Some(id),
+        )
+        .await;
 }
 
 #[tauri::command]
@@ -2287,5 +2547,214 @@ mod tests {
         let erro = validar_tamanho_da_sessao("gd:Docs", &format!("{no_limite}b")).unwrap_err();
         assert_eq!(erro.code.as_deref(), Some("caminhos_longos"));
         assert!(!erro.message.contains("lock"));
+    }
+
+    #[test]
+    fn trava_do_daemon_com_job_vivo_fica() {
+        use super::{pid_do_daemon_ocioso, trava_pode_sair};
+        use std::collections::HashSet;
+        let nossas: HashSet<String> = ["gd_Docs..home_a".to_string()].into();
+        let trava = r#"{"Session":"gd_Docs..home_a","PID":"4242"}"#;
+        let vivo = |pid: u32| pid == 4242;
+        // O daemon roda um job que o app não conhece: a trava é dele e fica.
+        assert!(!trava_pode_sair(
+            "gd_Docs..home_a",
+            trava,
+            &nossas,
+            pid_do_daemon_ocioso(Some(4242), true),
+            vivo
+        ));
+        // Daemon sem job: a trava sobrou de uma rodada interrompida e sai.
+        assert!(trava_pode_sair(
+            "gd_Docs..home_a",
+            trava,
+            &nossas,
+            pid_do_daemon_ocioso(Some(4242), false),
+            vivo
+        ));
+    }
+
+    #[test]
+    fn job_list_desconta_a_propria_chamada() {
+        use super::ha_job_rodando;
+        use serde_json::json;
+        // Saídas reais do rclone 1.75: cada `job/list` aparece rodando nela mesma.
+        let so_a_lista_1 = json!({"jobids": [1], "runningIds": [1], "finishedIds": []});
+        let so_a_lista_2 = json!({"jobids": [1, 2], "runningIds": [2], "finishedIds": [1]});
+        assert_eq!(ha_job_rodando(&so_a_lista_1, &so_a_lista_2), Some(false));
+        let com_job_1 = json!({"jobids": [4, 5], "runningIds": [4, 5], "finishedIds": []});
+        let com_job_2 = json!({"jobids": [4, 5, 6], "runningIds": [4, 6], "finishedIds": [5]});
+        assert_eq!(ha_job_rodando(&com_job_1, &com_job_2), Some(true));
+        // rclone antigo, sem `runningIds`: quem chama confere `job/status`.
+        assert_eq!(
+            ha_job_rodando(&json!({"jobids": [1]}), &json!({"jobids": [1, 2]})),
+            None
+        );
+    }
+
+    #[test]
+    fn conf_padrao_do_rclone_segue_o_sistema() {
+        use super::{cache_padrao_de, conf_padrao_de};
+        use std::ffi::OsString;
+        let vars = |lista: &'static [(&'static str, &'static str)]| {
+            move |chave: &str| {
+                lista
+                    .iter()
+                    .find(|(k, _)| *k == chave)
+                    .map(|(_, v)| OsString::from(v))
+            }
+        };
+        assert_eq!(
+            conf_padrao_de(vars(&[
+                ("RCLONE_CONFIG", "/etc/x/rclone.conf"),
+                ("HOME", "/h")
+            ])),
+            Some(PathBuf::from("/etc/x"))
+        );
+        if cfg!(windows) {
+            assert_eq!(
+                conf_padrao_de(vars(&[("APPDATA", r"C:\U\a\AppData\Roaming")])),
+                Some(PathBuf::from(r"C:\U\a\AppData\Roaming").join("rclone"))
+            );
+            assert_eq!(
+                cache_padrao_de(vars(&[("LOCALAPPDATA", r"C:\U\a\AppData\Local")])),
+                Some(PathBuf::from(r"C:\U\a\AppData\Local").join("rclone"))
+            );
+        } else {
+            assert_eq!(
+                conf_padrao_de(vars(&[("XDG_CONFIG_HOME", "/x"), ("HOME", "/h")])),
+                Some(PathBuf::from("/x/rclone"))
+            );
+            assert_eq!(
+                conf_padrao_de(vars(&[("XDG_CONFIG_HOME", ""), ("HOME", "/h")])),
+                Some(PathBuf::from("/h/.config/rclone"))
+            );
+        }
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                cache_padrao_de(vars(&[("HOME", "/h")])),
+                Some(PathBuf::from("/h/Library/Caches/rclone"))
+            );
+        } else if !cfg!(windows) {
+            assert_eq!(
+                cache_padrao_de(vars(&[("HOME", "/h")])),
+                Some(PathBuf::from("/h/.cache/rclone"))
+            );
+            assert_eq!(
+                cache_padrao_de(vars(&[("XDG_CACHE_HOME", "/c"), ("HOME", "/h")])),
+                Some(PathBuf::from("/c/rclone"))
+            );
+        }
+        assert_eq!(conf_padrao_de(vars(&[])), None);
+    }
+
+    #[test]
+    fn protegidas_sem_daemon_incluem_conf_padrao() {
+        use super::{cache_padrao, pastas_protegidas_de, rclone_conf_padrao};
+        let dir = std::env::temp_dir().join("brisasync-teste-protegidas");
+        let lista = pastas_protegidas_de(None, &dir);
+        assert!(lista.contains(&canonico_com_ancestral(&dir)));
+        let conf = rclone_conf_padrao().expect("HOME/APPDATA existe nos testes");
+        assert!(lista.contains(&canonico_com_ancestral(&conf)), "{lista:?}");
+        let cache = cache_padrao().expect("HOME/LOCALAPPDATA existe nos testes");
+        assert!(lista.contains(&canonico_com_ancestral(&cache)), "{lista:?}");
+
+        // Com o daemon, valem os caminhos que ele informa.
+        let paths = serde_json::json!({
+            "config": "/opt/conf/rclone.conf",
+            "cache": "/opt/cache/rclone"
+        });
+        let lista = pastas_protegidas_de(Some(&paths), &dir);
+        assert!(lista.contains(&canonico_com_ancestral(Path::new("/opt/conf"))));
+        assert!(lista.contains(&canonico_com_ancestral(Path::new("/opt/cache/rclone"))));
+    }
+
+    #[test]
+    fn retomada_pula_pastas_desativadas_e_barradas() {
+        use super::perfis_para_retomar;
+        let base = crate::models::Profile {
+            id: "ok".into(),
+            account: "A".into(),
+            remote_path: "Docs".into(),
+            local_path: "/home/a".into(),
+            enabled: true,
+            resync_needed: false,
+            last_sync: None,
+            last_error: None,
+            last_bytes: 0,
+            excluded_folders: vec![],
+            sync_interval_min: None,
+            filters_applied: None,
+            deletes_blocked: false,
+        };
+        let mut desativada = base.clone();
+        desativada.id = "off".into();
+        desativada.enabled = false;
+        let mut barrada = base.clone();
+        barrada.id = "barrada".into();
+        barrada.deletes_blocked = true;
+        assert_eq!(
+            perfis_para_retomar(&[base, desativada, barrada]),
+            vec!["ok".to_string()]
+        );
+    }
+
+    #[test]
+    fn poda_inteira_so_apaga_a_pasta_do_perfil() {
+        use super::{lixeira_local_do_perfil, parametros_da_poda_inteira};
+        assert_eq!(
+            parametros_da_poda_inteira("conta", "p1"),
+            Some(serde_json::json!({
+                "fs": "conta:",
+                "remote": ".brisasync-lixeira/p1"
+            }))
+        );
+        assert_eq!(
+            lixeira_local_do_perfil(Path::new("/dados"), "p1"),
+            Some(Path::new("/dados").join("lixeira").join("p1"))
+        );
+        // Id vazio ou com caminho apagaria a lixeira de todas as pastas.
+        for ruim in ["", ".", "..", "a/b", "a\\b", "../x"] {
+            assert_eq!(parametros_da_poda_inteira("conta", ruim), None, "{ruim:?}");
+            assert_eq!(
+                lixeira_local_do_perfil(Path::new("/dados"), ruim),
+                None,
+                "{ruim:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn daemon_ocioso_nao_conta_a_propria_listagem_como_job() {
+        if std::env::var_os("BRISASYNC_RCLONE").is_none() {
+            let embutido = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("resources")
+                .join(if cfg!(windows) {
+                    "rclone.exe"
+                } else {
+                    "rclone"
+                });
+            if embutido.is_file() {
+                std::env::set_var("BRISASYNC_RCLONE", embutido);
+            }
+        }
+        if crate::rclone::Rclone::find_binary().is_none() {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "rclone não encontrado no CI"
+            );
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "brisasync-teste-joblist-{}-{}",
+            std::process::id(),
+            super::new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = crate::state::AppState::load(dir.clone());
+        state.rclone.ensure().await.expect("daemon do rclone");
+        assert!(!super::daemon_tem_job(&state).await);
+        state.rclone.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

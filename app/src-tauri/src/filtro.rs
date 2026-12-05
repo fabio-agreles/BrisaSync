@@ -15,6 +15,8 @@
 //! A primeira regra que casa decide; sem nenhuma, o item entra. Linha que não
 //! é `- ` nem `+ ` é ignorada.
 
+use std::collections::HashSet;
+
 #[derive(Debug, Clone, PartialEq)]
 enum Peca {
     Letra(char),
@@ -53,22 +55,7 @@ impl Filtro {
                 } else {
                     (false, linha.strip_prefix("+ ")?)
                 };
-                let ancorada = padrao.starts_with('/');
-                let padrao = padrao.strip_prefix('/').unwrap_or(padrao);
-                let so_pasta = padrao.ends_with('/') && !padrao.ends_with("\\/");
-                let padrao = if so_pasta {
-                    &padrao[..padrao.len() - 1]
-                } else {
-                    padrao
-                };
-                let chars: Vec<char> = padrao.chars().collect();
-                let (pecas, _) = analisar(&chars, 0, false);
-                Some(Regra {
-                    exclui,
-                    ancorada,
-                    so_pasta,
-                    pecas,
-                })
+                Some(compilar(exclui, padrao).0)
             })
             .collect();
         Self { regras }
@@ -116,6 +103,62 @@ impl Filtro {
     }
 }
 
+/// Monta a regra de um padrão. O segundo valor diz o que o rclone recusaria no
+/// padrão (colchete ou chave sem par); a avaliação local segue mesmo assim, com
+/// o caractere sem par valendo como texto.
+fn compilar(exclui: bool, padrao: &str) -> (Regra, Option<SemPar>) {
+    let ancorada = padrao.starts_with('/');
+    let padrao = padrao.strip_prefix('/').unwrap_or(padrao);
+    let so_pasta = padrao.ends_with('/') && !padrao.ends_with("\\/");
+    let padrao = if so_pasta {
+        &padrao[..padrao.len() - 1]
+    } else {
+        padrao
+    };
+    let chars: Vec<char> = padrao.chars().collect();
+    let mut problema = None;
+    let (pecas, _) = analisar(&chars, 0, false, &mut problema);
+    (
+        Regra {
+            exclui,
+            ancorada,
+            so_pasta,
+            pecas,
+        },
+        problema,
+    )
+}
+
+/// Confere uma regra de ignorar dos Ajustes (o padrão, sem o `- `) antes de
+/// salvá-la. O rclone recusa a lista inteira de filtros por uma regra com
+/// `[`/`]` ou `{`/`}` sem par — e aí nenhuma pasta sincroniza.
+// Chamada pelo `save_settings` (tarefa paralela); tirar o `allow` na junção.
+#[allow(dead_code)]
+pub(crate) fn validar_regra(regra: &str) -> Result<(), String> {
+    let padrao = regra.trim();
+    if padrao.is_empty() {
+        return Err(crate::idioma::texto("a regra está vazia", "the rule is empty").to_string());
+    }
+    match compilar(true, padrao).1 {
+        None => Ok(()),
+        Some(SemPar::Colchete) => Err(crate::idioma::escolhe(
+            format!("regra inválida \"{padrao}\": colchete '[' ou ']' sem par"),
+            format!("invalid rule \"{padrao}\": unmatched '[' or ']'"),
+        )),
+        Some(SemPar::Chave) => Err(crate::idioma::escolhe(
+            format!("regra inválida \"{padrao}\": chave '{{' ou '}}' sem par"),
+            format!("invalid rule \"{padrao}\": unmatched '{{' or '}}'"),
+        )),
+    }
+}
+
+/// O que o rclone recusa num padrão.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum SemPar {
+    Colchete,
+    Chave,
+}
+
 impl Regra {
     fn casa(&self, caminho: &[char], pasta: bool) -> bool {
         if self.so_pasta && !pasta {
@@ -136,12 +179,26 @@ impl Regra {
 }
 
 /// Lê peças até o fim, ou até `,`/`}` quando dentro de `{…}`.
-fn analisar(p: &[char], mut i: usize, em_chave: bool) -> (Vec<Peca>, usize) {
+fn analisar(
+    p: &[char],
+    mut i: usize,
+    em_chave: bool,
+    problema: &mut Option<SemPar>,
+) -> (Vec<Peca>, usize) {
     let mut pecas = Vec::new();
     while i < p.len() {
         let c = p[i];
         match c {
             ',' | '}' if em_chave => return (pecas, i),
+            '}' | ']' => {
+                problema.get_or_insert(if c == '}' {
+                    SemPar::Chave
+                } else {
+                    SemPar::Colchete
+                });
+                pecas.push(Peca::Letra(c));
+                i += 1;
+            }
             '\\' => {
                 if let Some(&prox) = p.get(i + 1) {
                     pecas.push(Peca::Letra(prox));
@@ -170,6 +227,7 @@ fn analisar(p: &[char], mut i: usize, em_chave: bool) -> (Vec<Peca>, usize) {
                     i = fim;
                 }
                 None => {
+                    problema.get_or_insert(SemPar::Colchete);
                     pecas.push(Peca::Letra('['));
                     i += 1;
                 }
@@ -179,7 +237,7 @@ fn analisar(p: &[char], mut i: usize, em_chave: bool) -> (Vec<Peca>, usize) {
                 let mut j = i + 1;
                 let mut fechou = false;
                 loop {
-                    let (alt, parou) = analisar(p, j, true);
+                    let (alt, parou) = analisar(p, j, true, problema);
                     alternativas.push(alt);
                     match p.get(parou) {
                         Some(',') => j = parou + 1,
@@ -198,6 +256,7 @@ fn analisar(p: &[char], mut i: usize, em_chave: bool) -> (Vec<Peca>, usize) {
                     pecas.push(Peca::Alternativas(alternativas));
                     i = j;
                 } else {
+                    problema.get_or_insert(SemPar::Chave);
                     pecas.push(Peca::Letra('{'));
                     i += 1;
                 }
@@ -248,34 +307,64 @@ fn classe(p: &[char], inicio: usize) -> Option<(Peca, usize)> {
 }
 
 fn casa_em(pecas: &[Peca], texto: &[char]) -> bool {
-    let Some((primeira, resto)) = pecas.split_first() else {
-        return texto.is_empty();
+    casa_desde(pecas, 0, texto, 0, &mut HashSet::new())
+}
+
+/// `pecas[p..]` casa `texto[t..]`? `falhas` guarda os pares (peça, posição)
+/// que já não casaram: sem isso, padrões com vários `*` (`*a*a*a*b`) refazem o
+/// mesmo trabalho um número exponencial de vezes e a trava fica minutos
+/// presa num nome comprido.
+fn casa_desde(
+    pecas: &[Peca],
+    p: usize,
+    texto: &[char],
+    t: usize,
+    falhas: &mut HashSet<(usize, usize)>,
+) -> bool {
+    let Some(peca) = pecas.get(p) else {
+        return t == texto.len();
     };
-    match primeira {
-        Peca::Letra(c) => texto.first() == Some(c) && casa_em(resto, &texto[1..]),
-        Peca::UmQualquer => texto.first().is_some_and(|c| *c != '/') && casa_em(resto, &texto[1..]),
+    if falhas.contains(&(p, t)) {
+        return false;
+    }
+    let resto = &texto[t..];
+    let casou = match peca {
+        Peca::Letra(c) => {
+            resto.first() == Some(c) && casa_desde(pecas, p + 1, texto, t + 1, falhas)
+        }
+        Peca::UmQualquer => {
+            resto.first().is_some_and(|c| *c != '/')
+                && casa_desde(pecas, p + 1, texto, t + 1, falhas)
+        }
         Peca::Classe { negada, itens } => {
-            texto.first().is_some_and(|c| {
+            resto.first().is_some_and(|c| {
                 let dentro = itens.iter().any(|(a, b)| a <= c && c <= b);
                 *c != '/' && dentro != *negada
-            }) && casa_em(resto, &texto[1..])
+            }) && casa_desde(pecas, p + 1, texto, t + 1, falhas)
         }
         Peca::Estrela => {
-            let limite = texto.iter().position(|c| *c == '/').unwrap_or(texto.len());
-            (0..=limite).any(|n| casa_em(resto, &texto[n..]))
+            let limite = resto.iter().position(|c| *c == '/').unwrap_or(resto.len());
+            (0..=limite).any(|n| casa_desde(pecas, p + 1, texto, t + n, falhas))
         }
-        Peca::DuasEstrelas => (0..=texto.len()).any(|n| casa_em(resto, &texto[n..])),
-        Peca::Alternativas(alternativas) => alternativas.iter().any(|alt| {
-            let mut junto = alt.clone();
-            junto.extend_from_slice(resto);
-            casa_em(&junto, texto)
+        Peca::DuasEstrelas => {
+            (0..=resto.len()).any(|n| casa_desde(pecas, p + 1, texto, t + n, falhas))
+        }
+        // A alternativa casa um pedaço do começo e o resto do padrão, o que
+        // sobra.
+        Peca::Alternativas(alternativas) => (0..=resto.len()).any(|n| {
+            alternativas.iter().any(|alt| casa_em(alt, &resto[..n]))
+                && casa_desde(pecas, p + 1, texto, t + n, falhas)
         }),
+    };
+    if !casou {
+        falhas.insert((p, t));
     }
+    casou
 }
 
 #[cfg(test)]
 mod testes {
-    use super::Filtro;
+    use super::{validar_regra, Filtro};
 
     fn filtro(regras: &[&str]) -> Filtro {
         Filtro::novo(&regras.iter().map(|r| r.to_string()).collect::<Vec<_>>())
@@ -335,5 +424,53 @@ mod testes {
         assert!(!f.exclui("importante.tmp", false));
         assert!(f.exclui("outro.tmp", false));
         assert!(!filtro(&[]).exclui("qualquer", false));
+    }
+
+    #[test]
+    fn glob_patologico_rapido() {
+        let f = filtro(&["- *a*a*a*a*a*a*a*b"]);
+        let nome = format!("{}.txt", "a".repeat(40));
+        let inicio = std::time::Instant::now();
+        assert!(!f.exclui(&nome, false));
+        assert!(!f.exclui(&format!("x/y/{nome}"), false));
+        assert!(
+            inicio.elapsed() < std::time::Duration::from_millis(100),
+            "levou {:?}",
+            inicio.elapsed()
+        );
+    }
+
+    #[test]
+    fn regra_invalida_recusada() {
+        for ruim in ["[", "{a,b", "a}", "]", "a]b", "[]", "", "   "] {
+            assert!(
+                validar_regra(ruim).is_err(),
+                "{ruim:?} deveria ser recusada"
+            );
+        }
+        for boa in [
+            "*.tmp",
+            "node_modules/",
+            "/Fotos/**",
+            "{a,{b,c}}",
+            "[a-]",
+            "x\\[",
+            "*.{log,bak}",
+            "Fotos \\[2020\\]",
+        ] {
+            assert!(validar_regra(boa).is_ok(), "{boa:?} deveria valer");
+        }
+    }
+
+    #[test]
+    fn alternativas_seguem_casando_com_o_resto() {
+        let f = filtro(&["- {a,ab}c*.txt", "- /x/{*,*/**}.bak"]);
+        assert!(f.exclui("ac.txt", false));
+        assert!(f.exclui("abc1.txt", false));
+        assert!(f.exclui("sub/abc.txt", false));
+        assert!(!f.exclui("abd.txt", false));
+        assert!(f.exclui("x/1.bak", false));
+        assert!(f.exclui("x/a/b/1.bak", false));
+        assert!(!f.exclui("y/1.bak", false));
     }
 }
