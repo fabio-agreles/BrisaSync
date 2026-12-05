@@ -28,7 +28,7 @@ export function Folders({
   profiles: Profile[];
   accounts: Account[];
   onAddFolder: () => void;
-  onUpdate: (profile: Profile) => void;
+  onUpdate: (profile: Profile, mensagem?: string) => Promise<boolean>;
   onDelete: (id: string) => void;
   onSync: (id: string, resync?: boolean, force?: boolean) => void;
   /** Pastas com rodada em andamento, de `snapshot.runningProfiles`. */
@@ -209,10 +209,13 @@ export function Folders({
                   value={profile.syncIntervalMin ?? ""}
                   onChange={(event) => {
                     const val = event.target.value;
-                    onUpdate({
-                      ...profile,
-                      syncIntervalMin: val ? Number(val) : null,
-                    });
+                    void onUpdate(
+                      {
+                        ...profile,
+                        syncIntervalMin: val ? Number(val) : null,
+                      },
+                      t("Intervalo da pasta salvo."),
+                    );
                   }}
                 >
                   <option value="">{t("Padrão")}</option>
@@ -229,7 +232,10 @@ export function Folders({
                     pasta: profile.remotePath || profile.account,
                   })}
                   disabled={!profile.enabled}
-                  onClick={() => onSync(profile.id, profile.resyncNeeded)}
+                  // Só sincroniza: se a pasta precisa de resync, o backend faz o
+                  // resync com a trava de lado vazio. `true` aqui seria um
+                  // resync forçado, que pula essa conferência.
+                  onClick={() => onSync(profile.id, false)}
                 >
                   <Icon name="refresh" size={15} />
                 </button>
@@ -239,7 +245,7 @@ export function Folders({
                   aria-checked={profile.enabled}
                   title={profile.enabled ? t("Desativar") : t("Ativar")}
                   aria-label={profile.enabled ? t("Desativar pasta") : t("Ativar pasta")}
-                  onClick={() => onUpdate({ ...profile, enabled: !profile.enabled })}
+                  onClick={() => void onUpdate({ ...profile, enabled: !profile.enabled })}
                 />
                 <button
                   className="tiny-btn"
@@ -343,10 +349,14 @@ export function Folders({
         <SelectiveSyncModal
           profile={selecting}
           onClose={() => setSelecting(null)}
-          onSave={(excludedFolders) => {
-            onUpdate({ ...selecting, excludedFolders });
-            notify(t("Seleção salva. A próxima sincronização aplicará os filtros."), "ok");
-            setSelecting(null);
+          onSave={async (excludedFolders) => {
+            // O aviso só vale depois que o backend aceitou; se falhar, o erro já
+            // apareceu e a janela fica aberta para tentar de novo.
+            const salvou = await onUpdate(
+              { ...selecting, excludedFolders },
+              t("Seleção salva. A próxima sincronização aplicará os filtros."),
+            );
+            if (salvou) setSelecting(null);
           }}
         />
       ) : null}
@@ -361,7 +371,7 @@ function SelectiveSyncModal({
 }: {
   profile: Profile;
   onClose: () => void;
-  onSave: (excludedFolders: string[]) => void;
+  onSave: (excludedFolders: string[]) => void | Promise<void>;
 }) {
   const t = useT();
   const [subPath, setSubPath] = useState("");

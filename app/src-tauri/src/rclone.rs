@@ -3,12 +3,16 @@ use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
-    sync::Arc,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
     time::Duration,
 };
 use tokio::{
-    process::{Child, Command},
-    sync::Mutex,
+    io::{AsyncBufReadExt, BufReader},
+    process::{Child, ChildStderr, Command},
+    sync::{oneshot, Mutex},
     time::sleep,
 };
 
@@ -40,8 +44,9 @@ impl Daemon {
 fn credenciais() -> AppResult<(String, String)> {
     let mut bytes = [0u8; 24];
     getrandom::fill(&mut bytes).map_err(|error| {
-        AppError::new(format!(
-            "não foi possível sortear a senha do motor de sincronização: {error}"
+        AppError::new(crate::idioma::escolhe(
+            format!("não foi possível sortear a senha do motor de sincronização: {error}"),
+            format!("could not generate the sync engine password: {error}"),
         ))
     })?;
     let senha = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -113,6 +118,9 @@ struct Inner {
     daemon: Mutex<Option<Daemon>>,
     client: reqwest::Client,
     proxy: std::sync::Mutex<String>,
+    /// Quantos daemons já subiram nesta execução. Quem guarda estado ligado a um
+    /// daemon (jobs, conexões) compara a geração para saber se ele foi trocado.
+    geracao: AtomicU64,
 }
 
 impl Rclone {
@@ -127,6 +135,7 @@ impl Rclone {
                 daemon: Mutex::new(None),
                 client,
                 proxy: std::sync::Mutex::new(String::new()),
+                geracao: AtomicU64::new(0),
             }),
         }
     }
@@ -149,7 +158,8 @@ impl Rclone {
     }
 
     /// Verifica se o candidato é um executável válido e seguro (arquivo regular,
-    /// não vazio e, no Unix, executável e sem permissão de escrita para outros).
+    /// não vazio e, no Unix, executável e não gravável por estranhos — ver
+    /// `permissoes_seguras`).
     fn is_valid_binary(candidate: &Path) -> bool {
         let Ok(meta) = std::fs::metadata(candidate) else {
             return false;
@@ -159,9 +169,8 @@ impl Rclone {
         }
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt as _;
-            let mode = meta.permissions().mode();
-            if mode & 0o111 == 0 || mode & 0o002 != 0 {
+            use std::os::unix::fs::MetadataExt as _;
+            if !permissoes_seguras(meta.mode(), meta.gid(), gid_do_usuario()) {
                 return false;
             }
         }
@@ -231,7 +240,7 @@ impl Rclone {
     pub async fn binary(&self) -> AppResult<PathBuf> {
         Self::find_binary().ok_or_else(|| {
             AppError::new(
-                "rclone não encontrado. Instale o rclone ou defina BRISASYNC_RCLONE com o caminho do executável.",
+                crate::idioma::texto("rclone não encontrado. Instale o rclone ou defina BRISASYNC_RCLONE com o caminho do executável.", "rclone not found. Install rclone or set BRISASYNC_RCLONE to the executable's path."),
             )
         })
     }
@@ -249,6 +258,16 @@ impl Rclone {
         })
     }
 
+    /// PID do daemon em execução, se houver.
+    pub async fn pid(&self) -> Option<u32> {
+        self.inner
+            .daemon
+            .lock()
+            .await
+            .as_ref()
+            .and_then(|daemon| daemon.child.id())
+    }
+
     pub async fn is_running(&self) -> bool {
         let mut guard = self.inner.daemon.lock().await;
         match guard.as_mut() {
@@ -263,7 +282,19 @@ impl Rclone {
         }
     }
 
+    /// Geração do daemon atual: começa em 0 e sobe a cada daemon novo que fica
+    /// pronto. Um valor diferente do guardado antes indica que o rclone foi
+    /// reiniciado (e os jobs/estado do daemon anterior não existem mais).
+    pub fn geracao(&self) -> u64 {
+        self.inner.geracao.load(Ordering::SeqCst)
+    }
+
     /// Sobe (ou reaproveita) o daemon `rclone rcd` em uma porta loopback livre.
+    ///
+    /// A porta é escolhida pelo próprio rclone (`--rc-addr 127.0.0.1:0`) e lida
+    /// da linha `Serving remote control on http://127.0.0.1:<porta>/` do stderr.
+    /// Reservar a porta aqui e soltá-la antes do spawn deixava uma janela em que
+    /// outro processo local podia ocupá-la — e receber a senha do painel.
     pub async fn ensure(&self) -> AppResult<u16> {
         let mut guard = self.inner.daemon.lock().await;
         if let Some(daemon) = guard.as_mut() {
@@ -274,84 +305,57 @@ impl Rclone {
         }
 
         let binary = self.binary().await?;
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(|error| {
-            AppError::new(format!(
-                "não foi possível reservar uma porta local: {error}"
-            ))
-        })?;
-        let port = listener
-            .local_addr()
-            .map_err(|error| AppError::new(format!("porta local inválida: {error}")))?
-            .port();
-        drop(listener);
 
         let (usuario, senha) = credenciais()?;
-        let mut command = Command::new(&binary);
-        command
-            .arg("rcd")
-            .arg("--rc-addr")
-            .arg(format!("127.0.0.1:{port}"))
-            // Sem `--rc-no-auth`: o painel exige HTTP Basic e a senha muda a cada
-            // execução (ver `credenciais`). A senha vai por variável de ambiente
-            // (`RCLONE_RC_PASS`) para não aparecer em `ps` / `/proc/<pid>/cmdline`.
-            .arg("--rc-user")
-            .arg(&usuario)
-            .env("RCLONE_RC_PASS", &senha)
-            .arg("--log-level")
-            // INFO (e não ERROR) para que cada tarefa devolva o log da execução:
-            // é dele que sai o resumo "No changes found" usado para não avisar
-            // sobre verificações automáticas que não moveram nada.
-            .arg("INFO")
-            .arg("--stats")
-            .arg("1s")
-            // ---------- velocidade ----------
-            // O Google Drive limita por *requisições por minuto* no projeto OAuth
-            // compartilhado do rclone (`project_number:202264815644`). Sem um teto,
-            // o rclone leva 403 em cascata e o “pacer” passa a dormir 8 s, 16 s por
-            // tentativa — a sincronização anda a poucos KB/s mesmo com banda sobrando.
-            // Pedir menos por segundo evita o castigo e o resultado é mais rápido.
-            .arg("--tpslimit")
-            .arg("10")
-            .arg("--tpslimit-burst")
-            .arg("20")
-            // Arquivos menores que o corte sobem em uma única requisição (em vez de
-            // uma por pedaço); os maiores usam pedaços de 32 MiB, o que reduz de ~13
-            // para 4 requisições um arquivo de 100 MiB.
-            .arg("--drive-upload-cutoff")
-            .arg("16M")
-            .arg("--drive-chunk-size")
-            .arg("32M")
-            // Mais arquivos em paralelo — o suficiente para encher a banda sem
-            // multiplicar os 403.
-            .arg("--transfers")
-            .arg("6")
-            .arg("--checkers")
-            .arg("8")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
         let proxy = self.current_proxy();
-        if !proxy.is_empty() {
-            command
-                .env("HTTP_PROXY", &proxy)
-                .env("HTTPS_PROXY", &proxy)
-                .env("ALL_PROXY", &proxy)
-                .env("http_proxy", &proxy)
-                .env("https_proxy", &proxy)
-                .env("all_proxy", &proxy)
-                .env("NO_PROXY", "127.0.0.1,localhost")
-                .env("no_proxy", "127.0.0.1,localhost");
-        }
-        // Sem console piscando no Windows (o rclone roda escondido a vida toda).
-        command.sem_console();
+        let mut command = comando_do_daemon(&binary, &usuario, &senha, &proxy);
         let mut child = command.spawn().map_err(|error| {
-            AppError::new(format!("não foi possível iniciar o rclone: {error}"))
+            AppError::new(crate::idioma::escolhe(
+                format!("não foi possível iniciar o rclone: {error}"),
+                format!("could not start rclone: {error}"),
+            ))
         })?;
+
+        let Some(stderr) = child.stderr.take() else {
+            let _ = child.start_kill();
+            return Err(AppError::new(crate::idioma::texto(
+                "não foi possível ler a saída do motor de sincronização",
+                "could not read the sync engine output",
+            )));
+        };
+        let (aviso_porta, porta_lida) = oneshot::channel();
+        tokio::spawn(drenar_stderr(stderr, aviso_porta));
+
+        let port = match tokio::time::timeout(Duration::from_secs(10), porta_lida).await {
+            Ok(Ok(port)) => port,
+            // Remetente largado: o stderr fechou sem a linha (o rclone saiu ou
+            // não é uma versão que a imprime).
+            Ok(Err(_)) => {
+                let erro = match child.try_wait() {
+                    Ok(Some(status)) => AppError::new(crate::idioma::escolhe(format!(
+                        "o rclone encerrou durante a inicialização ({status})"
+                    ), format!(
+                        "rclone exited during startup ({status})"
+                    ))),
+                    _ => AppError::new(
+                        crate::idioma::texto("o motor de sincronização não informou a porta. Verifique a instalação do rclone.", "the sync engine did not report its port. Check the rclone installation."),
+                    ),
+                };
+                let _ = child.start_kill();
+                return Err(erro);
+            }
+            Err(_) => {
+                let _ = child.start_kill();
+                return Err(AppError::new(crate::idioma::texto(
+                    "o motor de sincronização não respondeu. Verifique a instalação do rclone.",
+                    "the sync engine did not respond. Check the rclone installation.",
+                )));
+            }
+        };
 
         let mut ready = false;
         for _ in 0..40 {
-            if self
+            let resposta = self
                 .call_at(
                     port,
                     &usuario,
@@ -360,27 +364,31 @@ impl Rclone {
                     json!({}),
                     Duration::from_secs(2),
                 )
-                .await
-                .is_ok()
-            {
+                .await;
+            // O processo tem de estar vivo *e* a resposta tem de ser do rclone:
+            // outro serviço que atenda na porta não conta como pronto.
+            if let Ok(Some(status)) = child.try_wait() {
+                return Err(AppError::new(crate::idioma::escolhe(
+                    format!("o rclone encerrou durante a inicialização ({status})"),
+                    format!("rclone exited during startup ({status})"),
+                )));
+            }
+            if resposta.is_ok_and(|versao| resposta_de_versao_valida(&versao)) {
                 ready = true;
                 break;
-            }
-            if let Ok(Some(status)) = child.try_wait() {
-                return Err(AppError::new(format!(
-                    "o rclone encerrou durante a inicialização ({status})"
-                )));
             }
             sleep(Duration::from_millis(250)).await;
         }
 
         if !ready {
             let _ = child.start_kill();
-            return Err(AppError::new(
+            return Err(AppError::new(crate::idioma::texto(
                 "o motor de sincronização não respondeu. Verifique a instalação do rclone.",
-            ));
+                "the sync engine did not respond. Check the rclone installation.",
+            )));
         }
 
+        self.inner.geracao.fetch_add(1, Ordering::SeqCst);
         *guard = Some(Daemon {
             child,
             port,
@@ -398,8 +406,12 @@ impl Rclone {
                 .as_ref()
                 .map(|daemon| (daemon.port, daemon.credenciais()))
         };
-        let (port, (usuario, senha)) =
-            atual.ok_or_else(|| AppError::new("motor de sincronização não está em execução"))?;
+        let (port, (usuario, senha)) = atual.ok_or_else(|| {
+            AppError::new(crate::idioma::texto(
+                "motor de sincronização não está em execução",
+                "the sync engine is not running",
+            ))
+        })?;
         self.call_at(port, &usuario, &senha, method, params, timeout)
             .await
     }
@@ -462,13 +474,199 @@ impl Rclone {
             .is_some_and(|daemon| daemon.proxy != atual)
     }
 
+    /// Para o daemon com prazo de 3 s para sair sozinho (ver `stop_gracioso`).
     pub async fn stop(&self) {
+        self.stop_gracioso(Duration::from_secs(3)).await;
+    }
+
+    /// Pede ao rclone para sair (`core/quit`) e espera o processo terminar até
+    /// `prazo`; só depois disso o mata. Matar direto interrompia no meio a
+    /// gravação de estado (listagens do bisync, cache) que o rclone faz ao sair.
+    pub async fn stop_gracioso(&self, prazo: Duration) {
         let mut guard = self.inner.daemon.lock().await;
-        if let Some(mut daemon) = guard.take() {
-            let _ = daemon.child.start_kill();
-            let _ = daemon.child.wait().await;
+        let Some(mut daemon) = guard.take() else {
+            return;
+        };
+        let limite = tokio::time::Instant::now() + prazo;
+        if matches!(daemon.child.try_wait(), Ok(None)) {
+            let (usuario, senha) = daemon.credenciais();
+            let _ = tokio::time::timeout_at(
+                limite,
+                self.call_at(daemon.port, &usuario, &senha, "core/quit", json!({}), prazo),
+            )
+            .await;
+            if tokio::time::timeout_at(limite, daemon.child.wait())
+                .await
+                .is_ok()
+            {
+                return;
+            }
+        }
+        let _ = daemon.child.start_kill();
+        let _ = daemon.child.wait().await;
+    }
+}
+
+/// Variáveis de ambiente do rclone que tiram o log do stderr ou o calam.
+const VARIAVEIS_QUE_DESVIAM_O_LOG: [&str; 4] = [
+    "RCLONE_LOG_FILE",
+    "RCLONE_SYSLOG",
+    "RCLONE_LOG_SYSTEMD",
+    "RCLONE_QUIET",
+];
+
+/// Monta o comando do `rclone rcd` (sem iniciá-lo).
+fn comando_do_daemon(binary: &Path, usuario: &str, senha: &str, proxy: &str) -> Command {
+    let mut command = Command::new(binary);
+    command
+        .arg("rcd")
+        .arg("--rc-addr")
+        .arg("127.0.0.1:0")
+        // Sem `--rc-no-auth`: o painel exige HTTP Basic e a senha muda a cada
+        // execução (ver `credenciais`). A senha vai por variável de ambiente
+        // (`RCLONE_RC_PASS`) para não aparecer em `ps` / `/proc/<pid>/cmdline`.
+        .arg("--rc-user")
+        .arg(usuario)
+        .env("RCLONE_RC_PASS", senha)
+        .arg("--log-level")
+        // INFO (e não ERROR) para que cada tarefa devolva o log da execução:
+        // é dele que sai o resumo "No changes found" usado para não avisar
+        // sobre verificações automáticas que não moveram nada.
+        .arg("INFO")
+        .arg("--stats")
+        .arg("1s")
+        // ---------- velocidade ----------
+        // O Google Drive limita por *requisições por minuto* no projeto OAuth
+        // compartilhado do rclone (`project_number:202264815644`). Sem um teto,
+        // o rclone leva 403 em cascata e o “pacer” passa a dormir 8 s, 16 s por
+        // tentativa — a sincronização anda a poucos KB/s mesmo com banda sobrando.
+        // Pedir menos por segundo evita o castigo e o resultado é mais rápido.
+        .arg("--tpslimit")
+        .arg("10")
+        .arg("--tpslimit-burst")
+        .arg("20")
+        // Arquivos menores que o corte sobem em uma única requisição (em vez de
+        // uma por pedaço); os maiores usam pedaços de 32 MiB, o que reduz de ~13
+        // para 4 requisições um arquivo de 100 MiB.
+        .arg("--drive-upload-cutoff")
+        .arg("16M")
+        .arg("--drive-chunk-size")
+        .arg("32M")
+        // Mais arquivos em paralelo — o suficiente para encher a banda sem
+        // multiplicar os 403.
+        .arg("--transfers")
+        .arg("6")
+        .arg("--checkers")
+        .arg("8")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        // O stderr traz a porta escolhida (ver `porta_do_log`); depois dela é
+        // drenado até o fim para o rclone nunca travar com o pipe cheio.
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    // O ambiente do usuário não pode tirar a linha da porta do stderr:
+    // `RCLONE_LOG_FILE`, `RCLONE_SYSLOG` e `RCLONE_LOG_SYSTEMD` mandam o log para
+    // outro lugar e `RCLONE_QUIET` o reduz a ERROR (conferido no 1.75.2). Já
+    // `RCLONE_LOG_LEVEL` não atrapalha: o `--log-level` acima vale mais.
+    for variavel in VARIAVEIS_QUE_DESVIAM_O_LOG {
+        command.env_remove(variavel);
+    }
+    if !proxy.is_empty() {
+        command
+            .env("HTTP_PROXY", proxy)
+            .env("HTTPS_PROXY", proxy)
+            .env("ALL_PROXY", proxy)
+            .env("http_proxy", proxy)
+            .env("https_proxy", proxy)
+            .env("all_proxy", proxy)
+            .env("NO_PROXY", "127.0.0.1,localhost")
+            .env("no_proxy", "127.0.0.1,localhost");
+    }
+    // Sem console piscando no Windows (o rclone roda escondido a vida toda).
+    command.sem_console();
+    command
+}
+
+/// Lê o stderr do daemon: avisa a porta assim que a linha do painel aparece e
+/// continua consumindo o resto (descartado, como antes) até o processo fechar o
+/// pipe — com `--stats 1s` o rclone escreve sem parar e travaria com o pipe cheio.
+async fn drenar_stderr(stderr: ChildStderr, aviso_porta: oneshot::Sender<u16>) {
+    let mut aviso_porta = Some(aviso_porta);
+    let mut linhas = BufReader::new(stderr).lines();
+    loop {
+        match linhas.next_line().await {
+            Ok(Some(linha)) => {
+                if aviso_porta.is_some() {
+                    if let Some(porta) = porta_do_log(&linha) {
+                        if let Some(aviso) = aviso_porta.take() {
+                            let _ = aviso.send(porta);
+                        }
+                    }
+                }
+            }
+            Ok(None) => break,
+            // Linha que não é UTF-8 válido: `lines` desiste; segue drenando em bytes.
+            Err(_) => {
+                let mut resto = linhas.into_inner();
+                let mut lixo = Vec::new();
+                while matches!(resto.read_until(b'\n', &mut lixo).await, Ok(n) if n > 0) {
+                    lixo.clear();
+                }
+                break;
+            }
         }
     }
+}
+
+/// Gid que nenhum arquivo tem (`(gid_t)-1`): usado quando não dá para saber o
+/// grupo do usuário, e aí nenhum binário gravável pelo grupo é aceito.
+#[cfg(unix)]
+const GID_NENHUM: u32 = u32::MAX;
+
+/// Grupo efetivo deste processo. No Linux, `/proc/self` pertence ao uid/gid
+/// efetivos (sem `libc` como dependência direta não há `getegid()`); nos outros
+/// Unix, o grupo da pasta pessoal faz as vezes (no esquema de grupo privado é o
+/// mesmo).
+#[cfg(unix)]
+fn gid_do_usuario() -> u32 {
+    use std::os::unix::fs::MetadataExt as _;
+    #[cfg(target_os = "linux")]
+    if let Ok(proc_self) = std::fs::metadata("/proc/self") {
+        return proc_self.gid();
+    }
+    std::env::var_os("HOME")
+        .and_then(|home| std::fs::metadata(home).ok())
+        .map_or(GID_NENHUM, |home| home.gid())
+}
+
+/// Permissões aceitáveis para o binário do rclone (que recebe os tokens OAuth):
+/// executável, nunca gravável por outros, e gravável pelo grupo só quando o
+/// grupo do arquivo é o do usuário — o caso normal do Ubuntu (grupo privado,
+/// umask 002) e não um grupo compartilhado cujos membros poderiam trocá-lo.
+#[cfg(unix)]
+fn permissoes_seguras(mode: u32, gid_arquivo: u32, gid_usuario: u32) -> bool {
+    if mode & 0o111 == 0 || mode & 0o002 != 0 {
+        return false;
+    }
+    mode & 0o020 == 0 || gid_arquivo == gid_usuario
+}
+
+/// Porta do painel RC na linha `Serving remote control on http://127.0.0.1:<porta>/`
+/// que o `rclone rcd` imprime no stderr ao começar a escutar. Porta 0 não serve.
+fn porta_do_log(linha: &str) -> Option<u16> {
+    let (_, resto) = linha.split_once("Serving remote control on http://")?;
+    let endereco = resto.split('/').next()?;
+    let (_, porta) = endereco.rsplit_once(':')?;
+    porta.trim().parse::<u16>().ok().filter(|porta| *porta != 0)
+}
+
+/// Resposta de `core/version` que prova que quem atendeu é o rclone: precisa
+/// trazer o campo `version` preenchido.
+fn resposta_de_versao_valida(resposta: &Value) -> bool {
+    resposta
+        .get("version")
+        .and_then(Value::as_str)
+        .is_some_and(|versao| !versao.trim().is_empty())
 }
 
 /// Mensagem de erro de uma resposta RC sem vazar credenciais. O rclone devolve
@@ -561,6 +759,137 @@ mod tests {
                 || requisicao.contains("Authorization: Basic YnJpc2FzeW5jOnNlZ3JlZG8="),
             "requisição sem HTTP Basic: {requisicao}"
         );
+    }
+
+    /// Binário gravável por todos é recusado no disco de verdade; 755 passa.
+    #[cfg(unix)]
+    #[test]
+    fn binario_gravavel_por_outros_recusado() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let pasta = std::env::temp_dir().join(format!(
+            "brisasync-binario-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        std::fs::create_dir_all(&pasta).expect("pasta");
+        let arquivo = pasta.join("rclone");
+        std::fs::write(&arquivo, b"#!/bin/sh\n").expect("arquivo");
+
+        std::fs::set_permissions(&arquivo, std::fs::Permissions::from_mode(0o757))
+            .expect("chmod 757");
+        assert!(!Rclone::is_valid_binary(&arquivo), "0o757 foi aceito");
+
+        std::fs::set_permissions(&arquivo, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod 755");
+        assert!(Rclone::is_valid_binary(&arquivo), "0o755 foi recusado");
+
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    /// Gravável pelo grupo só é aceito quando o grupo é o do próprio usuário
+    /// (grupo privado do Ubuntu, umask 002); de outro grupo, um membro dele
+    /// trocaria o rclone que recebe os tokens OAuth. Gravável por todos e sem
+    /// permissão de execução nunca passam.
+    #[cfg(unix)]
+    #[test]
+    fn permissoes_do_binario() {
+        assert!(permissoes_seguras(0o755, 1000, 1000));
+        assert!(permissoes_seguras(0o755, 0, 1000));
+        assert!(permissoes_seguras(0o775, 1000, 1000));
+        assert!(!permissoes_seguras(0o775, 27, 1000));
+        assert!(!permissoes_seguras(0o757, 1000, 1000));
+        assert!(!permissoes_seguras(0o777, 1000, 1000));
+        assert!(!permissoes_seguras(0o644, 1000, 1000));
+    }
+
+    /// Variáveis do ambiente do usuário que mandam o log do rclone para fora do
+    /// stderr (ou o calam) sumiriam com a linha da porta e o motor não subiria.
+    #[test]
+    fn daemon_ignora_variaveis_que_desviam_o_log() {
+        let comando = comando_do_daemon(Path::new("rclone"), "brisasync", "segredo", "");
+        let removidas: Vec<String> = comando
+            .as_std()
+            .get_envs()
+            .filter(|(_, valor)| valor.is_none())
+            .map(|(chave, _)| chave.to_string_lossy().to_string())
+            .collect();
+        for variavel in [
+            "RCLONE_LOG_FILE",
+            "RCLONE_SYSLOG",
+            "RCLONE_LOG_SYSTEMD",
+            "RCLONE_QUIET",
+        ] {
+            assert!(
+                removidas.iter().any(|chave| chave == variavel),
+                "{variavel} não foi removida: {removidas:?}"
+            );
+        }
+    }
+
+    /// Prontidão só conta com uma resposta de `core/version` que tenha versão:
+    /// outro serviço na mesma porta (ou um corpo vazio) não é o rclone.
+    #[test]
+    fn prontidao_exige_versao() {
+        assert!(!resposta_de_versao_valida(&json!({})));
+        assert!(!resposta_de_versao_valida(&Value::Null));
+        assert!(!resposta_de_versao_valida(&json!({ "version": "" })));
+        assert!(resposta_de_versao_valida(&json!({ "version": "v1.75.2" })));
+    }
+
+    /// A porta vem da linha que o próprio rclone imprime ao abrir o painel.
+    #[test]
+    fn porta_lida_do_log_do_daemon() {
+        assert_eq!(
+            porta_do_log(
+                "2026/12/04 20:50:09 NOTICE: Serving remote control on http://127.0.0.1:40241/"
+            ),
+            Some(40241)
+        );
+        // Com `RCLONE_USE_JSON_LOG` a linha vira JSON e a porta continua legível.
+        assert_eq!(
+            porta_do_log(
+                r#"{"time":"2026-12-04T21:16:26-03:00","level":"notice","msg":"Serving remote control on http://127.0.0.1:43271/","source":"rcserver/rcserver.go:151"}"#
+            ),
+            Some(43271)
+        );
+        assert_eq!(
+            porta_do_log("2026/12/04 20:50:09 INFO  : Using --user u --pass XXXX"),
+            None
+        );
+        assert_eq!(
+            porta_do_log("NOTICE: Serving remote control on http://127.0.0.1:0/"),
+            None
+        );
+    }
+
+    /// Com o rclone real: `stop_gracioso` encerra pelo `core/quit` dentro do
+    /// prazo e cada daemon novo ganha uma geração nova.
+    #[tokio::test]
+    async fn parada_graciosa_e_geracao() {
+        if Rclone::find_binary().is_none() {
+            eprintln!("rclone ausente: pulando o teste de integração");
+            return;
+        }
+
+        let rclone = Rclone::new();
+        assert_eq!(rclone.geracao(), 0);
+        let primeira = rclone.ensure().await.expect("primeiro daemon");
+        assert_eq!(rclone.geracao(), 1);
+        // Reaproveitar o daemon vivo não muda a geração.
+        assert_eq!(rclone.ensure().await.expect("mesmo daemon"), primeira);
+        assert_eq!(rclone.geracao(), 1);
+
+        let inicio = std::time::Instant::now();
+        rclone.stop_gracioso(Duration::from_secs(5)).await;
+        assert!(
+            inicio.elapsed() < Duration::from_secs(5),
+            "o rclone não saiu pelo core/quit"
+        );
+        assert!(!rclone.is_running().await);
+
+        rclone.ensure().await.expect("segundo daemon");
+        assert_eq!(rclone.geracao(), 2);
+        rclone.stop().await;
     }
 
     /// Teste de verdade contra o rclone instalado (roda só onde ele existe):

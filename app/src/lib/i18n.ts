@@ -10,7 +10,7 @@
 //
 // `scripts/checar-i18n.mjs` lista as chaves usadas no código que ainda não têm
 // tradução, para isso não passar batido.
-import { useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 
 export type Lang = "pt" | "en";
 
@@ -54,7 +54,7 @@ export function traduzir(
   texto: string,
   valores?: Record<string, string | number>,
 ): string {
-  const base = lang === "en" ? EN[texto] ?? texto : texto;
+  const base = lang === "en" ? (Object.hasOwn(EN, texto) ? EN[texto] : texto) : texto;
   if (!valores) return base;
   return base.replace(/\{(\w+)\}/g, (bruto, nome: string) =>
     nome in valores ? String(valores[nome]) : bruto,
@@ -74,8 +74,10 @@ export function useIdioma(): Lang {
 /** Em componentes: `const t = useT()`. */
 export function useT() {
   const lang = useIdioma();
-  return (texto: string, valores?: Record<string, string | number>) =>
-    traduzir(lang, texto, valores);
+  return useCallback(
+    (texto: string, valores?: Record<string, string | number>) => traduzir(lang, texto, valores),
+    [lang],
+  );
 }
 
 /** Locale para Intl/`toLocaleDateString`. */
@@ -521,15 +523,9 @@ const EN: Record<string, string> = {
   "Manter a versão da nuvem?": "Keep the cloud version?",
   "Manter a versão deste computador?": "Keep this computer's version?",
   "Manter as duas versões?": "Keep both versions?",
-  "A cópia deste computador vai para a pasta “conflitos-resolvidos” da configuração do BrisaSync. Nada é apagado, e a versão da nuvem volta ao nome original.":
-    "This computer's copy goes to the “conflitos-resolvidos” folder in BrisaSync's configuration. Nothing is deleted, and the cloud version returns to the original name.",
-  "A cópia da nuvem vai para a pasta “conflitos-resolvidos” da configuração do BrisaSync. Nada é apagado, e a versão local volta ao nome original.":
-    "The cloud copy goes to the “conflitos-resolvidos” folder in BrisaSync's configuration. Nothing is deleted, and the local version returns to the original name.",
   "As duas cópias continuam na pasta, renomeadas com “(nuvem)” e “(local)”. O próximo bisync envia o resultado para a nuvem.":
     "Both copies stay in the folder, renamed with “(nuvem)” and “(local)”. The next bisync sends the result to the cloud.",
   "Resolver": "Resolve",
-  "A versão descartada fica guardada em “conflitos-resolvidos” dentro da configuração do BrisaSync.":
-    "The discarded version is kept in “conflitos-resolvidos” inside BrisaSync's configuration.",
 
   // ---- ajustes ----------------------------------------------------------
   "Nenhuma conta conectada.": "No account connected.",
@@ -679,6 +675,9 @@ const EN: Record<string, string> = {
   Sobre: "About",
   "Atualizações": "Updates",
   "Atualizar agora": "Update now",
+  "Atualizar agora?": "Update now?",
+  "Há uma sincronização em andamento. Atualizar agora interrompe a sincronização; ela recomeça quando o app abrir de novo. Continuar?":
+    "A sync is in progress. Updating now interrupts it; it starts again when the app reopens. Continue?",
   "Baixando…": "Downloading…",
   "Atualização baixada em {caminho}": "Update downloaded to {caminho}",
   "A versão {versao} já está publicada.": "Version {versao} is already published.",
@@ -744,6 +743,51 @@ const EN: Record<string, string> = {
   "Escolher a primeira pasta": "Choose the first folder",
   "Defina a pasta local e a pasta remota que ficarão iguais nos dois lados.":
     "Pick the local folder and remote folder to keep identical on both sides.",
+  // Tarefa 10 da auditoria
+  "{enviados} de {total} arquivos enviados para {conta}:{caminho}.":
+    "{enviados} of {total} files uploaded to {conta}:{caminho}.",
+  "Nenhum arquivo enviado.": "No file uploaded.",
+  "Essa pasta está sincronizando agora. Tente de novo quando a rodada terminar.":
+    "That folder is syncing right now. Try again when the round finishes.",
+  "Já existe na nuvem uma pasta (ou arquivo) com o nome \"{nome}\". Renomeie antes de enviar.":
+    "A folder (or file) named \"{nome}\" already exists in the cloud. Rename it before uploading.",
+  // Tarefa 11 da auditoria
+  "Alterações salvas.": "Changes saved.",
+  "Pastas com exclusões barradas ficaram de fora. Decida em Pastas.":
+    "Folders with blocked deletions were skipped. Decide in Folders.",
+  // Tarefa 12 da auditoria
+  "Preparando a sincronização…": "Preparing to sync…",
+  "Veja o motivo em Pastas.": "See the reason in Folders.",
+  "Não foi possível ler a cota.": "Could not read the quota.",
+  "Tentar de novo": "Try again",
+  "Fecha ao sair": "Quits on close",
+  "Fechar a janela encerra o app.": "Closing the window quits the app.",
+  "Intervalo da pasta salvo.": "Folder interval saved.",
+  "Esvaziar a lixeira?": "Empty the trash?",
+  "Esvaziar": "Empty",
+  "Os arquivos da lixeira são apagados de vez e não dá para restaurá-los depois.":
+    "Files in the trash are deleted for good and cannot be restored afterwards.",
+  "Algumas pastas estão sincronizando; a lixeira delas fica para depois.":
+    "Some folders are syncing; their trash will be emptied later.",
+  "A cópia deste computador vai para “Lixeira e versões anteriores”, aqui nesta tela, e dá para restaurá-la. A versão da nuvem volta ao nome original.":
+    "This computer's copy goes to “Trash and previous versions”, on this screen, and can be restored. The cloud version returns to the original name.",
+  "A cópia descartada fica em “Lixeira e versões anteriores”, nesta tela.":
+    "The discarded copy is kept in “Trash and previous versions”, on this screen.",
+  "A cópia descartada fica na lixeira do provedor, não nesta tela.":
+    "The discarded copy is kept in the provider's trash, not on this screen.",
+  "•••••••• (salvo)": "•••••••• (saved)",
+  "Apagar credenciais": "Remove credentials",
+  "Para apagar as credenciais, use \"Apagar credenciais\".":
+    "To remove the credentials, use \"Remove credentials\".",
+  "Credenciais apagadas.": "Credentials deleted.",
+  // Revisão final da auditoria
+  "A cópia da nuvem vai para a lixeira do provedor (a do próprio serviço, fora do BrisaSync). A cópia local dessa versão fica em “Lixeira e versões anteriores”, aqui nesta tela, e dá para restaurá-la. A versão local volta ao nome original.":
+    "The cloud copy goes to the provider's own trash (the service's, outside BrisaSync). The local copy of that version is kept in “Trash and previous versions”, on this screen, and can be restored. The local version returns to the original name.",
+  // Versão candidata (RC)
+  "Versão candidata: pronta para uso, salvo problemas de última hora.":
+    "Release candidate: ready to use, barring last-minute issues.",
+  "Versão candidata: pronta para uso, salvo problemas de última hora. Se algo der errado, conte em github.com/fabio-agreles/BrisaSync/issues.":
+    "Release candidate: ready to use, barring last-minute issues. If something goes wrong, tell us at github.com/fabio-agreles/BrisaSync/issues.",
 };
 
 export type ChaveDeTraducao = keyof typeof EN;

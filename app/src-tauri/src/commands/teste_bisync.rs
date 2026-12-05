@@ -17,8 +17,21 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// Base das pastas dos testes. Com um `TMPDIR` longo, os dois caminhos juntos
+/// passariam do limite do nome da sessão do bisync (ver
+/// `validar_tamanho_da_sessao`) e todos os testes falhariam com "prior lock
+/// file found"; aí os testes usam o `/tmp`.
+fn base_temporaria() -> PathBuf {
+    let tmp = std::env::temp_dir();
+    if cfg!(unix) && tmp.as_os_str().len() > 40 && Path::new("/tmp").is_dir() {
+        PathBuf::from("/tmp")
+    } else {
+        tmp
+    }
+}
+
 fn pasta_temporaria(nome: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
+    let dir = base_temporaria().join(format!(
         "brisasync-bisync-{nome}-{}-{}",
         std::process::id(),
         super::new_id()
@@ -960,4 +973,148 @@ async fn pasta_excluida_com_colchetes_fica_de_fora() {
     for dir in [&nuvem, &local, &lixeira, &workdir] {
         let _ = fs::remove_dir_all(dir);
     }
+}
+
+/// O limite que `validar_tamanho_da_sessao` aplica cabe de fato no rclone: um
+/// par exatamente no limite sincroniza e faz a rodada normal seguinte.
+#[cfg(unix)]
+#[tokio::test]
+async fn par_no_limite_do_nome_da_sessao_sincroniza() {
+    use super::{nome_da_sessao_do_bisync, validar_tamanho_da_sessao};
+    if !achar_rclone() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "rclone não encontrado no CI: rode scripts/fetch-rclone.sh"
+        );
+        eprintln!("rclone não encontrado: teste de integração do bisync pulado");
+        return;
+    }
+    // Base curta e fixa (fora do TMPDIR, que pode ser longo).
+    let base = PathBuf::from(format!("/tmp/bsl{}", std::process::id()));
+    let nuvem = base.join("n");
+    let curto = base.join("l");
+    let sobra =
+        236 - nome_da_sessao_do_bisync(&nuvem.to_string_lossy(), &curto.to_string_lossy()).len();
+    let local = base.join(format!("l{}", "x".repeat(sobra)));
+    let (nuvem_txt, local_txt) = (nuvem.to_string_lossy(), local.to_string_lossy());
+    assert_eq!(nome_da_sessao_do_bisync(&nuvem_txt, &local_txt).len(), 236);
+    assert!(validar_tamanho_da_sessao(&nuvem_txt, &local_txt).is_ok());
+    let longo = format!("{local_txt}x");
+    assert!(validar_tamanho_da_sessao(&nuvem_txt, &longo).is_err());
+
+    fs::create_dir_all(&nuvem).unwrap();
+    fs::create_dir_all(&local).unwrap();
+    let lixeira = base.join("t");
+    let workdir = base.join("w");
+    fs::create_dir_all(&workdir).unwrap();
+    escrever(&nuvem, "a.txt", "nuvem");
+    let params = |resync: bool| {
+        parametros_do_bisync(
+            &nuvem_txt,
+            &local_txt,
+            resync,
+            vec![],
+            &lixeira,
+            &format!("{}/c", base.to_string_lossy()),
+            "none",
+            false,
+        )
+    };
+    let rclone = Rclone::new();
+    rclone.ensure().await.expect("daemon do rclone");
+    let status = rodar(&rclone, params(true), &workdir).await;
+    assert_eq!(status["success"], true, "resync falhou: {status}");
+    escrever(&local, "b.txt", "local");
+    let status = rodar(&rclone, params(false), &workdir).await;
+    assert_eq!(status["success"], true, "rodada normal falhou: {status}");
+    assert!(nuvem.join("b.txt").is_file());
+    rclone.stop().await;
+    let _ = fs::remove_dir_all(&base);
+}
+
+/// `Filtro` (a trava de lado vazio) decide igual ao rclone: mesma árvore,
+/// mesmas regras, e a lista de arquivos que sobra tem de ser idêntica à do
+/// `rclone lsf --filter`.
+#[tokio::test]
+async fn filtro_da_trava_bate_com_o_rclone() {
+    use crate::filtro::Filtro;
+    if !achar_rclone() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "rclone não encontrado no CI: rode scripts/fetch-rclone.sh"
+        );
+        return;
+    }
+    let raiz = pasta_temporaria("filtro");
+    let arquivos = [
+        "a.tmp",
+        "nota.txt",
+        "Docs/b.tmp",
+        "Docs/c.txt",
+        "Docs/Antigos/2019/x.pdf",
+        "Docs/Antigos.txt",
+        "proj/node_modules/m/i.js",
+        "proj/src/main.rs",
+        "Fotos [2020]/f.jpg",
+        "Fotos 2021/g.jpg",
+        "raiz.log",
+        "sub/raiz.log",
+        "arquivo1.md",
+        "arquivo12.md",
+        "Lista/um.txt",
+        "Lista/fundo/dois.txt",
+        "Cofre Pessoal/s.txt",
+        "z/y/fundo.bak",
+    ];
+    for arquivo in arquivos {
+        escrever(&raiz, arquivo, "x");
+    }
+    let regras: Vec<String> = [
+        "- *.tmp",
+        "- /Docs/Antigos/**",
+        "- node_modules/",
+        r"- /Fotos \[2020\]/**",
+        "- /raiz.log",
+        "- arquivo?.md",
+        "- /Lista/*",
+        "- /Cofre Pessoal/**",
+        "- /Cofre Pessoal",
+        "- **/fundo.{bak,old}",
+    ]
+    .iter()
+    .map(|r| r.to_string())
+    .collect();
+
+    let binario = crate::rclone::Rclone::find_binary().expect("rclone");
+    let mut comando = std::process::Command::new(binario);
+    comando.args(["lsf", "-R", "--files-only"]);
+    for regra in &regras {
+        comando.arg("--filter").arg(regra);
+    }
+    let saida = comando.arg(&raiz).output().expect("rclone lsf");
+    assert!(saida.status.success(), "{saida:?}");
+    let mut do_rclone: Vec<String> = String::from_utf8_lossy(&saida.stdout)
+        .lines()
+        .map(str::to_string)
+        .collect();
+    do_rclone.sort();
+
+    let filtro = Filtro::novo(&regras);
+    let mut do_app: Vec<String> = Vec::new();
+    for arquivo in arquivos {
+        let mut pasta_fora = false;
+        let partes: Vec<&str> = arquivo.split('/').collect();
+        for n in 1..partes.len() {
+            if filtro.exclui_pasta(&partes[..n].join("/")) {
+                pasta_fora = true;
+                break;
+            }
+        }
+        if !pasta_fora && !filtro.exclui(arquivo, false) {
+            do_app.push(arquivo.to_string());
+        }
+    }
+    do_app.sort();
+    assert_eq!(do_app, do_rclone);
+    let _ = fs::remove_dir_all(&raiz);
 }

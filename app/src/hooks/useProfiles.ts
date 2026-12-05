@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react";
-import { api, errorMessage } from "../lib/bridge";
+import { api, errorCode, errorMessage } from "../lib/bridge";
 import { t as tr } from "../lib/i18n";
 import type { Profile, Snapshot } from "../lib/types";
 
@@ -21,28 +21,39 @@ export function useProfiles(
         setSnapshot(await api.startSync(id, resync, force));
         notify(tr("Sincronização iniciada."), "ok");
       } catch (cause) {
-        notify(errorMessage(cause), "error");
+        // Pasta já sincronizando: nada falhou, só não há o que iniciar.
+        notify(errorMessage(cause), errorCode(cause) === "pasta_sincronizando" ? "info" : "error");
       }
     },
     [notify, setSnapshot],
   );
 
+  // Devolve se o backend aceitou a alteração, para a tela só fechar o que
+  // editava quando deu certo. `mensagem` troca o aviso de sucesso.
   const updateProfile = useCallback(
-    async (profile: Profile) => {
+    async (profile: Profile, mensagem?: string): Promise<boolean> => {
       try {
         const updated = await api.updateProfile(profile);
+        const antes = profiles.find((item) => item.id === updated.id);
         setProfiles((items) =>
           items.map((item) => (item.id === updated.id ? updated : item)),
         );
         notify(
-          updated.enabled ? tr("Pasta ativada.") : tr("Pasta desativada."),
+          mensagem ??
+            (antes && antes.enabled === updated.enabled
+              ? tr("Alterações salvas.")
+              : updated.enabled
+                ? tr("Pasta ativada.")
+                : tr("Pasta desativada.")),
           "ok",
         );
+        return true;
       } catch (cause) {
         notify(errorMessage(cause), "error");
+        return false;
       }
     },
-    [notify],
+    [notify, profiles],
   );
 
   const deleteProfile = useCallback(

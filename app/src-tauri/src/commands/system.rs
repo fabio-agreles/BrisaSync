@@ -9,6 +9,7 @@ use crate::{
 };
 use serde_json::Value;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
@@ -34,7 +35,45 @@ pub async fn clear_activity(app: AppHandle, state: State<'_, AppState>) -> AppRe
 
 #[tauri::command]
 pub async fn get_settings(state: State<'_, AppState>) -> AppResult<Settings> {
-    Ok(state.settings.lock().await.clone())
+    Ok(mascarar(&*state.settings.lock().await))
+}
+
+/// Cópia dos ajustes para o webview: os segredos OAuth ficam no Rust, e a
+/// interface só descobre, pelas flags, que existe um gravado.
+fn mascarar(ajustes: &Settings) -> Settings {
+    let mut visto = ajustes.clone();
+    visto.drive_secret_salvo = !visto.drive_client_secret.is_empty();
+    visto.dropbox_secret_salvo = !visto.dropbox_client_secret.is_empty();
+    visto.drive_client_secret.clear();
+    visto.dropbox_client_secret.clear();
+    visto
+}
+
+/// Inverso de `mascarar` ao salvar: segredo vazio com a flag ligada significa
+/// "não mexi" e mantém o gravado; com a flag desligada, a pessoa o apagou.
+/// Um segredo digitado vale sempre. As flags guardadas refletem o resultado.
+fn mesclar_segredos(novo: &mut Settings, gravado: &Settings) {
+    if novo.drive_client_secret.is_empty() && novo.drive_secret_salvo {
+        novo.drive_client_secret = gravado.drive_client_secret.clone();
+    }
+    if novo.dropbox_client_secret.is_empty() && novo.dropbox_secret_salvo {
+        novo.dropbox_client_secret = gravado.dropbox_client_secret.clone();
+    }
+    novo.drive_secret_salvo = !novo.drive_client_secret.is_empty();
+    novo.dropbox_secret_salvo = !novo.dropbox_client_secret.is_empty();
+}
+
+/// Recusa regras de ignorar que o rclone rejeitaria (e aí nenhuma pasta
+/// sincroniza).
+fn validar_ajustes(novo: &Settings) -> AppResult<()> {
+    for regra in &novo.ignore_rules {
+        // Linhas em branco são descartadas na hora de montar o filtro.
+        if regra.trim().is_empty() {
+            continue;
+        }
+        crate::filtro::validar_regra(regra).map_err(AppError::new)?;
+    }
+    Ok(())
 }
 
 /// Recusa um limite de banda inválido, mas só quando o campo mudou: versões
@@ -66,18 +105,26 @@ pub(crate) fn reiniciar_por_proxy(mudou: bool, pendentes: usize) -> bool {
 pub async fn save_settings(
     app: AppHandle,
     state: State<'_, AppState>,
-    settings: Settings,
+    mut settings: Settings,
 ) -> AppResult<Settings> {
     {
         let mut stored = state.settings.lock().await;
         validar_limites(&stored, &settings)?;
+        // Só quando as regras mudaram: uma regra velha inválida já gravada não
+        // pode impedir de salvar os outros ajustes.
+        if stored.ignore_rules != settings.ignore_rules {
+            validar_ajustes(&settings)?;
+        }
         // Só quando o proxy mudou: um valor antigo inválido não pode impedir
         // de salvar os outros ajustes.
         if stored.proxy.trim() != settings.proxy.trim() {
             crate::rede::validar_proxy(&settings.proxy).map_err(AppError::new)?;
         }
+        mesclar_segredos(&mut settings, &stored);
+        // Grava antes de trocar a memória: se o disco recusar, o agendador
+        // continua com os ajustes que de fato estão salvos.
+        state.save_settings(&settings)?;
         *stored = settings.clone();
-        state.save_settings(&stored)?;
     }
     // Cópia atômica para o fechamento da janela, que não pode esperar o Mutex.
     state.guardar_close_quits(settings.close_quits);
@@ -92,7 +139,7 @@ pub async fn save_settings(
     crate::idioma::definir(&settings.language);
     crate::tray::aplicar_idioma(&app);
     let _ = app.emit("settings://changed", ());
-    Ok(settings)
+    Ok(mascarar(&settings))
 }
 
 #[tauri::command]
@@ -219,10 +266,17 @@ pub fn reveal_path(path: String) -> AppResult<()> {
     // `explorer`) também abririam um endereço ou entenderiam `-algo` como opção.
     let alvo = std::path::Path::new(&path);
     if !alvo.is_absolute() || !alvo.exists() {
-        return Err(AppError::new(format!("caminho local inválido: {path}")));
+        return Err(AppError::new(crate::idioma::escolhe(
+            format!("caminho local inválido: {path}"),
+            format!("invalid local path: {path}"),
+        )));
     }
-    abrir_no_sistema(alvo)
-        .map_err(|error| AppError::new(format!("não foi possível abrir {path}: {error}")))?;
+    abrir_no_sistema(alvo).map_err(|error| {
+        AppError::new(crate::idioma::escolhe(
+            format!("não foi possível abrir {path}: {error}"),
+            format!("could not open {path}: {error}"),
+        ))
+    })?;
     Ok(())
 }
 
@@ -250,8 +304,12 @@ pub fn hide_window(app: AppHandle) {
 #[tauri::command]
 pub async fn open_config_folder(state: State<'_, AppState>) -> AppResult<String> {
     let path = state.dir.display().to_string();
-    abrir_no_sistema(&state.dir)
-        .map_err(|error| AppError::new(format!("não foi possível abrir {path}: {error}")))?;
+    abrir_no_sistema(&state.dir).map_err(|error| {
+        AppError::new(crate::idioma::escolhe(
+            format!("não foi possível abrir {path}: {error}"),
+            format!("could not open {path}: {error}"),
+        ))
+    })?;
     Ok(path)
 }
 
@@ -389,15 +447,6 @@ pub(super) fn montar_relatorio(ctx: &ContextoRelatorio<'_>) -> String {
         "- regras de ignorar: {}\n",
         settings.ignore_rules.len()
     ));
-    texto.push_str(&format!(
-        "- conversão de docs Google: {}, symlinks: {}\n",
-        if settings.docs_conversion {
-            "sim"
-        } else {
-            "não"
-        },
-        if settings.symlinks { "sim" } else { "não" }
-    ));
     let credenciais = oauth::efetivas((&settings.drive_client_id, &settings.drive_client_secret));
     texto.push_str(&format!(
         "- credenciais OAuth: {}\n",
@@ -510,8 +559,10 @@ fn sistema_legivel() -> String {
         .unwrap_or_else(|| "sistema desconhecido".to_string())
 }
 
-/// Consulta a última Release pública do repositório. Repositório privado (ou
-/// rede fora) devolve `None` em vez de erro: não é falha do app.
+/// Consulta a última Release pública do repositório. `None` só quando a
+/// resposta veio e a versão publicada não é mais nova que a instalada. Rede
+/// fora ou resposta HTTP de erro (limite da API, 403, 503…) viram erro: dizer
+/// "você está na versão mais nova" nesses casos seria afirmar o que não se sabe.
 #[tauri::command]
 pub async fn check_update() -> AppResult<Option<UpdateInfo>> {
     const URL: &str = "https://api.github.com/repos/fabio-agreles/BrisaSync/releases/latest";
@@ -530,11 +581,14 @@ pub async fn check_update() -> AppResult<Option<UpdateInfo>> {
         .send()
         .await
         .map_err(|erro| {
-            AppError::new(format!("não foi possível consultar a atualização: {erro}"))
+            AppError::new(crate::idioma::escolhe(
+                format!("não foi possível consultar a atualização: {erro}"),
+                format!("could not check for the update: {erro}"),
+            ))
         })?;
 
     if !resposta.status().is_success() {
-        return Ok(None);
+        return Err(erro_http_da_atualizacao(resposta.status().as_u16()));
     }
     let corpo: Value = resposta
         .json()
@@ -566,6 +620,31 @@ pub async fn check_update() -> AppResult<Option<UpdateInfo>> {
         asset_url,
         asset_name,
     }))
+}
+
+/// Mensagem para uma resposta HTTP de erro da API de releases.
+pub(crate) fn erro_http_da_atualizacao(status: u16) -> AppError {
+    let motivo = match status {
+        403 | 429 => crate::idioma::texto(
+            "o GitHub limitou as consultas por enquanto; tente de novo mais tarde",
+            "GitHub is rate-limiting requests for now; try again later",
+        ),
+        500..=599 => crate::idioma::texto(
+            "o GitHub está indisponível no momento",
+            "GitHub is unavailable right now",
+        ),
+        _ => crate::idioma::texto(
+            "resposta inesperada do GitHub",
+            "unexpected response from GitHub",
+        ),
+    };
+    AppError::com_codigo(
+        "atualizacao_indisponivel",
+        crate::idioma::escolhe(
+            format!("não foi possível verificar atualizações (HTTP {status}): {motivo}"),
+            format!("could not check for updates (HTTP {status}): {motivo}"),
+        ),
+    )
 }
 
 fn escolher_asset_da_release(assets: &[Value]) -> Option<(String, String)> {
@@ -612,7 +691,10 @@ async fn verificar_assinatura(url: &str, file_name: &str, bytes: &[u8]) -> AppRe
 
     let sig_url = format!("{url}.sig");
     if !url_de_atualizacao_valida(&sig_url) {
-        return Err(AppError::new("endereço de assinatura não permitido"));
+        return Err(AppError::new(crate::idioma::texto(
+            "endereço de assinatura não permitido",
+            "signature address not allowed",
+        )));
     }
     let cliente = crate::rede::construtor()
         .timeout(Duration::from_secs(60))
@@ -626,19 +708,31 @@ async fn verificar_assinatura(url: &str, file_name: &str, bytes: &[u8]) -> AppRe
         )
         .send()
         .await
-        .map_err(|erro| AppError::new(format!("não foi possível baixar a assinatura: {erro}")))?;
+        .map_err(|erro| {
+            AppError::new(crate::idioma::escolhe(
+                format!("não foi possível baixar a assinatura: {erro}"),
+                format!("could not download the signature: {erro}"),
+            ))
+        })?;
     if !resposta.status().is_success() {
-        return Err(AppError::new(
+        return Err(AppError::new(crate::idioma::texto(
             "esta versão não tem assinatura publicada; instale pela página de versões",
-        ));
+            "this version has no published signature; install from the releases page",
+        )));
     }
-    let assinatura_texto = resposta
-        .text()
-        .await
-        .map_err(|erro| AppError::new(format!("erro ao ler a assinatura: {erro}")))?;
+    let assinatura_texto = resposta.text().await.map_err(|erro| {
+        AppError::new(crate::idioma::escolhe(
+            format!("erro ao ler a assinatura: {erro}"),
+            format!("error reading the signature: {erro}"),
+        ))
+    })?;
 
-    let chave = PublicKey::from_base64(CHAVE_PUBLICA_ATUALIZACAO)
-        .map_err(|erro| AppError::new(format!("chave pública inválida: {erro}")))?;
+    let chave = PublicKey::from_base64(CHAVE_PUBLICA_ATUALIZACAO).map_err(|erro| {
+        AppError::new(crate::idioma::escolhe(
+            format!("chave pública inválida: {erro}"),
+            format!("invalid public key: {erro}"),
+        ))
+    })?;
     // O `.sig` publicado é o texto minisign em base64 (como o updater do Tauri lê).
     let assinatura_texto = decodificar_assinatura(&assinatura_texto).map_err(|erro| {
         AppError::new(crate::idioma::escolhe(
@@ -653,7 +747,10 @@ async fn verificar_assinatura(url: &str, file_name: &str, bytes: &[u8]) -> AppRe
         ))
     })?;
     chave.verify(bytes, &assinatura, false).map_err(|_| {
-        AppError::new("a assinatura da atualização não confere; instalação cancelada")
+        AppError::new(crate::idioma::texto(
+            "a assinatura da atualização não confere; instalação cancelada",
+            "the update signature does not match; installation cancelled",
+        ))
     })?;
     // A assinatura vale para os bytes, mas não diz sozinha qual pacote é: sem esta
     // conferência, um pacote antigo (com assinatura válida) poderia ser trocado
@@ -793,29 +890,131 @@ pub(crate) fn pasta_privada_de_download() -> std::io::Result<PathBuf> {
 }
 
 /// Baixa o pacote da nova versão e inicia a instalação (ou abre o instalador).
+/// Código do erro devolvido quando há sincronização em andamento e quem pediu
+/// a atualização ainda não confirmou que ela pode ser interrompida.
+pub(crate) const SINCRONIZACAO_ATIVA: &str = "sincronizacao_ativa";
+
+/// Antes de reiniciar ou fechar para atualizar: nenhuma rodada nova começa e as
+/// em andamento são paradas. Se alguma não confirmar a parada, desfaz a pausa
+/// (se ela não existia) e recusa — fechar o app com o rclone escrevendo é o
+/// que deixaria uma trava `.lck` e listas pela metade.
+async fn parar_tudo_para_atualizar(state: &AppState, ja_instalada: bool) -> AppResult<()> {
+    let estava_pausado = state.paused.swap(true, Ordering::SeqCst);
+    let falhas = super::sincronia::stop_running_jobs(state).await;
+    if falhas > 0 {
+        if !estava_pausado {
+            state.paused.store(false, Ordering::SeqCst);
+        }
+        return Err(AppError::new(if ja_instalada {
+            crate::idioma::texto(
+                "uma sincronização não parou; a atualização foi instalada e vale na próxima vez que o app abrir",
+                "a sync did not stop; the update was installed and takes effect the next time the app starts",
+            )
+        } else {
+            crate::idioma::texto(
+                "uma sincronização não parou; tente atualizar de novo em instantes",
+                "a sync did not stop; try updating again in a moment",
+            )
+        }));
+    }
+    Ok(())
+}
+
+/// Endereço do proxy de Ajustes como `Url` para o updater; sem esquema vale
+/// `http://`, como no resto do app. Vazio ou ilegível = sem proxy próprio.
+fn url_do_proxy(proxy: &str) -> Option<tauri::Url> {
+    let proxy = proxy.trim();
+    if proxy.is_empty() {
+        return None;
+    }
+    let endereco = if proxy.contains("://") {
+        proxy.to_string()
+    } else {
+        format!("http://{proxy}")
+    };
+    tauri::Url::parse(&endereco).ok()
+}
+
+/// Antes de o app sair: para as tarefas que ele disparou (prazo de 5 s, para
+/// não prender a saída com o rclone travado) e depois o rclone, com 3 s para
+/// ele terminar de gravar o estado do bisync.
+pub async fn parar_ao_sair(state: &AppState) {
+    let _ = tokio::time::timeout(
+        Duration::from_secs(5),
+        super::sincronia::stop_running_jobs(state),
+    )
+    .await;
+    // Teto também para a parada do daemon: sair durante uma subida lenta não
+    // pode passar do limite antigo de 5 s.
+    let _ = tokio::time::timeout(
+        Duration::from_secs(5),
+        state.rclone.stop_gracioso(Duration::from_secs(3)),
+    )
+    .await;
+}
+
 #[tauri::command]
-pub async fn install_update(app: AppHandle, url: String, file_name: String) -> AppResult<String> {
+pub async fn install_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    url: String,
+    file_name: String,
+    interromper: Option<bool>,
+) -> AppResult<String> {
+    // Como o "Sair" da bandeja: com sincronização em andamento, pergunta antes.
+    // No Flatpak o pacote só é aberto no instalador do sistema; o app não
+    // reinicia e não há o que interromper.
+    let vai_reiniciar = !autostart::in_flatpak();
+    if vai_reiniciar
+        && !state.pastas_em_andamento().await.is_empty()
+        && !interromper.unwrap_or(false)
+    {
+        return Err(AppError::com_codigo(
+            SINCRONIZACAO_ATIVA,
+            crate::idioma::texto("há uma sincronização em andamento", "a sync is in progress"),
+        ));
+    }
     if !url_de_atualizacao_valida(&url) {
-        return Err(AppError::new("endereço de atualização não permitido"));
+        return Err(AppError::new(crate::idioma::texto(
+            "endereço de atualização não permitido",
+            "update address not allowed",
+        )));
     }
     if file_name.is_empty()
         || file_name == "."
         || file_name == ".."
         || file_name.contains(['/', '\\'])
     {
-        return Err(AppError::new("nome de arquivo inválido"));
+        return Err(AppError::new(crate::idioma::texto(
+            "nome de arquivo inválido",
+            "invalid file name",
+        )));
     }
 
     if !autostart::in_flatpak() {
         use tauri_plugin_updater::UpdaterExt as _;
-        if let Ok(updater) = app.updater() {
+        // Com proxy em Ajustes, o updater (que tem o próprio cliente HTTP) o usa.
+        let proxy = state.settings.lock().await.proxy.trim().to_string();
+        let mut construtor = app.updater_builder();
+        if let Some(url) = url_do_proxy(&proxy) {
+            construtor = construtor.proxy(url);
+        }
+        if let Ok(updater) = construtor.build() {
             if let Ok(Some(update)) = updater.check().await {
-                update
-                    .download_and_install(|_, _| {}, || {})
-                    .await
-                    .map_err(|erro| {
-                        AppError::new(format!("falha ao instalar atualização: {erro}"))
-                    })?;
+                // Para as rodadas antes de baixar e instalar: o instalador
+                // substitui o app, e um bisync no meio deixaria trava e listas
+                // pela metade.
+                let estava_pausado = state.paused.load(Ordering::SeqCst);
+                parar_tudo_para_atualizar(&state, false).await?;
+                if let Err(erro) = update.download_and_install(|_, _| {}, || {}).await {
+                    if !estava_pausado {
+                        state.paused.store(false, Ordering::SeqCst);
+                    }
+                    return Err(AppError::new(crate::idioma::escolhe(
+                        format!("falha ao instalar atualização: {erro}"),
+                        format!("failed to install the update: {erro}"),
+                    )));
+                }
                 app.restart();
             }
         }
@@ -834,19 +1033,26 @@ pub async fn install_update(app: AppHandle, url: String, file_name: String) -> A
         )
         .send()
         .await
-        .map_err(|erro| AppError::new(format!("não foi possível baixar a atualização: {erro}")))?;
+        .map_err(|erro| {
+            AppError::new(crate::idioma::escolhe(
+                format!("não foi possível baixar a atualização: {erro}"),
+                format!("could not download the update: {erro}"),
+            ))
+        })?;
 
     if !resposta.status().is_success() {
-        return Err(AppError::new(format!(
-            "falha ao baixar atualização (HTTP {})",
-            resposta.status()
+        return Err(AppError::new(crate::idioma::escolhe(
+            format!("falha ao baixar atualização (HTTP {})", resposta.status()),
+            format!("failed to download the update (HTTP {})", resposta.status()),
         )));
     }
 
-    let bytes = resposta
-        .bytes()
-        .await
-        .map_err(|erro| AppError::new(format!("erro ao ler pacote baixado: {erro}")))?;
+    let bytes = resposta.bytes().await.map_err(|erro| {
+        AppError::new(crate::idioma::escolhe(
+            format!("erro ao ler pacote baixado: {erro}"),
+            format!("error reading the downloaded package: {erro}"),
+        ))
+    })?;
 
     // Caminho alternativo (updater do Tauri indisponível — p.ex. no Flatpak, ou
     // quando o manifesto não respondeu): antes de gravar e abrir o pacote, exigir
@@ -855,15 +1061,19 @@ pub async fn install_update(app: AppHandle, url: String, file_name: String) -> A
     verificar_assinatura(&url, &file_name, bytes.as_ref()).await?;
 
     let pasta = pasta_privada_de_download().map_err(|erro| {
-        AppError::new(format!(
-            "não foi possível criar a pasta do instalador: {erro}"
+        AppError::new(crate::idioma::escolhe(
+            format!("não foi possível criar a pasta do instalador: {erro}"),
+            format!("could not create the installer folder: {erro}"),
         ))
     })?;
     let dest = pasta.join(&file_name);
     {
         use std::io::Write as _;
         let erro_ao_salvar = |erro: std::io::Error| {
-            AppError::new(format!("não foi possível salvar o instalador: {erro}"))
+            AppError::new(crate::idioma::escolhe(
+                format!("não foi possível salvar o instalador: {erro}"),
+                format!("could not save the installer: {erro}"),
+            ))
         };
         // `create_new`: nunca reaproveita nem segue um arquivo que já exista.
         let mut arquivo = std::fs::OpenOptions::new()
@@ -884,8 +1094,13 @@ pub async fn install_update(app: AppHandle, url: String, file_name: String) -> A
 
     #[cfg(target_os = "windows")]
     {
+        // O instalador fecha o app: as rodadas param antes, não no meio.
+        parar_tudo_para_atualizar(&state, false).await?;
         std::process::Command::new(&dest).spawn().map_err(|erro| {
-            AppError::new(format!("não foi possível abrir o instalador: {erro}"))
+            AppError::new(crate::idioma::escolhe(
+                format!("não foi possível abrir o instalador: {erro}"),
+                format!("could not open the installer: {erro}"),
+            ))
         })?;
         app.exit(0);
     }
@@ -893,8 +1108,12 @@ pub async fn install_update(app: AppHandle, url: String, file_name: String) -> A
     #[cfg(not(target_os = "windows"))]
     {
         let _ = app;
-        abrir_endereco(&dest_str)
-            .map_err(|erro| AppError::new(format!("não foi possível abrir o pacote: {erro}")))?;
+        abrir_endereco(&dest_str).map_err(|erro| {
+            AppError::new(crate::idioma::escolhe(
+                format!("não foi possível abrir o pacote: {erro}"),
+                format!("could not open the package: {erro}"),
+            ))
+        })?;
     }
 
     Ok(dest_str)
@@ -911,10 +1130,17 @@ pub async fn pending_update(state: State<'_, AppState>) -> AppResult<Option<Upda
 #[tauri::command]
 pub fn open_url(url: String) -> AppResult<()> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return Err(AppError::new("só abro endereços http(s)"));
+        return Err(AppError::new(crate::idioma::texto(
+            "só abro endereços http(s)",
+            "only http(s) addresses can be opened",
+        )));
     }
-    abrir_endereco(&url)
-        .map_err(|erro| AppError::new(format!("não foi possível abrir {url}: {erro}")))?;
+    abrir_endereco(&url).map_err(|erro| {
+        AppError::new(crate::idioma::escolhe(
+            format!("não foi possível abrir {url}: {erro}"),
+            format!("could not open {url}: {erro}"),
+        ))
+    })?;
     Ok(())
 }
 
@@ -1092,5 +1318,98 @@ mod testes_atualizador {
         assert!(url_de_atualizacao_valida(base));
         assert!(!url_de_atualizacao_valida(&format!("{base}?x=1")));
         assert!(!url_de_atualizacao_valida(&format!("{base}#frag")));
+    }
+}
+
+#[cfg(test)]
+mod testes_verificacao {
+    use super::erro_http_da_atualizacao;
+
+    #[test]
+    fn erro_http_nao_vira_versao_em_dia() {
+        for status in [403, 429, 503, 404] {
+            let erro = erro_http_da_atualizacao(status);
+            assert_eq!(erro.code.as_deref(), Some("atualizacao_indisponivel"));
+            assert!(erro.message.contains(&status.to_string()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{mascarar, mesclar_segredos, url_do_proxy, validar_ajustes};
+    use crate::models::Settings;
+
+    #[test]
+    fn segredos_mascarados() {
+        let ajustes = Settings {
+            drive_client_secret: "gs".into(),
+            dropbox_client_secret: "ds".into(),
+            ..Settings::default()
+        };
+        let visto = mascarar(&ajustes);
+        assert!(visto.drive_client_secret.is_empty());
+        assert!(visto.dropbox_client_secret.is_empty());
+        assert!(visto.drive_secret_salvo && visto.dropbox_secret_salvo);
+        // O JSON que vai ao webview não carrega o segredo.
+        let json = serde_json::to_string(&visto).unwrap();
+        assert!(!json.contains("\"gs\"") && !json.contains("\"ds\""));
+        assert!(json.contains("driveSecretSalvo\":true"));
+        assert!(json.contains("dropboxSecretSalvo\":true"));
+
+        // Vazio com a flag ligada: mantém o gravado.
+        let mut novo = visto.clone();
+        mesclar_segredos(&mut novo, &ajustes);
+        assert_eq!(novo.drive_client_secret, "gs");
+        assert_eq!(novo.dropbox_client_secret, "ds");
+
+        // Flag desligada: a pessoa apagou o segredo.
+        let mut novo = visto.clone();
+        novo.drive_secret_salvo = false;
+        novo.dropbox_secret_salvo = false;
+        mesclar_segredos(&mut novo, &ajustes);
+        assert!(novo.drive_client_secret.is_empty());
+        assert!(novo.dropbox_client_secret.is_empty());
+
+        // Segredo novo digitado vale, com ou sem flag.
+        let mut novo = visto.clone();
+        novo.drive_client_secret = "outro".into();
+        mesclar_segredos(&mut novo, &ajustes);
+        assert_eq!(novo.drive_client_secret, "outro");
+    }
+
+    #[test]
+    fn regras_invalidas_nao_salvam() {
+        let ruim = Settings {
+            ignore_rules: vec!["[".into()],
+            ..Settings::default()
+        };
+        assert!(validar_ajustes(&ruim).is_err());
+        assert!(validar_ajustes(&Settings::default()).is_ok());
+    }
+
+    #[test]
+    fn settings_antigo_com_campos_removidos_ainda_le() {
+        let antigo =
+            r#"{"theme":"dark","docsConversion":true,"symlinks":true,"driveClientSecret":"x"}"#;
+        let ajustes: Settings = serde_json::from_str(antigo).expect("json antigo");
+        assert_eq!(ajustes.theme, "dark");
+        assert_eq!(ajustes.drive_client_secret, "x");
+        assert!(!ajustes.drive_secret_salvo && !ajustes.dropbox_secret_salvo);
+    }
+
+    #[test]
+    fn proxy_do_updater() {
+        assert_eq!(
+            url_do_proxy("host:3128").map(|u| u.to_string()),
+            Some("http://host:3128/".to_string())
+        );
+        assert!(url_do_proxy("").is_none());
+        assert!(url_do_proxy("   ").is_none());
+        assert!(url_do_proxy("http://[").is_none());
+        let u = url_do_proxy("http://user:pw@h:1").expect("url");
+        assert_eq!(u.username(), "user");
+        assert_eq!(u.password(), Some("pw"));
+        assert_eq!(u.host_str(), Some("h"));
     }
 }

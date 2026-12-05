@@ -2,11 +2,32 @@
 
 use super::*;
 
-/// Caminho local resolvido (segue symlinks quando a pasta existe). Sem a pasta
-/// no disco, cai para o caminho como foi digitado — melhor que recusar.
+/// Tira o prefixo `\\?\` de um caminho de unidade (`\\?\C:\x` vira `C:\x`).
+/// Caminhos UNC estendidos (`\\?\UNC\...`) e comuns ficam como estão. Função
+/// pura para testar em qualquer plataforma.
+fn sem_prefixo_extendido(p: std::path::PathBuf) -> std::path::PathBuf {
+    let texto = p.to_string_lossy();
+    if let Some(resto) = texto.strip_prefix(r"\\?\") {
+        let mut chars = resto.chars();
+        if chars.next().is_some_and(|c| c.is_ascii_alphabetic()) && chars.next() == Some(':') {
+            return std::path::PathBuf::from(resto);
+        }
+    }
+    p
+}
+
+/// Caminho local resolvido: segue symlinks e `..` do ancestral existente mais
+/// longo, mesmo que a pasta em si ainda não exista (uma pasta nova dentro de
+/// outra já cadastrada tem de colidir). No Windows, o `\\?\C:\` do
+/// `canonicalize` é removido para que caminhos existentes e novos comparem
+/// na mesma forma.
 fn caminho_normalizado(p: &str) -> std::path::PathBuf {
-    let pb = std::path::PathBuf::from(p);
-    std::fs::canonicalize(&pb).unwrap_or(pb)
+    let resolvido = super::sincronia::canonico_com_ancestral(std::path::Path::new(p));
+    if cfg!(windows) {
+        sem_prefixo_extendido(resolvido)
+    } else {
+        resolvido
+    }
 }
 
 /// Dois caminhos locais colidem quando são o mesmo ou um está dentro do outro.
@@ -34,31 +55,57 @@ fn remotos_se_sobrepoem(a: &str, b: &str) -> bool {
 /// Recusa uma pasta cujo lado local ou remoto se sobreponha ao de outra já
 /// cadastrada. Sem isto, a mesma pasta local ligada a duas contas faria os
 /// arquivos de uma viajarem para a outra (e as exclusões atravessarem os pares).
-async fn validar_sem_sobreposicao(
-    state: &AppState,
+/// Síncrona: quem chama a executa sob o mesmo lock que grava a lista, para que
+/// duas criações simultâneas não passem juntas pela validação.
+fn validar_sem_sobreposicao_em(
+    profiles: &[Profile],
     id_proprio: Option<&str>,
     account: &str,
     remote_path: &str,
     local_path: &str,
 ) -> AppResult<()> {
     let local_novo = caminho_normalizado(local_path);
-    let profiles = state.profiles.lock().await;
-    for outro in profiles.iter() {
+    for outro in profiles {
         if id_proprio == Some(outro.id.as_str()) {
             continue;
         }
         if locais_se_sobrepoem(&local_novo, &caminho_normalizado(&outro.local_path)) {
             return Err(AppError::new(
-                "esta pasta local já está em outra sincronização (ela contém ou está dentro da pasta de outra). Escolha uma pasta que não se sobreponha.",
+                crate::idioma::texto("esta pasta local já está em outra sincronização (ela contém ou está dentro da pasta de outra). Escolha uma pasta que não se sobreponha.", "this local folder is already in another sync (it contains or is inside another's folder). Choose a folder that does not overlap."),
             ));
         }
         if outro.account == account && remotos_se_sobrepoem(remote_path, &outro.remote_path) {
             return Err(AppError::new(
-                "este caminho na nuvem se sobrepõe ao de outra pasta da mesma conta. Escolha outro caminho.",
+                crate::idioma::texto("este caminho na nuvem se sobrepõe ao de outra pasta da mesma conta. Escolha outro caminho.", "this cloud path overlaps another folder of the same account. Choose a different path."),
             ));
         }
     }
     Ok(())
+}
+
+/// Validações de uma edição que não dependem das outras pastas: caminho local
+/// preenchido e, quando `contas` é `Some`, conta ainda conectada.
+fn validar_edicao(profile: &Profile, contas: Option<&[String]>) -> AppResult<()> {
+    if profile.local_path.trim().is_empty() {
+        return Err(AppError::new(crate::idioma::texto(
+            "escolha uma pasta local",
+            "choose a local folder",
+        )));
+    }
+    if contas.is_some_and(|contas| !contas.contains(&profile.account)) {
+        return Err(AppError::new(crate::idioma::texto(
+            "selecione uma conta conectada",
+            "select a connected account",
+        )));
+    }
+    Ok(())
+}
+
+/// A conta só precisa existir quando a edição troca de conta ou liga a pasta.
+/// Desativar ou mudar o intervalo tem de funcionar mesmo com a conta sumida do
+/// rclone.conf ou com o rclone indisponível.
+fn precisa_conferir_conta(guardado: &Profile, novo: &Profile) -> bool {
+    guardado.account != novo.account || (!guardado.enabled && novo.enabled)
 }
 
 #[tauri::command]
@@ -74,31 +121,24 @@ pub async fn create_profile(
 ) -> AppResult<Profile> {
     let accounts = list_accounts_inner(&state).await?;
     if !accounts.iter().any(|account| account.name == input.account) {
-        return Err(AppError::new("selecione uma conta conectada"));
+        return Err(AppError::new(crate::idioma::texto(
+            "selecione uma conta conectada",
+            "select a connected account",
+        )));
     }
     if input.local_path.trim().is_empty() {
-        return Err(AppError::new("escolha uma pasta local"));
+        return Err(AppError::new(crate::idioma::texto(
+            "escolha uma pasta local",
+            "choose a local folder",
+        )));
     }
 
     validar_pasta_local_permitida(&state, &input.local_path).await?;
     let remote_path = input.remote_path.trim().trim_matches('/').to_string();
-    validar_sem_sobreposicao(
-        &state,
-        None,
-        &input.account,
-        &remote_path,
+    super::sincronia::validar_tamanho_da_sessao(
+        &format!("{}:{}", input.account, remote_path),
         &input.local_path,
-    )
-    .await?;
-
-    // Só depois das validações: recusar por sobreposição não pode deixar uma
-    // pasta criada para trás.
-    std::fs::create_dir_all(&input.local_path).map_err(|error| {
-        AppError::new(format!(
-            "não foi possível criar a pasta local {}: {error}",
-            input.local_path
-        ))
-    })?;
+    )?;
 
     let profile = Profile {
         id: new_id(),
@@ -117,9 +157,36 @@ pub async fn create_profile(
     };
 
     {
+        // Validação e gravação sob o mesmo lock: duas criações simultâneas não
+        // passam juntas pela checagem de sobreposição.
         let mut profiles = state.profiles.lock().await;
-        profiles.push(profile.clone());
-        state.save_profiles(&profiles)?;
+        validar_sem_sobreposicao_em(
+            &profiles,
+            None,
+            &profile.account,
+            &profile.remote_path,
+            &profile.local_path,
+        )?;
+        // Só depois da validação: recusar por sobreposição não pode deixar uma
+        // pasta criada para trás.
+        std::fs::create_dir_all(&profile.local_path).map_err(|error| {
+            AppError::new(crate::idioma::escolhe(
+                format!(
+                    "não foi possível criar a pasta local {}: {error}",
+                    profile.local_path
+                ),
+                format!(
+                    "could not create the local folder {}: {error}",
+                    profile.local_path
+                ),
+            ))
+        })?;
+        // Grava primeiro e só então troca a lista em memória: se o disco
+        // recusar, o agendador não pode enxergar uma pasta que não existe.
+        let mut nova = profiles.clone();
+        nova.push(profile.clone());
+        state.save_profiles(&nova)?;
+        *profiles = nova;
     }
 
     state
@@ -183,37 +250,72 @@ pub async fn update_profile(
     // Só revalida sobreposição quando conta/caminhos mudaram: alternar "ativada"
     // ou ajustar o intervalo de uma pasta que já existe não deve esbarrar numa
     // sobreposição herdada de dados antigos.
-    let revalidar = {
+    let (revalidar, conferir_conta) = {
         let profiles = state.profiles.lock().await;
         let stored = profiles
             .iter()
             .find(|stored| stored.id == profile.id)
-            .ok_or_else(|| AppError::new("pasta não encontrada"))?;
-        stored.account != profile.account || caminhos_mudaram(stored, &profile, &remote_norm)
+            .ok_or_else(|| {
+                AppError::new(crate::idioma::texto(
+                    "pasta não encontrada",
+                    "folder not found",
+                ))
+            })?;
+        (
+            stored.account != profile.account || caminhos_mudaram(stored, &profile, &remote_norm),
+            precisa_conferir_conta(stored, &profile),
+        )
     };
+    // Chama o rclone: tem de vir antes de segurar o lock que grava.
+    let contas: Option<Vec<String>> = if conferir_conta {
+        Some(
+            list_accounts_inner(&state)
+                .await?
+                .into_iter()
+                .map(|conta| conta.name)
+                .collect(),
+        )
+    } else {
+        None
+    };
+    validar_edicao(&profile, contas.as_deref())?;
     if revalidar {
         validar_pasta_local_permitida(&state, &profile.local_path).await?;
-        validar_sem_sobreposicao(
-            &state,
-            Some(profile.id.as_str()),
-            &profile.account,
-            &remote_norm,
+        super::sincronia::validar_tamanho_da_sessao(
+            &format!("{}:{}", profile.account, remote_norm),
             &profile.local_path,
-        )
-        .await?;
+        )?;
     }
 
     let (updated, desativou, mudou) = {
         let mut profiles = state.profiles.lock().await;
-        let stored = profiles
+        // A sobreposição é conferida sob o lock que grava, contra a lista atual.
+        if revalidar {
+            validar_sem_sobreposicao_em(
+                &profiles,
+                Some(profile.id.as_str()),
+                &profile.account,
+                &remote_norm,
+                &profile.local_path,
+            )?;
+        }
+        // Edita uma cópia e grava; a memória só muda se o disco aceitar.
+        let mut nova = profiles.clone();
+        let stored = nova
             .iter_mut()
             .find(|stored| stored.id == profile.id)
-            .ok_or_else(|| AppError::new("pasta não encontrada"))?;
+            .ok_or_else(|| {
+                AppError::new(crate::idioma::texto(
+                    "pasta não encontrada",
+                    "folder not found",
+                ))
+            })?;
 
         let estava_ativa = stored.enabled;
         let paths_changed = aplicar_edicao(stored, profile, &remote_norm);
         let updated = stored.clone();
-        state.save_profiles(&profiles)?;
+        state.save_profiles(&nova)?;
+        *profiles = nova;
         let desativou = estava_ativa && !updated.enabled;
         (updated, desativou, paths_changed)
     };
@@ -223,7 +325,8 @@ pub async fn update_profile(
     // conta, caminhos e pastas excluídas: a rodada em curso é da configuração
     // antiga.
     if desativou || mudou {
-        stop_profile_jobs(&state, &updated.id).await;
+        let falhas = stop_profile_jobs(&state, &updated.id).await;
+        super::sincronia::avisar_parada_pendente(&state, falhas, Some(&updated.id)).await;
     }
 
     let _ = app.emit("sync://changed", ());
@@ -238,12 +341,18 @@ pub async fn delete_profile(
 ) -> AppResult<()> {
     {
         let mut profiles = state.profiles.lock().await;
-        profiles.retain(|profile| profile.id != id);
-        state.save_profiles(&profiles)?;
+        let mut nova = profiles.clone();
+        nova.retain(|profile| profile.id != id);
+        state.save_profiles(&nova)?;
+        *profiles = nova;
     }
     // O cadastro sumiu; agora interrompe a sincronização que porventura esteja
     // rodando para essa pasta, senão o rclone continuaria enviando arquivos.
-    stop_profile_jobs(&state, &id).await;
+    let falhas = stop_profile_jobs(&state, &id).await;
+    super::sincronia::avisar_parada_pendente(&state, falhas, None).await;
+    // A lixeira dela (no disco e na nuvem) não some na hora: expira em 30
+    // dias pela faxina diária, como a de qualquer pasta. Remover por engano
+    // ainda deixa as versões guardadas recuperáveis.
     let _ = app.emit("sync://changed", ());
     Ok(())
 }
@@ -327,5 +436,100 @@ mod testes_caminhos {
         assert_eq!(guardado.last_sync, Some(123));
         assert!(!guardado.resync_needed);
         assert!(!guardado.enabled);
+    }
+
+    fn tmp_unico(nome: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "brisasync-perfis-{nome}-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Resolve o próprio /tmp (no macOS é symlink) para as asserções.
+        std::fs::canonicalize(&dir).unwrap()
+    }
+
+    fn norm(p: &std::path::Path) -> std::path::PathBuf {
+        caminho_normalizado(&p.to_string_lossy())
+    }
+
+    #[test]
+    fn subpasta_inexistente_de_pasta_existente_colide() {
+        let tmp = tmp_unico("subinex");
+        std::fs::create_dir_all(tmp.join("docs")).unwrap();
+        let nova = norm(&tmp.join("docs").join("sub_inexistente"));
+        let docs = norm(&tmp.join("docs"));
+        assert!(nova.starts_with(&docs));
+        assert!(locais_se_sobrepoem(&nova, &docs));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_no_ancestral_colide() {
+        let tmp = tmp_unico("symlink");
+        std::fs::create_dir_all(tmp.join("docs")).unwrap();
+        std::os::unix::fs::symlink(tmp.join("docs"), tmp.join("atalho")).unwrap();
+        let via_atalho = norm(&tmp.join("atalho").join("sub"));
+        let docs = norm(&tmp.join("docs"));
+        assert!(locais_se_sobrepoem(&via_atalho, &docs));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn ponto_ponto_colide() {
+        let tmp = tmp_unico("pontoponto");
+        std::fs::create_dir_all(tmp.join("docs")).unwrap();
+        let cru = tmp.join("x").join("..").join("docs").join("sub");
+        let docs = norm(&tmp.join("docs"));
+        assert!(locais_se_sobrepoem(&norm(&cru), &docs));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn tira_prefixo_extendido_do_windows_so_com_letra_de_unidade() {
+        use std::path::PathBuf;
+        assert_eq!(
+            sem_prefixo_extendido(PathBuf::from(r"\\?\C:\Users\a")),
+            PathBuf::from(r"C:\Users\a")
+        );
+        // UNC e caminhos comuns ficam como estão.
+        let unc = PathBuf::from(r"\\?\UNC\srv\share");
+        assert_eq!(sem_prefixo_extendido(unc.clone()), unc);
+        let comum = PathBuf::from("/home/a");
+        assert_eq!(sem_prefixo_extendido(comum.clone()), comum);
+    }
+
+    #[test]
+    fn update_recusa_caminho_vazio_e_conta_inexistente() {
+        let contas = vec!["A".to_string()];
+        assert!(validar_edicao(&perfil("Docs", "/home/a"), Some(&contas)).is_ok());
+        assert!(validar_edicao(&perfil("Docs", "  "), Some(&contas)).is_err());
+        // Sem conferir contas, só o caminho vazio é recusado.
+        assert!(validar_edicao(&perfil("Docs", "  "), None).is_err());
+        assert!(validar_edicao(&perfil("Docs", "/home/a"), None).is_ok());
+        let mut outra = perfil("Docs", "/home/a");
+        outra.account = "Fantasma".into();
+        assert!(validar_edicao(&outra, Some(&contas)).is_err());
+    }
+
+    #[test]
+    fn so_confere_conta_ao_trocar_de_conta_ou_ligar_a_pasta() {
+        let mut ativa = perfil("Docs", "/home/a");
+        ativa.enabled = true;
+        let mut desligada = ativa.clone();
+        desligada.enabled = false;
+        // Desativar: não confere.
+        assert!(!precisa_conferir_conta(&ativa, &desligada));
+        // Ligar: confere.
+        assert!(precisa_conferir_conta(&desligada, &ativa));
+        // Trocar de conta: confere.
+        let mut outra = ativa.clone();
+        outra.account = "B".into();
+        assert!(precisa_conferir_conta(&ativa, &outra));
+        // Só o intervalo: não confere.
+        let mut intervalo = ativa.clone();
+        intervalo.sync_interval_min = Some(30);
+        assert!(!precisa_conferir_conta(&ativa, &intervalo));
     }
 }

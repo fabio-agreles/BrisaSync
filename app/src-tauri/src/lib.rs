@@ -10,6 +10,7 @@ mod autostart;
 mod autosync;
 mod commands;
 mod error;
+mod filtro;
 mod idioma;
 mod login_comum;
 mod login_dropbox;
@@ -102,8 +103,14 @@ pub fn run() {
                 let app = window.app_handle();
                 // Ajuste "fechar a janela encerra o app": fecha de verdade e o
                 // motor para junto (o `RunEvent::ExitRequested` desliga o rclone).
-                if app.state::<AppState>().encerra_ao_fechar() {
-                    app.exit(0);
+                // Com tarefa rodando, `pedir_saida` pergunta antes (e sem tarefa
+                // encerra na hora); a decisão pura fica em `tray::decidir_fechamento`.
+                // `ha_tarefa = true` de propósito: quem sabe se há tarefa é `pedir_saida`.
+                if tray::decidir_fechamento(app.state::<AppState>().encerra_ao_fechar(), true)
+                    != tray::Fechamento::Esconder
+                {
+                    api.prevent_close();
+                    tray::pedir_saida(app);
                     return;
                 }
                 // O app continua sincronizando na bandeja.
@@ -162,14 +169,9 @@ pub fn run() {
         .run(|app_handle, event| {
             if let tauri::RunEvent::ExitRequested { .. } = event {
                 let state = app_handle.state::<AppState>();
-                tauri::async_runtime::block_on(async {
-                    // Com o rclone travado (ou ainda subindo), sair não pode ficar preso.
-                    let _ = tokio::time::timeout(
-                        std::time::Duration::from_secs(5),
-                        state.rclone.stop(),
-                    )
-                    .await;
-                });
+                // Com o rclone travado (ou ainda subindo), sair não pode ficar
+                // preso: a parada tem prazos (5 s + 3 s).
+                tauri::async_runtime::block_on(commands::parar_ao_sair(&state));
             }
         });
 }

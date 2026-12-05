@@ -33,6 +33,15 @@ pub struct JobRecord {
     /// `(profile.remote(), profile.local_path)` no início da rodada. Se a pasta
     /// for editada enquanto ela corre, o resultado não vale mais para ela.
     pub alvo: (String, String),
+    /// O app pediu `job/stop` (pausa, pasta editada, desativada ou removida).
+    /// Enquanto o rclone não confirmar a parada, a tarefa continua pendente —
+    /// e visível como ativa —, o monitor insiste no pedido e, quando ela
+    /// terminar, o resultado é descartado em silêncio.
+    pub parada_pedida: bool,
+    /// Geração do daemon (`Rclone::geracao`) que criou a tarefa. Os ids do
+    /// `job/status` recomeçam a cada daemon; poda e "última rodada" ordenam por
+    /// `(geracao, id)`.
+    pub geracao: u64,
 }
 
 pub struct AppState {
@@ -53,6 +62,10 @@ pub struct AppState {
     /// `Mutex` dos ajustes — e um `try_lock` que falhasse esconderia a janela
     /// justamente de quem pediu para encerrar.
     pub close_quits: AtomicBool,
+    /// `profiles.json` ou `settings.json` existe mas não pôde ser lido (permissão,
+    /// disco). Enquanto estiver ligado, o app não grava esses arquivos: gravar
+    /// com os valores padrão apagaria o que a pessoa tinha. Vale até reiniciar.
+    pub somente_leitura: AtomicBool,
     /// Quantas novas tentativas cada perfil já consumiu desde a última falha.
     pub attempts: Mutex<HashMap<String, u32>>,
     /// Pastas com um pedido de sincronização em preparação. Evita que dois
@@ -64,6 +77,20 @@ pub struct AppState {
     /// Versão nova achada pela procura automática (`atualizacao.rs`), para a
     /// interface mostrar mesmo que o aviso tenha saído antes de ela abrir.
     pub atualizacao: Mutex<Option<UpdateInfo>>,
+    /// Provedor de cada conta na última leitura boa do `rclone config dump`.
+    /// Uma falha passageira da leitura não pode mudar as regras de filtro da
+    /// rodada (o Cofre Pessoal do OneDrive) e, com isso, forçar um resync.
+    pub provedores: Mutex<HashMap<String, String>>,
+    /// Quando cada cota foi lida da API (epoch ms), para não repetir a
+    /// consulta a cada atualização da tela.
+    pub usage_lido_em: Mutex<HashMap<String, u64>>,
+    /// Uma conexão de conta por vez (`connect_account`).
+    pub conexao: Mutex<()>,
+    /// Serializa quem mexe na lixeira local (`lixeira/`) e no seu índice
+    /// (`lixeira-indice.json`): listar/purgar, restaurar, esvaziar e o
+    /// descarte da resolução de conflitos. Sem ela, duas leituras-e-escritas
+    /// do índice ao mesmo tempo perdiam entradas.
+    pub lixeira_trava: Mutex<()>,
 }
 
 impl AppState {
@@ -75,14 +102,27 @@ impl AppState {
             }
         };
 
-        let (profiles, texto) = read_json::<Vec<Profile>>(&dir.join("profiles.json"));
+        let mut somente_leitura = false;
+        // Ilegível sem ter sido movido para `.corrompido`: o arquivo continua lá
+        // e a próxima gravação o sobrescreveria.
+        let mut travado = |caminho: &Path, falhou: bool, texto: &Aviso| {
+            if falhou && texto.is_some() && caminho.exists() {
+                somente_leitura = true;
+            }
+        };
+
+        let caminho = dir.join("profiles.json");
+        let (profiles, texto) = read_json::<Vec<Profile>>(&caminho);
+        travado(&caminho, profiles.is_none(), &texto);
         aviso(texto);
         let profiles = profiles.unwrap_or_default();
         let (activity, texto) = read_json::<Vec<ActivityEntry>>(&dir.join("activity.json"));
         aviso(texto);
         let mut activity = activity.unwrap_or_default();
         activity.sort_by_key(|entry| std::cmp::Reverse(entry.at));
-        let (settings, texto) = read_json::<Settings>(&dir.join("settings.json"));
+        let caminho = dir.join("settings.json");
+        let (settings, texto) = read_json::<Settings>(&caminho);
+        travado(&caminho, settings.is_none(), &texto);
         aviso(texto);
         let settings = settings.unwrap_or_default();
         // Lido antes de o `settings` ir para o `Mutex`: o fechamento da janela
@@ -102,10 +142,15 @@ impl AppState {
             paused: AtomicBool::new(false),
             pause_until: AtomicU64::new(0),
             close_quits: AtomicBool::new(close_quits),
+            somente_leitura: AtomicBool::new(somente_leitura),
             attempts: Mutex::new(HashMap::new()),
             starting: Mutex::new(HashSet::new()),
             recuperacao,
             atualizacao: Mutex::new(None),
+            provedores: Mutex::new(HashMap::new()),
+            usage_lido_em: Mutex::new(HashMap::new()),
+            conexao: Mutex::new(()),
+            lixeira_trava: Mutex::new(()),
         }
     }
 
@@ -216,10 +261,32 @@ impl AppState {
             Some(record) if !record.done => {
                 record.done = true;
                 record.escritas_locais = escritas_locais;
-                true
+                // Terminou depois de um pedido de parada: o resultado é de uma
+                // rodada que o app já desistiu de aplicar.
+                !record.parada_pedida
             }
             _ => false,
         }
+    }
+
+    /// Anota que o app pediu a parada da tarefa. Ela segue pendente até o
+    /// rclone confirmar (ver `commands::parar_tarefa`).
+    pub async fn pedir_parada(&self, job_id: u64) {
+        if let Some(record) = self.jobs.lock().await.get_mut(&job_id) {
+            record.parada_pedida = true;
+        }
+    }
+
+    /// Tarefas com parada pedida e ainda não confirmada.
+    pub async fn paradas_pendentes(&self) -> Vec<u64> {
+        let jobs = self.jobs.lock().await;
+        let mut ids: Vec<u64> = jobs
+            .iter()
+            .filter(|(_, record)| !record.done && record.parada_pedida)
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort_unstable();
+        ids
     }
 
     /// O que a rodada concluída mais recente da pasta escreveu localmente.
@@ -227,7 +294,7 @@ impl AppState {
         let jobs = self.jobs.lock().await;
         jobs.iter()
             .filter(|(_, record)| record.done && record.profile_id == profile_id)
-            .max_by_key(|(id, _)| **id)
+            .max_by_key(|(id, record)| (record.geracao, **id))
             .and_then(|(_, record)| record.escritas_locais.clone())
     }
 
@@ -252,29 +319,64 @@ impl AppState {
         }
     }
 
+    /// Registra a tarefa. Se já havia um registro PENDENTE com o mesmo id mas de
+    /// outra geração do daemon, ele é órfão (o id foi reaproveitado por um
+    /// daemon novo): sai do mapa e é devolvido para quem chama dar o desfecho
+    /// dele, em vez de ser substituído em silêncio.
+    pub async fn registrar_job(&self, job_id: u64, record: JobRecord) -> Option<JobRecord> {
+        let mut jobs = self.jobs.lock().await;
+        let orfao = match jobs.get(&job_id) {
+            Some(antigo) if !antigo.done && antigo.geracao != record.geracao => {
+                jobs.remove(&job_id)
+            }
+            _ => None,
+        };
+        jobs.insert(job_id, record);
+        orfao
+    }
+
     /// Mantém apenas as `keep` tarefas concluídas mais recentes.
     pub async fn prune_jobs(&self, keep: usize) {
         let mut jobs = self.jobs.lock().await;
-        let mut done: Vec<u64> = jobs
+        // Os ids recomeçam a cada daemon: ordena por `(geracao, id)` para que
+        // um id alto de um daemon antigo não passe por mais recente.
+        let mut done: Vec<(u64, u64)> = jobs
             .iter()
             .filter(|(_, record)| record.done)
-            .map(|(id, _)| *id)
+            .map(|(id, record)| (record.geracao, *id))
             .collect();
         if done.len() <= keep {
             return;
         }
         done.sort_unstable();
         let excess = done.len() - keep;
-        for id in done.into_iter().take(excess) {
+        for (_, id) in done.into_iter().take(excess) {
             jobs.remove(&id);
         }
     }
 
+    /// Recusa a gravação quando o arquivo existente não pôde ser lido na
+    /// abertura: o app começou com valores padrão e sobrescreveria o original.
+    fn checar_gravavel(&self) -> std::io::Result<()> {
+        if self.somente_leitura.load(Ordering::SeqCst) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                crate::idioma::texto(
+                    "não foi possível ler os ajustes ou as pastas salvos; para não apagá-los, o BrisaSync não grava nada até reiniciar. Confira as permissões da pasta de dados.",
+                    "the saved settings or folders could not be read; to avoid erasing them, BrisaSync will not save anything until it restarts. Check the permissions of the data folder.",
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     pub fn save_profiles(&self, profiles: &[Profile]) -> std::io::Result<()> {
+        self.checar_gravavel()?;
         write_json(&self.dir.join("profiles.json"), profiles)
     }
 
     pub fn save_settings(&self, settings: &Settings) -> std::io::Result<()> {
+        self.checar_gravavel()?;
         write_json(&self.dir.join("settings.json"), settings)
     }
 
@@ -321,7 +423,16 @@ impl AppState {
         // gravação mais antiga terminar depois e desfazer a limpeza no disco.
         let mut activity = self.activity.lock().await;
         activity.clear();
-        let _ = write_json(&self.dir.join("activity.json"), &*activity);
+        self.gravar_atividade(&activity).await;
+    }
+
+    /// Grava `activity.json` fora das threads do runtime (o `fsync` pode demorar
+    /// em disco lento), mas ainda sob a trava de quem chama: espera terminar, e
+    /// a ordem no disco continua sendo a da memória.
+    async fn gravar_atividade(&self, activity: &[ActivityEntry]) {
+        let caminho = self.dir.join("activity.json");
+        let copia = activity.to_vec();
+        let _ = tokio::task::spawn_blocking(move || write_json(&caminho, &copia)).await;
     }
 
     /// Mesma atividade de `push_activity`, com a lista de arquivos que mudaram.
@@ -364,7 +475,7 @@ impl AppState {
             }
             activity.insert(0, entry);
             activity.truncate(200);
-            let _ = write_json(&self.dir.join("activity.json"), &*activity);
+            self.gravar_atividade(&activity).await;
         }
     }
 }
@@ -426,7 +537,22 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> (Option<T>, Aviso) {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         // Não existe: primeira execução, não há nada a avisar.
-        Err(_) => return (None, None),
+        Err(erro) if erro.kind() == std::io::ErrorKind::NotFound => return (None, None),
+        // Existe mas não abre (permissão, disco): não é primeira execução.
+        Err(erro) => {
+            let nome = path.display();
+            return (
+                None,
+                Some(crate::idioma::escolhe(
+                    format!(
+                        "não consegui ler {nome} ({erro}); usei os valores padrão e não vou gravar por cima até reiniciar."
+                    ),
+                    format!(
+                        "could not read {nome} ({erro}); using defaults and will not overwrite it until restart."
+                    ),
+                )),
+            );
+        }
     };
 
     let nome = path
@@ -621,6 +747,8 @@ mod tests {
             manual: false,
             filtros: String::new(),
             escritas_locais: None,
+            parada_pedida: false,
+            geracao: 0,
             alvo: ("c:".to_string(), "/x".to_string()),
         };
         assert!(state.pastas_em_andamento().await.is_empty());
@@ -719,6 +847,8 @@ mod tests {
             manual: false,
             filtros: String::new(),
             escritas_locais: None,
+            parada_pedida: false,
+            geracao: 0,
             alvo: ("c:".to_string(), "/x".to_string()),
         };
         state.jobs.lock().await.insert(1, registro("a"));
@@ -731,6 +861,79 @@ mod tests {
         // Conclusão normal do monitor continua valendo.
         assert!(state.concluir_job(2, None).await);
         assert!(!state.concluir_job(99, None).await);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn id_reaproveitado_devolve_o_orfao_pendente() {
+        let dir = pasta_temporaria("id-reaproveitado");
+        let state = AppState::load(dir.clone());
+        let registro = |perfil: &str, geracao: u64, done: bool| JobRecord {
+            profile_id: perfil.to_string(),
+            profile_name: perfil.to_string(),
+            started_at: 0,
+            resync: false,
+            done,
+            misses: 0,
+            manual: false,
+            filtros: String::new(),
+            escritas_locais: None,
+            parada_pedida: false,
+            geracao,
+            alvo: ("c:".to_string(), "/x".to_string()),
+        };
+        assert!(state
+            .registrar_job(7, registro("a", 1, false))
+            .await
+            .is_none());
+        // Mesma geração ou registro já concluído: nada a devolver.
+        assert!(state
+            .registrar_job(7, registro("a", 1, false))
+            .await
+            .is_none());
+        let orfao = state.registrar_job(7, registro("b", 2, false)).await;
+        assert_eq!(orfao.map(|r| r.profile_id), Some("a".to_string()));
+        assert_eq!(state.jobs.lock().await[&7].profile_id, "b");
+        state.mark_job_done(7).await;
+        assert!(state
+            .registrar_job(7, registro("c", 3, false))
+            .await
+            .is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn poda_respeita_geracao() {
+        let dir = pasta_temporaria("poda-geracao");
+        let state = AppState::load(dir.clone());
+        let registro = |geracao: u64, escrita: &str| JobRecord {
+            profile_id: "p".to_string(),
+            profile_name: "p".to_string(),
+            started_at: 0,
+            resync: false,
+            done: true,
+            misses: 0,
+            manual: false,
+            filtros: String::new(),
+            escritas_locais: Some(vec![escrita.to_string()]),
+            parada_pedida: false,
+            geracao,
+            alvo: ("c:".to_string(), "/x".to_string()),
+        };
+        {
+            let mut jobs = state.jobs.lock().await;
+            jobs.insert(50, registro(1, "g1-50"));
+            jobs.insert(1, registro(2, "g2-1"));
+            jobs.insert(2, registro(2, "g2-2"));
+        }
+        assert_eq!(
+            state.escritas_da_ultima_rodada("p").await,
+            Some(vec!["g2-2".to_string()])
+        );
+        state.prune_jobs(2).await;
+        let mut ids: Vec<u64> = state.jobs.lock().await.keys().copied().collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec![1, 2]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -785,6 +988,69 @@ mod tests {
         let (de_novo, _) = read_json::<Settings>(&path);
         assert_eq!(de_novo.map(|s| s.sync_interval_min), Some(15));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Arquivo que existe mas não pode ser lido (permissão) não é "primeira
+    /// execução": avisa, e o app não grava por cima.
+    #[cfg(unix)]
+    #[test]
+    fn read_json_permissao_negada_avisa() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = pasta_temporaria("json-sem-permissao");
+        let path = dir.join("settings.json");
+        write_json(&path, &Settings::default()).expect("gravar");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+        // Como root a leitura passa; não há o que testar.
+        if std::fs::read(&path).is_ok() {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+
+        let (lido, aviso) = read_json::<Settings>(&path);
+        assert!(lido.is_none());
+        assert!(aviso.is_some(), "o erro de leitura precisa avisar");
+
+        // E o estado fica protegido contra gravação por cima.
+        let state = AppState::load(dir.clone());
+        assert!(state
+            .somente_leitura
+            .load(std::sync::atomic::Ordering::SeqCst));
+        assert!(state.save_settings(&Settings::default()).is_err());
+        assert!(state.save_profiles(&[]).is_err());
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Vale também como root (onde o `chmod 000` não impede a leitura): um
+    /// caminho que existe mas não pode ser lido como arquivo.
+    #[test]
+    fn read_json_erro_de_leitura_trava_gravacao() {
+        let dir = pasta_temporaria("json-erro-leitura");
+        std::fs::create_dir(dir.join("settings.json")).expect("diretório no lugar do arquivo");
+        let (lido, aviso) = read_json::<Settings>(&dir.join("settings.json"));
+        assert!(lido.is_none());
+        assert!(aviso.is_some());
+        let state = AppState::load(dir.clone());
+        assert!(state
+            .somente_leitura
+            .load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!state.recuperacao.is_empty());
+        assert!(state.save_settings(&Settings::default()).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn arquivo_ausente_nao_avisa_nem_trava() {
+        let dir = pasta_temporaria("json-ausente");
+        let (lido, aviso) = read_json::<Settings>(&dir.join("settings.json"));
+        assert!(lido.is_none() && aviso.is_none());
+        let state = AppState::load(dir.clone());
+        assert!(!state
+            .somente_leitura
+            .load(std::sync::atomic::Ordering::SeqCst));
+        assert!(state.save_settings(&Settings::default()).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

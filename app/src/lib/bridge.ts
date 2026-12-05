@@ -57,7 +57,7 @@ export type Backend = {
   listTrash(): Promise<import("./types").TrashItem[]>;
   restoreTrashItem(id: string, destinationDir: string): Promise<string>;
   emptyTrash(): Promise<void>;
-  accountUsage(): Promise<AccountUsage[]>;
+  accountUsage(forcar?: boolean): Promise<AccountUsage[]>;
   // E-mail de cada conta (só as que dão para descobrir): a janela mostra o
   // endereço embaixo do nome, para não confundir "Google Drive 1" com "2".
   accountEmails(): Promise<Record<string, string>>;
@@ -69,7 +69,7 @@ export type Backend = {
   checkUpdate(): Promise<UpdateInfo | null>;
   /** Versão nova que a procura automática do Rust já achou (ou null). */
   pendingUpdate(): Promise<UpdateInfo | null>;
-  installUpdate(url: string, fileName: string): Promise<string>;
+  installUpdate(url: string, fileName: string, interromper?: boolean): Promise<string>;
   openUrl(url: string): Promise<void>;
   oauthInfo(): Promise<OAuthInfo>;
   // "Sair" com a pergunta feita pelo Rust: com sincronização em andamento a
@@ -126,7 +126,7 @@ const desktop: Backend = {
   listTrash: () => invoke("list_trash"),
   restoreTrashItem: (id, destinationDir) => invoke("restore_trash_item", { id, destinationDir }),
   emptyTrash: () => invoke("empty_trash"),
-  accountUsage: () => invoke("account_usage"),
+  accountUsage: (forcar) => invoke("account_usage", { forcar }),
   accountEmails: () => invoke("account_emails"),
   cancelAuthorization: () => invoke("cancel_authorization"),
   revealPath: (path) => invoke("reveal_path", { path }),
@@ -134,7 +134,8 @@ const desktop: Backend = {
   saveDiagnostics: () => invoke("save_diagnostics"),
   checkUpdate: () => invoke("check_update"),
   pendingUpdate: () => invoke("pending_update"),
-  installUpdate: (url, fileName) => invoke("install_update", { url, fileName }),
+  installUpdate: (url, fileName, interromper) =>
+    invoke("install_update", { url, fileName, interromper }),
   openUrl: (url) => invoke("open_url", { url }),
   oauthInfo: () => invoke("oauth_info"),
   requestQuit: () => invoke("request_quit"),

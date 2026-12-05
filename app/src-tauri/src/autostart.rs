@@ -59,8 +59,12 @@ fn pedir_ao_portal(enable: bool) -> AppResult<()> {
     let reason = "Mantém as pastas sincronizadas mesmo com a janela do BrisaSync fechada.";
     let token = format!("brisasync_autostart_{}", if enable { "on" } else { "off" });
 
-    let connection = zbus::blocking::Connection::session()
-        .map_err(|error| AppError::new(format!("sem acesso ao barramento da sessão: {error}")))?;
+    let connection = zbus::blocking::Connection::session().map_err(|error| {
+        AppError::new(crate::idioma::escolhe(
+            format!("sem acesso ao barramento da sessão: {error}"),
+            format!("no access to the session bus: {error}"),
+        ))
+    })?;
 
     let mut options: HashMap<&str, Value<'_>> = HashMap::new();
     options.insert("handle_token", Value::from(token.as_str()));
@@ -86,10 +90,20 @@ fn pedir_ao_portal(enable: bool) -> AppResult<()> {
             "RequestBackground",
             &("", options),
         )
-        .map_err(|error| AppError::new(format!("o sistema recusou o pedido: {error}")))?
+        .map_err(|error| {
+            AppError::new(crate::idioma::escolhe(
+                format!("o sistema recusou o pedido: {error}"),
+                format!("the system refused the request: {error}"),
+            ))
+        })?
         .body()
         .deserialize()
-        .map_err(|error| AppError::new(format!("resposta inesperada do portal: {error}")))?;
+        .map_err(|error| {
+            AppError::new(crate::idioma::escolhe(
+                format!("resposta inesperada do portal: {error}"),
+                format!("unexpected response from the portal: {error}"),
+            ))
+        })?;
 
     // Só para registro: o resultado que importa é o arquivo em `~/.config/autostart`.
     eprintln!("autostart: pedido registrado em {handle}");
@@ -124,7 +138,12 @@ fn completar_icone() {
 async fn pedir(enable: bool) -> AppResult<()> {
     tauri::async_runtime::spawn_blocking(move || pedir_ao_portal(enable))
         .await
-        .map_err(|error| AppError::new(format!("falha ao falar com o portal: {error}")))?
+        .map_err(|error| {
+            AppError::new(crate::idioma::escolhe(
+                format!("falha ao falar com o portal: {error}"),
+                format!("failed to talk to the portal: {error}"),
+            ))
+        })?
 }
 
 /// Espera o portal gravar (ou apagar) o arquivo, conferindo a cada 250 ms.
@@ -150,16 +169,19 @@ pub async fn request(enable: bool) -> AppResult<bool> {
             return Ok(true);
         }
         return Err(AppError::new(
-            "o sistema não autorizou o início automático. Tente de novo e confirme o pedido do BrisaSync.",
+            crate::idioma::texto("o sistema não autorizou o início automático. Tente de novo e confirme o pedido do BrisaSync.", "the system did not allow start at login. Try again and confirm the BrisaSync request."),
         ));
     }
 
     // Desligar: o arquivo é nosso, então apagá-lo basta. O portal fica como
     // segunda tentativa caso o sandbox não deixe mexer no arquivo.
-    if let Some(path) = desktop_file() {
-        let _ = std::fs::remove_file(path);
-    }
-    if aguardar(false).await {
+    // Só um erro de verdade (permissão, sandbox) pula direto ao portal; "não
+    // existe" é o objetivo já cumprido.
+    let apagou = match desktop_file().map(std::fs::remove_file) {
+        Some(Err(erro)) => erro.kind() == std::io::ErrorKind::NotFound,
+        _ => true,
+    };
+    if apagou && aguardar(false).await {
         return Ok(false);
     }
 
@@ -169,7 +191,7 @@ pub async fn request(enable: bool) -> AppResult<bool> {
     }
 
     Err(AppError::new(
-        "não foi possível desligar o início automático. Remova o BrisaSync dos aplicativos de inicialização do sistema.",
+        crate::idioma::texto("não foi possível desligar o início automático. Remova o BrisaSync dos aplicativos de inicialização do sistema.", "could not turn off start at login. Remove BrisaSync from the system's startup apps."),
     ))
 }
 

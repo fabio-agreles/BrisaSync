@@ -86,17 +86,20 @@ export type Settings = {
   notifications: boolean;
   ignoreRules: string[];
   proxy: string;
-  docsConversion: boolean;
-  symlinks: boolean;
   autoRetry: boolean;
   autoSync: boolean;
   syncIntervalMin: number;
   /** Credenciais OAuth próprias do Google Drive; vazias = projeto do rclone. */
   driveClientId: string;
+  /** Sempre vazio ao ler: o segredo fica no Rust. Preencha só para trocá-lo. */
   driveClientSecret: string;
+  /** Há um segredo do Drive gravado. Ao salvar, segredo vazio + flag ligada mantém o gravado. */
+  driveSecretSalvo: boolean;
   /** App próprio do Dropbox (App Console). Vazios = app do BrisaSync ou do rclone. */
   dropboxClientId: string;
   dropboxClientSecret: string;
+  /** Idem `driveSecretSalvo`, para o app secret do Dropbox. */
+  dropboxSecretSalvo: boolean;
   /** Idioma da interface: "pt" (padrão) ou "en". */
   language: string;
   /** Fechar a janela encerra o app (padrão: vai para a bandeja). */

@@ -272,6 +272,8 @@ struct Conta<'a> {
     nome: &'a str,
     provider: &'a str,
     config: &'a Value,
+    /// Para gravar no `rclone.conf` o `refresh_token` que a Microsoft rotaciona.
+    state: Option<&'a AppState>,
 }
 
 #[derive(Default)]
@@ -281,6 +283,10 @@ pub struct RemoteWatcher {
     tokens: HashMap<String, String>,
     /// `access_token` renovado em memória quando o token do `rclone.conf` expira (401).
     refreshed_tokens: HashMap<String, String>,
+    /// `refresh_token` que o `rclone.conf` tinha quando o token em memória foi
+    /// renovado: se o conf trouxer outro, o rclone (ou o usuário) renovou/religou
+    /// a conta e o renovado em memória é velho.
+    origem_do_renovado: HashMap<String, String>,
     /// Pastas já vistas de cada conta (Drive e OneDrive), para montar caminhos.
     arvores: HashMap<String, Arvore>,
     /// Buscas de pasta que falharam em seguida, por conta (Drive e OneDrive).
@@ -294,6 +300,31 @@ pub struct RemoteWatcher {
 }
 
 impl RemoteWatcher {
+    /// Esquece o token e o cursor de uma conta (removida ou reconectada).
+    pub fn esquecer(&mut self, conta: &str) {
+        self.tokens.remove(conta);
+        self.refreshed_tokens.remove(conta);
+        self.origem_do_renovado.remove(conta);
+        self.arvores.remove(conta);
+        self.falhas_de_busca.remove(conta);
+    }
+
+    /// Esquece as contas que já não existem no `rclone.conf`.
+    pub fn esquecer_contas_ausentes(&mut self, existentes: &HashSet<String>) {
+        let conhecidas: HashSet<String> = self
+            .tokens
+            .keys()
+            .chain(self.refreshed_tokens.keys())
+            .chain(self.origem_do_renovado.keys())
+            .chain(self.arvores.keys())
+            .chain(self.falhas_de_busca.keys())
+            .cloned()
+            .collect();
+        for conta in conhecidas.difference(existentes) {
+            self.esquecer(conta);
+        }
+    }
+
     /// Verifica se alguma das contas ativas teve alterações na nuvem desde a
     /// última consulta. Devolve, por conta com mudanças, onde elas caíram.
     pub async fn check_accounts(
@@ -315,6 +346,8 @@ impl RemoteWatcher {
         let Ok(dump) = dump_da_configuracao(state).await else {
             return changed;
         };
+
+        self.esquecer_contas_ausentes(&dump.keys().cloned().collect());
 
         let Ok(client) = crate::rede::construtor()
             .timeout(Duration::from_secs(10))
@@ -348,6 +381,7 @@ impl RemoteWatcher {
                 nome: account,
                 provider,
                 config,
+                state: Some(state),
             };
 
             let alcance = match provider {
@@ -365,8 +399,10 @@ impl RemoteWatcher {
     }
 
     fn token_atual(&self, account: &str, config: &Value) -> Option<String> {
+        let refresh_do_conf = refresh_token_do_conf(config);
         self.refreshed_tokens
             .get(account)
+            .filter(|_| self.origem_do_renovado.get(account) == refresh_do_conf.as_ref())
             .cloned()
             .or_else(|| extract_access_token(config))
     }
@@ -390,7 +426,7 @@ impl RemoteWatcher {
         let mut resp = montar(&token).send().await.ok()?;
         if resp.status() == StatusCode::UNAUTHORIZED {
             let novo = self
-                .refresh_for_account(conta.nome, conta.provider, conta.config)
+                .refresh_for_account(conta.state, conta.nome, conta.provider, conta.config)
                 .await?;
             resp = montar(&novo).send().await.ok()?;
         }
@@ -402,12 +438,14 @@ impl RemoteWatcher {
 
     async fn refresh_for_account(
         &mut self,
+        state: Option<&AppState>,
         account: &str,
         provider: &str,
         config: &Value,
     ) -> Option<String> {
         let raw = config.get("token").and_then(Value::as_str)?;
         let token: Value = serde_json::from_str(raw).ok()?;
+        let mut origem = refresh_token_do_conf(config);
         let novo = match provider {
             "drive" => {
                 // Sem client próprio, o token é do client do rclone: renovar com
@@ -418,7 +456,22 @@ impl RemoteWatcher {
             }
             "onedrive" => {
                 let client_id = config.get("client_id").and_then(Value::as_str);
-                crate::login_microsoft::renovar_token(&token, client_id).await
+                let completo = crate::login_microsoft::renovar_token(&token, client_id).await?;
+                let acesso = completo
+                    .get("access_token")
+                    .and_then(Value::as_str)?
+                    .to_string();
+                // A Microsoft pode trocar o `refresh_token` a cada uso: o novo
+                // vai para o conf, senão o antigo morre e a conta pede login.
+                let novo_refresh = completo.get("refresh_token").and_then(Value::as_str);
+                if let (Some(state), Some(novo_refresh)) = (state, novo_refresh) {
+                    if origem.as_deref() != Some(novo_refresh)
+                        && gravar_token_no_conf(state, account, &completo).await
+                    {
+                        origem = Some(novo_refresh.to_string());
+                    }
+                }
+                Some(acesso)
             }
             "dropbox" => {
                 let client_id = config.get("client_id").and_then(Value::as_str);
@@ -429,6 +482,10 @@ impl RemoteWatcher {
         }?;
         self.refreshed_tokens
             .insert(account.to_string(), novo.clone());
+        match origem {
+            Some(origem) => self.origem_do_renovado.insert(account.to_string(), origem),
+            None => self.origem_do_renovado.remove(account),
+        };
         Some(novo)
     }
 
@@ -609,14 +666,24 @@ impl RemoteWatcher {
 
         // Os próprios itens entram no cache: uma pasta renomeada aparece aqui
         // e corrige o nome guardado.
+        // Item que mudou de pasta: o caminho de antes também precisa acordar,
+        // senão mover um arquivo para fora de uma pasta sincronizada não dispara
+        // a pasta de origem.
+        let mut caminhos = Vec::new();
         {
             let arvore = self.arvores.entry(conta.nome.to_string()).or_default();
             for item in &itens {
+                if let Some((nome, pai)) = arvore.nos.get(&item.id) {
+                    if let Passo::Caminho(antigo) =
+                        caminho_de(&item.id, nome, pai.as_deref(), arvore)
+                    {
+                        caminhos.push(antigo);
+                    }
+                }
                 arvore.guardar(&item.id, &item.nome, item.pai.as_deref());
             }
         }
 
-        let mut caminhos = Vec::new();
         let mut buscas = 0;
         for item in &itens {
             loop {
@@ -704,6 +771,11 @@ impl RemoteWatcher {
     }
 
     async fn check_nextcloud(&mut self, state: &AppState, account: &str) -> bool {
+        // O daemon pode ainda não estar de pé (ou ter caído): sem ele a chamada
+        // falharia em silêncio e a conta nunca seria verificada.
+        if state.rclone.ensure().await.is_err() {
+            return false;
+        }
         let Ok(resp) = state
             .rclone
             .call(
@@ -738,6 +810,36 @@ impl RemoteWatcher {
                 self.tokens.insert(account.to_string(), fingerprint);
                 true
             }
+        }
+    }
+}
+
+fn refresh_token_do_conf(config: &Value) -> Option<String> {
+    let raw = config.get("token").and_then(Value::as_str)?;
+    let parsed: Value = serde_json::from_str(raw).ok()?;
+    texto(&parsed, "refresh_token")
+}
+
+/// Grava o token renovado da conta no `rclone.conf` (mesma chamada do reparo
+/// das contas OneDrive, só que sem mexer nos outros parâmetros).
+async fn gravar_token_no_conf(state: &AppState, conta: &str, token: &Value) -> bool {
+    match state
+        .rclone
+        .call(
+            "config/update",
+            serde_json::json!({
+                "name": conta,
+                "parameters": { "token": token.to_string() },
+                "opt": { "nonInteractive": true }
+            }),
+            Duration::from_secs(30),
+        )
+        .await
+    {
+        Ok(_) => true,
+        Err(erro) => {
+            eprintln!("remote_changes: não foi possível gravar o token de {conta}: {erro}");
+            false
         }
     }
 }
@@ -968,6 +1070,7 @@ mod tests {
             nome: "pessoal",
             provider: "drive",
             config: &config,
+            state: None,
         };
         let pagina = |id: &str, nome: &str, pai: &str| Pagina {
             itens: vec![ItemMudado {
@@ -1076,6 +1179,7 @@ mod tests {
             nome: "pessoal",
             provider: "drive",
             config: &config,
+            state: None,
         };
         let mut watcher = RemoteWatcher {
             base_do_drive: Some(base),
@@ -1127,5 +1231,95 @@ mod tests {
         assert!(alcance.afeta("Documentos"));
         assert!(alcance.afeta("Fotos"));
         assert!(!alcance.afeta("Trabalho"));
+    }
+
+    #[test]
+    fn conta_reconectada_esquece_token_e_cursor() {
+        let mut watcher = RemoteWatcher::default();
+        watcher.tokens.insert("Drive".into(), "cursor".into());
+        watcher.refreshed_tokens.insert("Drive".into(), "t".into());
+        watcher
+            .origem_do_renovado
+            .insert("Drive".into(), "r".into());
+        watcher.arvores.insert("Drive".into(), Arvore::default());
+        watcher.esquecer_contas_ausentes(&HashSet::new());
+        assert!(watcher.tokens.is_empty());
+        assert!(watcher.refreshed_tokens.is_empty());
+        assert!(watcher.origem_do_renovado.is_empty());
+        assert!(watcher.arvores.is_empty());
+
+        watcher.tokens.insert("Drive".into(), "cursor".into());
+        watcher.esquecer_contas_ausentes(&HashSet::from(["Drive".to_string()]));
+        assert_eq!(watcher.tokens.len(), 1);
+    }
+
+    #[test]
+    fn token_do_conf_mudou_descarta_renovado() {
+        let conf = |refresh: &str| json!({ "token": json!({"access_token": "do_conf", "refresh_token": refresh}).to_string() });
+        let mut watcher = RemoteWatcher::default();
+        watcher
+            .refreshed_tokens
+            .insert("c".into(), "renovado".into());
+        watcher.origem_do_renovado.insert("c".into(), "r1".into());
+        assert_eq!(
+            watcher.token_atual("c", &conf("r1")).as_deref(),
+            Some("renovado")
+        );
+        assert_eq!(
+            watcher.token_atual("c", &conf("r2")).as_deref(),
+            Some("do_conf")
+        );
+    }
+
+    #[tokio::test]
+    async fn mover_para_fora_acorda_origem() {
+        let (base, _) = provedor_de_mentira(vec![
+            ("/raiz", r#"{"id":"R"}"#),
+            ("/item/O", r#"{"id":"O","name":"Outra","parents":["R"]}"#),
+        ])
+        .await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let config = json!({ "type": "drive", "token": r#"{"access_token":"t"}"# });
+        let conta = Conta {
+            client: &client,
+            nome: "pessoal",
+            provider: "drive",
+            config: &config,
+            state: None,
+        };
+        let mut watcher = RemoteWatcher::default();
+        let arvore = watcher.arvores.entry("pessoal".into()).or_default();
+        arvore.raiz = Some("R".into());
+        arvore.guardar("D", "Docs", Some("R"));
+        arvore.guardar("f1", "a.txt", Some("D"));
+        let pagina = Pagina {
+            itens: vec![ItemMudado {
+                id: "f1".into(),
+                nome: "a.txt".into(),
+                pai: Some("O".into()),
+            }],
+            ..Pagina::default()
+        };
+        let ler = |body: &Value| {
+            let pai = body["parents"][0].as_str().map(ToString::to_string);
+            Some((texto(body, "name")?, pai))
+        };
+        let alcance = watcher
+            .localizar(
+                &conta,
+                vec![pagina],
+                &format!("{base}/raiz"),
+                |id| format!("{base}/item/{id}"),
+                ler,
+            )
+            .await;
+        let Some(Alcance::Caminhos(caminhos)) = alcance else {
+            panic!("esperava caminhos");
+        };
+        assert!(caminhos.contains(&"Docs/a.txt".to_string()), "{caminhos:?}");
+        assert!(
+            caminhos.contains(&"Outra/a.txt".to_string()),
+            "{caminhos:?}"
+        );
     }
 }

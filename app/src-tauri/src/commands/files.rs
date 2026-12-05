@@ -1,6 +1,6 @@
 use super::{
     completar_onedrive, list_accounts_inner, remote_fs, require_account, snapshot, split_remote,
-    start_profile,
+    start_profile, start_profile_auto,
 };
 use crate::{
     error::{AppError, AppResult},
@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    sync::atomic::Ordering,
     time::Duration,
 };
 use tauri::{AppHandle, Emitter, State};
@@ -49,7 +50,12 @@ pub async fn list_remote(
         .find(|item| item.name == account)
     {
         Some(conta) => conta.provider,
-        None => return Err(AppError::new("conta não encontrada")),
+        None => {
+            return Err(AppError::new(crate::idioma::texto(
+                "conta não encontrada",
+                "account not found",
+            )))
+        }
     };
     state.rclone.ensure().await?;
 
@@ -302,28 +308,26 @@ pub async fn folder_size(
     })
 }
 
-/// Lê a resposta de `operations/stat`. O rclone devolve `{"item": null}`
-/// (HTTP 200) para caminho inexistente; isso é "não existe". Já uma falha da
-/// consulta (rede caiu, prazo estourou) não diz nada: tratá-la como ausente
-/// faria o envio sobrescrever sem perguntar e sem cópia, então vira erro e o
-/// usuário tenta de novo. Com `pasta`, só uma pasta conta como existente.
-pub(crate) fn existe_no_stat(resposta: AppResult<Value>, pasta: bool) -> AppResult<bool> {
+/// Lê a resposta de `operations/stat`: `None` se não existe, `Some(is_dir)` se
+/// existe. O rclone devolve `{"item": null}` (HTTP 200) para caminho
+/// inexistente; isso é "não existe". Já uma falha da consulta (rede caiu, prazo
+/// estourou) não diz nada: tratá-la como ausente faria o envio sobrescrever sem
+/// perguntar e sem cópia, então vira erro e o usuário tenta de novo.
+pub(crate) fn tipo_no_stat(resposta: AppResult<Value>) -> AppResult<Option<bool>> {
     let resposta = resposta.map_err(|_| {
         AppError::new(crate::idioma::texto(
             "não foi possível conferir se já existe na nuvem; tente de novo",
             "couldn't check whether it already exists in the cloud; try again",
         ))
     })?;
-    let item = resposta.get("item").filter(|item| !item.is_null());
-    Ok(match item {
-        None => false,
-        Some(item) if pasta => item.get("IsDir").and_then(Value::as_bool).unwrap_or(false),
-        Some(_) => true,
-    })
+    Ok(resposta
+        .get("item")
+        .filter(|item| !item.is_null())
+        .map(|item| item.get("IsDir").and_then(Value::as_bool).unwrap_or(false)))
 }
 
-/// Consulta o caminho na nuvem com `operations/stat`; ver `existe_no_stat`.
-async fn existe_na_nuvem(state: &AppState, fs: &str, remote: &str, pasta: bool) -> AppResult<bool> {
+/// Consulta o caminho na nuvem com `operations/stat`; ver `tipo_no_stat`.
+async fn tipo_na_nuvem(state: &AppState, fs: &str, remote: &str) -> AppResult<Option<bool>> {
     let resposta = state
         .rclone
         .call(
@@ -332,14 +336,183 @@ async fn existe_na_nuvem(state: &AppState, fs: &str, remote: &str, pasta: bool) 
             Duration::from_secs(30),
         )
         .await;
-    existe_no_stat(resposta, pasta)
+    tipo_no_stat(resposta)
 }
 
-/// Pasta de segurança do `sync/copy`: irmã do destino (nunca dentro dele, o
-/// rclone recusa `BackupDir` sobreposto) e na mesma conta, para que os arquivos
-/// substituídos sejam movidos em vez de apagados.
+/// Um arquivo chegando onde há uma pasta de mesmo nome (ou o inverso) não tem
+/// como "substituir": o `copyfile` falharia no meio, ou o `sync/copy` criaria
+/// uma pasta ao lado de um arquivo homônimo, o que alguns provedores aceitam e
+/// o disco local não. `existente` é o tipo do que já está lá (`Some(is_dir)`).
+pub(crate) fn colisao_de_tipo(existente: Option<bool>, chegando_pasta: bool) -> AppResult<()> {
+    match existente {
+        Some(e_pasta) if e_pasta != chegando_pasta => Err(AppError::com_codigo(
+            "tipo_diferente",
+            if e_pasta {
+                crate::idioma::texto(
+                    "já existe uma pasta com esse nome no destino; renomeie um dos dois",
+                    "a folder with this name already exists at the destination; rename one of them",
+                )
+            } else {
+                crate::idioma::texto(
+                    "já existe um arquivo com esse nome no destino; renomeie um dos dois",
+                    "a file with this name already exists at the destination; rename one of them",
+                )
+            },
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// O item de `operations/stat` (com hashes), ou `None` se não existe ou não
+/// deu para ler.
+async fn ler_stat(state: &AppState, fs: &str, remote: &str) -> Option<Value> {
+    let resposta = state
+        .rclone
+        .call(
+            "operations/stat",
+            json!({ "fs": fs, "remote": remote, "opt": { "showHash": true } }),
+            Duration::from_secs(30),
+        )
+        .await
+        .ok()?;
+    resposta.get("item").filter(|item| !item.is_null()).cloned()
+}
+
+/// O original continua igual à cópia de segurança? Mesmo tamanho e, se houver
+/// um hash em comum, mesmo hash; sem hash, mesma data de modificação. Faltando
+/// qualquer um dos dois, ou na dúvida, não.
+pub(crate) fn original_igual_a_copia(original: Option<&Value>, copia: Option<&Value>) -> bool {
+    let (Some(original), Some(copia)) = (original, copia) else {
+        return false;
+    };
+    let arquivo = |item: &Value| !item.get("IsDir").and_then(Value::as_bool).unwrap_or(false);
+    let tamanho = |item: &Value| item.get("Size").and_then(Value::as_i64);
+    if !arquivo(original) || !arquivo(copia) {
+        return false;
+    }
+    match (tamanho(original), tamanho(copia)) {
+        (Some(a), Some(b)) if a == b && a >= 0 => {}
+        _ => return false,
+    }
+    let hashes = |item: &Value| item.get("Hashes").and_then(Value::as_object).cloned();
+    if let (Some(a), Some(b)) = (hashes(original), hashes(copia)) {
+        let comuns: Vec<_> = a
+            .iter()
+            .filter_map(|(tipo, valor)| {
+                let outro = b.get(tipo)?.as_str()?;
+                let valor = valor.as_str()?;
+                (!valor.is_empty() && !outro.is_empty()).then_some(valor == outro)
+            })
+            .collect();
+        if !comuns.is_empty() {
+            return comuns.iter().all(|&igual| igual);
+        }
+    }
+    match (
+        original.get("ModTime").and_then(Value::as_str),
+        copia.get("ModTime").and_then(Value::as_str),
+    ) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// Onde fica, dentro da conta, a cópia de segurança de um envio que
+/// substituiu algo: na lixeira da nuvem do app (`.brisasync-lixeira/envios`).
+/// Fora de qualquer pasta sincronizada — com a raiz da conta sincronizada, a
+/// regra `- /.brisasync-lixeira/**` já a exclui. Ao lado do destino, como era
+/// antes, o próximo bisync baixava a cópia `.anterior-…` para o computador.
+///
+/// Fica numa pasta do dia (`envios/AAAA-MM-DD/…`): a poda de 30 dias vai pela
+/// data da pasta, nunca pela data do arquivo, porque a cópia no servidor
+/// preserva a data de modificação original e um arquivo antigo sobrescrito hoje
+/// perderia o backup na poda seguinte.
+pub(crate) fn caminho_do_backup(remote_path: &str, agora: u64) -> String {
+    format!(
+        ".brisasync-lixeira/envios/{}/{}.anterior-{agora}",
+        super::sincronia::dia_da_lixeira(agora),
+        remote_path.trim_matches('/')
+    )
+}
+
+/// `BackupDir` do `sync/copy` (nunca dentro do destino: o rclone recusa
+/// `BackupDir` sobreposto) e na mesma conta, para que os arquivos substituídos
+/// sejam movidos em vez de apagados. Ver `caminho_do_backup`.
 pub(crate) fn backup_do_envio(account: &str, remote_path: &str, agora: u64) -> String {
-    format!("{account}:{remote_path}.anterior-{agora}")
+    format!("{account}:{}", caminho_do_backup(remote_path, agora))
+}
+
+/// Pastas sincronizadas que um envio para `conta:remoto` atinge: as da mesma
+/// conta cujo `remote_path` contém o destino (por componente: `Docs` cobre
+/// `Docs/a.pdf`, não `Docs2`; a raiz `""` cobre tudo) e também as que ficam
+/// dentro dele (enviar a pasta `Fotos` inteira escreve em `Fotos/2020`).
+pub(crate) fn perfis_que_cobrem(profiles: &[Profile], conta: &str, remoto: &str) -> Vec<String> {
+    let dentro = |caminho: &str, raiz: &str| {
+        raiz.is_empty()
+            || caminho == raiz
+            || caminho
+                .strip_prefix(raiz)
+                .is_some_and(|resto| resto.starts_with('/'))
+    };
+    let alvo = remoto.trim_matches('/');
+    profiles
+        .iter()
+        .filter(|profile| profile.account == conta)
+        .filter(|profile| {
+            let raiz = profile.remote_path.trim_matches('/');
+            dentro(alvo, raiz) || dentro(raiz, alvo)
+        })
+        .map(|profile| profile.id.clone())
+        .collect()
+}
+
+/// Pastas sincronizadas que contêm (ou são) a pasta local `caminho`. Compara
+/// os caminhos canônicos quando dá (resolve `..`, links e, no Windows,
+/// maiúsculas); sem isso, o caminho como veio.
+pub(crate) fn perfis_que_cobrem_local(profiles: &[Profile], caminho: &Path) -> Vec<String> {
+    let normal = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let alvo = normal(caminho);
+    profiles
+        .iter()
+        .filter(|profile| !profile.local_path.trim().is_empty())
+        .filter(|profile| alvo.starts_with(normal(Path::new(&profile.local_path))))
+        .map(|profile| profile.id.clone())
+        .collect()
+}
+
+fn pasta_sincronizando() -> AppError {
+    AppError::com_codigo(
+        "pasta_sincronizando",
+        crate::idioma::texto(
+            "esta pasta está sincronizando agora; aguarde terminar e tente de novo",
+            "this folder is syncing right now; wait for it to finish and try again",
+        ),
+    )
+}
+
+/// Reserva as pastas como se fosse iniciar uma rodada delas (`begin_start`),
+/// para nenhum bisync começar enquanto o envio ou o download mexe nelas. Se
+/// alguma já está em preparação ou rodando, libera as já reservadas e devolve
+/// `pasta_sincronizando`.
+async fn reservar_pastas(state: &AppState, ids: &[String]) -> AppResult<()> {
+    let mut reservadas = Vec::new();
+    for id in ids {
+        let reservou = state.begin_start(id).await;
+        if reservou {
+            reservadas.push(id.clone());
+        }
+        if !reservou || state.perfil_tem_job_pendente(id).await {
+            liberar_pastas(state, &reservadas).await;
+            return Err(pasta_sincronizando());
+        }
+    }
+    Ok(())
+}
+
+async fn liberar_pastas(state: &AppState, ids: &[String]) {
+    for id in ids {
+        state.end_start(id).await;
+    }
 }
 
 /// Envia um arquivo ou pasta local para a pasta que está aberta na aba Arquivos.
@@ -357,14 +530,20 @@ pub async fn upload_file(
     let source = PathBuf::from(&local_path);
     let is_dir = source.is_dir();
     if !source.is_file() && !is_dir {
-        return Err(AppError::new(format!(
-            "arquivo ou pasta local não encontrado: {local_path}"
+        return Err(AppError::new(crate::idioma::escolhe(
+            format!("arquivo ou pasta local não encontrado: {local_path}"),
+            format!("local file or folder not found: {local_path}"),
         )));
     }
     let name = source
         .file_name()
         .map(|value| value.to_string_lossy().to_string())
-        .ok_or_else(|| AppError::new("nome de arquivo inválido"))?;
+        .ok_or_else(|| {
+            AppError::new(crate::idioma::texto(
+                "nome de arquivo inválido",
+                "invalid file name",
+            ))
+        })?;
 
     let remote_path = if remote_dir.trim_matches('/').is_empty() {
         name.clone()
@@ -372,77 +551,138 @@ pub async fn upload_file(
         format!("{}/{}", remote_dir.trim_matches('/'), name)
     };
 
-    state.rclone.ensure().await?;
-    if is_dir {
-        let dst_fs = remote_fs(&account, &remote_path);
-        // Mesmo cuidado do arquivo: o `sync/copy` sobrescreveria em silêncio os
-        // arquivos de mesmo nome. Pasta já existente só segue com confirmação, e
-        // o que for substituído vai para `{pasta}.anterior-…` (BackupDir).
-        let mut corpo = json!({ "srcFs": local_path, "dstFs": dst_fs });
-        if existe_na_nuvem(&state, &format!("{account}:"), &remote_path, true).await? {
-            if !overwrite.unwrap_or(false) {
-                return Err(AppError::com_codigo(
-                    "pasta_existe",
-                    format!("já existe a pasta \"{name}\" na nuvem"),
-                ));
+    // Um bisync da mesma pasta rodando junto brigaria com o envio pelos mesmos
+    // arquivos (e poderia apagar o que acabou de chegar, ou levar a metade).
+    let cobertos = perfis_que_cobrem(&state.profiles.lock().await, &account, &remote_path);
+    reservar_pastas(&state, &cobertos).await?;
+    // Sem `Drop` assíncrono: o bloco devolve o resultado e a liberação vem
+    // depois, em qualquer caso.
+    let resultado: AppResult<()> = async {
+        state.rclone.ensure().await?;
+        if is_dir {
+            let dst_fs = remote_fs(&account, &remote_path);
+            // Mesmo cuidado do arquivo: o `sync/copy` sobrescreveria em silêncio os
+            // arquivos de mesmo nome. Pasta já existente só segue com confirmação, e
+            // o que for substituído vai para a lixeira da nuvem (BackupDir, ver
+            // `caminho_do_backup`).
+            let mut corpo = json!({ "srcFs": local_path, "dstFs": dst_fs });
+            let existente = tipo_na_nuvem(&state, &format!("{account}:"), &remote_path).await?;
+            colisao_de_tipo(existente, true)?;
+            if existente.is_some() {
+                if !overwrite.unwrap_or(false) {
+                    return Err(AppError::com_codigo(
+                        "pasta_existe",
+                        crate::idioma::escolhe(
+                            format!("já existe a pasta \"{name}\" na nuvem"),
+                            format!("the folder \"{name}\" already exists in the cloud"),
+                        ),
+                    ));
+                }
+                corpo["_config"] = json!({
+                    "BackupDir": backup_do_envio(&account, &remote_path, now_ms())
+                });
             }
-            corpo["_config"] = json!({
-                "BackupDir": backup_do_envio(&account, &remote_path, now_ms())
-            });
-        }
-        state
-            .rclone
-            .call("sync/copy", corpo, Duration::from_secs(3600))
-            .await?;
-    } else {
-        let parent = source
-            .parent()
-            .map(|value| value.to_string_lossy().to_string())
-            .ok_or_else(|| AppError::new("arquivo sem pasta de origem"))?;
-        let destination = remote_fs(&account, &remote_dir);
-
-        // Já existe um arquivo com esse nome na nuvem? Sem esta checagem o upload
-        // sobrescrevia o arquivo remoto em silêncio (o `contrato.pdf` antigo
-        // sumia sem cópia). Só sobrescreve quando o usuário confirma, e mesmo
-        // assim a versão anterior é preservada com sufixo `.anterior-…`.
-        let conta_fs = format!("{account}:");
-        if existe_na_nuvem(&state, &conta_fs, &remote_path, false).await? {
-            if !overwrite.unwrap_or(false) {
-                return Err(AppError::com_codigo(
-                    "arquivo_existe",
-                    format!("já existe \"{name}\" nessa pasta da nuvem"),
-                ));
-            }
-            let anterior = format!("{remote_path}.anterior-{}", now_ms());
             state
                 .rclone
-                .call(
-                    "operations/movefile",
-                    json!({
-                        "srcFs": conta_fs,
-                        "srcRemote": remote_path,
-                        "dstFs": conta_fs,
-                        "dstRemote": anterior
-                    }),
-                    Duration::from_secs(120),
-                )
+                .call("sync/copy", corpo, Duration::from_secs(3600))
                 .await?;
-        }
+        } else {
+            let parent = source
+                .parent()
+                .map(|value| value.to_string_lossy().to_string())
+                .ok_or_else(|| {
+                    AppError::new(crate::idioma::texto(
+                        "arquivo sem pasta de origem",
+                        "file has no source folder",
+                    ))
+                })?;
+            let destination = remote_fs(&account, &remote_dir);
 
-        state
-            .rclone
-            .call(
-                "operations/copyfile",
-                json!({
-                    "srcFs": parent,
-                    "srcRemote": name,
-                    "dstFs": destination,
-                    "dstRemote": name
-                }),
-                Duration::from_secs(3600),
-            )
-            .await?;
+            // Já existe um arquivo com esse nome na nuvem? Sem esta checagem o upload
+            // sobrescrevia o arquivo remoto em silêncio (o `contrato.pdf` antigo
+            // sumia sem cópia). Só sobrescreve quando o usuário confirma, e mesmo
+            // assim a versão anterior é preservada na lixeira da nuvem.
+            let conta_fs = format!("{account}:");
+            let mut anterior = None;
+            let existente = tipo_na_nuvem(&state, &conta_fs, &remote_path).await?;
+            colisao_de_tipo(existente, false)?;
+            if existente.is_some() {
+                if !overwrite.unwrap_or(false) {
+                    return Err(AppError::com_codigo(
+                        "arquivo_existe",
+                        crate::idioma::escolhe(
+                            format!("já existe \"{name}\" nessa pasta da nuvem"),
+                            format!("\"{name}\" already exists in that cloud folder"),
+                        ),
+                    ));
+                }
+                // A versão atual é *copiada* para a lixeira da nuvem (no
+                // servidor, quando o provedor permite) e o original fica no lugar
+                // até o envio novo terminar. Antes ela era movida primeiro: se o
+                // envio falhasse, o caminho original ficava vazio e uma
+                // sincronização bidirecional podia propagar o sumiço.
+                let copia = caminho_do_backup(&remote_path, now_ms());
+                state
+                    .rclone
+                    .call(
+                        "operations/copyfile",
+                        json!({
+                            "srcFs": conta_fs,
+                            "srcRemote": remote_path,
+                            "dstFs": conta_fs,
+                            "dstRemote": copia
+                        }),
+                        Duration::from_secs(3600),
+                    )
+                    .await?;
+                anterior = Some(copia);
+            }
+
+            let envio = state
+                .rclone
+                .call(
+                    "operations/copyfile",
+                    json!({
+                        "srcFs": parent,
+                        "srcRemote": name,
+                        "dstFs": destination,
+                        "dstRemote": name
+                    }),
+                    Duration::from_secs(3600),
+                )
+                .await;
+            if let Err(erro) = envio {
+                let Some(copia) = anterior else {
+                    return Err(erro);
+                };
+                // Uma falha no envio não garante que o original ficou como estava:
+                // o rclone pode ter gravado direto no destino e apagado o objeto
+                // quando a verificação falhou. A cópia só sai se o original ainda
+                // existe e é comprovadamente igual a ela; em qualquer dúvida, fica.
+                let original = ler_stat(&state, &conta_fs, &remote_path).await;
+                let guardada = ler_stat(&state, &conta_fs, &copia).await;
+                if original_igual_a_copia(original.as_ref(), guardada.as_ref()) {
+                    let _ = state
+                        .rclone
+                        .call(
+                            "operations/deletefile",
+                            json!({ "fs": conta_fs, "remote": copia }),
+                            Duration::from_secs(60),
+                        )
+                        .await;
+                    return Err(erro);
+                }
+                return Err(AppError::new(crate::idioma::escolhe(
+                    format!("{erro}. A versão anterior está guardada em {account}:{copia}."),
+                    format!("{erro}. The previous version is kept at {account}:{copia}."),
+                )));
+            }
+        }
+        Ok(())
     }
+    .await;
+    liberar_pastas(&state, &cobertos).await;
+    resultado?;
 
     state
         .push_activity_with_files(
@@ -457,7 +697,41 @@ pub async fn upload_file(
         )
         .await;
     let _ = app.emit("sync://changed", ());
+    sincronizar_depois_do_envio(&state, &cobertos).await;
     Ok(remote_path)
+}
+
+/// O envio caiu numa pasta sincronizada: uma rodada traz a novidade para o
+/// computador agora, em vez de esperar o agendador. Pastas desativadas, com
+/// exclusões barradas ou com tudo pausado ficam como estão — o agendador
+/// também não as rodaria. Falha não desfaz o envio; só fica na atividade.
+async fn sincronizar_depois_do_envio(state: &AppState, cobertos: &[String]) {
+    if cobertos.is_empty() || state.paused.load(Ordering::SeqCst) {
+        return;
+    }
+    let prontas: Vec<String> = state
+        .profiles
+        .lock()
+        .await
+        .iter()
+        .filter(|p| p.enabled && !p.deletes_blocked && cobertos.contains(&p.id))
+        .map(|p| p.id.clone())
+        .collect();
+    for id in prontas {
+        if let Err(erro) = start_profile_auto(state, &id).await {
+            state
+                .push_activity(
+                    "info",
+                    crate::idioma::texto(
+                        "Sincronização após o envio não começou",
+                        "Sync after upload didn't start",
+                    ),
+                    &erro.message,
+                    Some(&id),
+                )
+                .await;
+        }
+    }
 }
 
 /// Baixa um arquivo da nuvem para a pasta local escolhida.
@@ -474,32 +748,46 @@ pub async fn download_file(
 
     let target_dir = PathBuf::from(&local_dir);
     std::fs::create_dir_all(&target_dir).map_err(|error| {
-        AppError::new(format!(
-            "não foi possível criar a pasta {local_dir}: {error}"
+        AppError::new(crate::idioma::escolhe(
+            format!("não foi possível criar a pasta {local_dir}: {error}"),
+            format!("could not create the folder {local_dir}: {error}"),
         ))
     })?;
     let target = target_dir.join(&name);
+    if target.is_dir() {
+        colisao_de_tipo(Some(true), false)?;
+    }
     if target.exists() {
-        return Err(AppError::new(format!(
-            "já existe um arquivo em {}",
-            target.display()
+        return Err(AppError::new(crate::idioma::escolhe(
+            format!("já existe um arquivo em {}", target.display()),
+            format!("a file already exists at {}", target.display()),
         )));
     }
 
-    state.rclone.ensure().await?;
-    state
-        .rclone
-        .call(
-            "operations/copyfile",
-            json!({
-                "srcFs": remote_fs(&account, &parent),
-                "srcRemote": name,
-                "dstFs": local_dir,
-                "dstRemote": name
-            }),
-            Duration::from_secs(3600),
-        )
-        .await?;
+    // Baixar para dentro de uma pasta sincronizada com o bisync dela rodando:
+    // a rodada podia ver o arquivo pela metade (e enviá-lo assim).
+    let cobertos = perfis_que_cobrem_local(&state.profiles.lock().await, &target_dir);
+    reservar_pastas(&state, &cobertos).await?;
+    let resultado: AppResult<()> = async {
+        state.rclone.ensure().await?;
+        state
+            .rclone
+            .call(
+                "operations/copyfile",
+                json!({
+                    "srcFs": remote_fs(&account, &parent),
+                    "srcRemote": name,
+                    "dstFs": local_dir,
+                    "dstRemote": name
+                }),
+                Duration::from_secs(3600),
+            )
+            .await?;
+        Ok(())
+    }
+    .await;
+    liberar_pastas(&state, &cobertos).await;
+    resultado?;
 
     state
         .push_activity_with_files(
@@ -551,7 +839,10 @@ pub async fn resolve_conflict(
     path2: Option<String>,
 ) -> AppResult<Vec<Conflict>> {
     if !matches!(action.as_str(), "remote" | "local" | "both") {
-        return Err(AppError::new("ação de resolução inválida"));
+        return Err(AppError::new(crate::idioma::texto(
+            "ação de resolução inválida",
+            "invalid resolution action",
+        )));
     }
 
     let base = Path::new(&base_name);
@@ -562,11 +853,18 @@ pub async fn resolve_conflict(
             .unwrap_or(true)
         || base_name.contains(['/', '\\'])
     {
-        return Err(AppError::new("nome de arquivo inválido"));
+        return Err(AppError::new(crate::idioma::texto(
+            "nome de arquivo inválido",
+            "invalid file name",
+        )));
     }
 
-    let folder = std::fs::canonicalize(&local_folder)
-        .map_err(|_| AppError::new("a pasta local do conflito não existe mais"))?;
+    let folder = std::fs::canonicalize(&local_folder).map_err(|_| {
+        AppError::new(crate::idioma::texto(
+            "a pasta local do conflito não existe mais",
+            "the conflict's local folder no longer exists",
+        ))
+    })?;
 
     // Raiz canônica e remoto do perfil dono da pasta: o espelho na nuvem
     // precisa saber onde, dentro do remoto, fica a pasta do conflito.
@@ -581,7 +879,10 @@ pub async fn resolve_conflict(
                     .then(|| (profile.id.clone(), raiz, profile.remote()))
             })
             .ok_or_else(|| {
-                AppError::new("a pasta não pertence a nenhuma sincronização do BrisaSync")
+                AppError::new(crate::idioma::texto(
+                    "a pasta não pertence a nenhuma sincronização do BrisaSync",
+                    "the folder does not belong to any BrisaSync sync",
+                ))
             })?
     };
 
@@ -611,7 +912,30 @@ pub async fn resolve_conflict(
     // Rodada normal, sem `force`: o `force` só sai do botão "Confirmar
     // exclusões".
     state.reset_attempts(&profile_id).await;
-    let _ = start_profile(&state, &profile_id, false).await;
+    // Pasta ocupada não é falha: a rodada que a ocupa já cuida do resto.
+    if let Err(erro) = start_profile(&state, &profile_id, false)
+        .await
+        .map(|_| ())
+        .or_else(|erro| {
+            if erro.code.as_deref() == Some(super::sincronia::PASTA_SINCRONIZANDO) {
+                Ok(())
+            } else {
+                Err(erro)
+            }
+        })
+    {
+        state
+            .push_activity(
+                "info",
+                crate::idioma::texto(
+                    "Sincronização após resolver o conflito não começou",
+                    "Sync after resolving the conflict didn't start",
+                ),
+                &erro.message,
+                Some(&profile_id),
+            )
+            .await;
+    }
     let _ = app.emit("sync://changed", ());
     let _ = app.emit("sync://snapshot", snapshot(&state).await);
 
@@ -630,8 +954,11 @@ async fn resolver_com_a_pasta_reservada(
 ) -> AppResult<()> {
     let target = folder.join(base_name);
     if target.exists() {
-        return Err(AppError::new(format!(
-            "já existe \"{base_name}\" nesta pasta; mova ou renomeie antes de resolver"
+        return Err(AppError::new(crate::idioma::escolhe(
+            format!("já existe \"{base_name}\" nesta pasta; mova ou renomeie antes de resolver"),
+            format!(
+                "\"{base_name}\" already exists in this folder; move or rename it before resolving"
+            ),
         )));
     }
 
@@ -640,15 +967,23 @@ async fn resolver_com_a_pasta_reservada(
     // conflito pode ter sido criado por esta versão (`..path1`) ou por uma
     // anterior (`.conflict1`).
     let verify = |candidate: &Option<String>, lado: LadoDoConflito| -> AppResult<PathBuf> {
-        let raw = candidate
-            .as_ref()
-            .ok_or_else(|| AppError::new("a versão escolhida não está mais disponível"))?;
-        let path = std::fs::canonicalize(raw)
-            .map_err(|_| AppError::new("a versão escolhida não está mais disponível"))?;
+        let raw = candidate.as_ref().ok_or_else(|| {
+            AppError::new(crate::idioma::texto(
+                "a versão escolhida não está mais disponível",
+                "the chosen version is no longer available",
+            ))
+        })?;
+        let path = std::fs::canonicalize(raw).map_err(|_| {
+            AppError::new(crate::idioma::texto(
+                "a versão escolhida não está mais disponível",
+                "the chosen version is no longer available",
+            ))
+        })?;
         if path.parent() != Some(folder) {
-            return Err(AppError::new(
+            return Err(AppError::new(crate::idioma::texto(
                 "a versão escolhida não está na pasta esperada",
-            ));
+                "the chosen version is not in the expected folder",
+            )));
         }
         let name = path
             .file_name()
@@ -662,7 +997,10 @@ async fn resolver_com_a_pasta_reservada(
             name.ends_with(sufixo)
         });
         if !conhecido {
-            return Err(AppError::new("arquivo de conflito inesperado"));
+            return Err(AppError::new(crate::idioma::texto(
+                "arquivo de conflito inesperado",
+                "unexpected conflict file",
+            )));
         }
         Ok(path)
     };
@@ -717,7 +1055,13 @@ async fn resolver_com_a_pasta_reservada(
         &nome2,
         (&variantes.0, &variantes.1),
     )?;
-    aplicar_no_disco(folder, &passos, &backup_dir)?;
+    {
+        // O descarte cai em `lixeira/conflitos`: sob a trava da lixeira, para
+        // não cruzar com um "esvaziar" no meio, e fora do executor async.
+        let _guarda = state.lixeira_trava.lock().await;
+        let (pasta, plano) = (folder.to_path_buf(), passos.clone());
+        em_segundo_plano(move || aplicar_no_disco(&pasta, &plano, &backup_dir)).await?;
+    }
 
     state
         .push_activity(
@@ -785,7 +1129,12 @@ pub(crate) fn plano_de_resolucao(
     path2: &str,
     variantes: (&str, &str),
 ) -> AppResult<Vec<Passo>> {
-    let indisponivel = || AppError::new("a versão escolhida não está mais disponível");
+    let indisponivel = || {
+        AppError::new(crate::idioma::texto(
+            "a versão escolhida não está mais disponível",
+            "the chosen version is no longer available",
+        ))
+    };
     let manter = |vencedora: &str, perdedora: &str| -> AppResult<Vec<Passo>> {
         if vencedora.is_empty() {
             return Err(indisponivel());
@@ -817,7 +1166,10 @@ pub(crate) fn plano_de_resolucao(
                 },
             ])
         }
-        _ => Err(AppError::new("ação de resolução inválida")),
+        _ => Err(AppError::new(crate::idioma::texto(
+            "ação de resolução inválida",
+            "invalid resolution action",
+        ))),
     }
 }
 
@@ -836,20 +1188,50 @@ pub(crate) fn pasta_relativa(raiz: &Path, pasta: &Path) -> Option<String> {
 
 /// Aplica o plano em `pasta`. O que é descartado vai para a lixeira do
 /// BrisaSync, nunca é apagado.
+///
+/// Se um `Renomear` falha, os anteriores são desfeitos antes de devolver o
+/// erro ("manter as duas" não fica pela metade, com uma cópia já renomeada e a
+/// outra ainda com o sufixo de conflito). Uma falha num `Descartar` não desfaz
+/// nada: a versão escolhida já está no lugar, que é o que importa.
 pub(crate) fn aplicar_no_disco(pasta: &Path, passos: &[Passo], lixeira: &Path) -> AppResult<()> {
+    let mut feitos: Vec<(&str, &str)> = Vec::new();
     for passo in passos {
         match passo {
-            Passo::Renomear { de, para } => std::fs::rename(pasta.join(de), pasta.join(para))
-                .map_err(|error| {
-                    AppError::new(crate::idioma::escolhe(
+            Passo::Renomear { de, para } => {
+                if let Err(error) = std::fs::rename(pasta.join(de), pasta.join(para)) {
+                    let mut mensagem = crate::idioma::escolhe(
                         format!("não foi possível renomear \"{de}\": {error}"),
                         format!("could not rename \"{de}\": {error}"),
-                    ))
-                })?,
+                    );
+                    for nota in desfazer_renomeacoes(pasta, &feitos) {
+                        mensagem.push_str(". ");
+                        mensagem.push_str(&nota);
+                    }
+                    return Err(AppError::new(mensagem));
+                }
+                feitos.push((de, para));
+            }
             Passo::Descartar(nome) => move_to_backup(&pasta.join(nome), lixeira)?,
         }
     }
     Ok(())
+}
+
+/// Desfaz as renomeações `feitos` (`(de, para)`), da última para a primeira.
+/// Devolve uma nota para cada uma que não deu para desfazer, para o erro dizer
+/// em que estado a pasta ficou.
+fn desfazer_renomeacoes(pasta: &Path, feitos: &[(&str, &str)]) -> Vec<String> {
+    feitos
+        .iter()
+        .rev()
+        .filter(|(de, para)| std::fs::rename(pasta.join(para), pasta.join(de)).is_err())
+        .map(|(de, para)| {
+            crate::idioma::escolhe(
+                format!("não foi possível desfazer a renomeação de {de} → {para}"),
+                format!("could not undo renaming {de} → {para}"),
+            )
+        })
+        .collect()
 }
 
 /// Repete o plano na nuvem (`fs` é o remoto do perfil, `pasta_rel` a pasta do
@@ -886,9 +1268,11 @@ pub(crate) async fn espelhar_na_nuvem(
                     )
                     .await?;
                 if !destino["item"].is_null() {
-                    return Err(AppError::new(format!(
+                    return Err(AppError::new(crate::idioma::escolhe(format!(
                         "já existe \"{para}\" na nuvem; a resolução não foi repetida lá"
-                    )));
+                    ), format!(
+                        "\"{para}\" already exists in the cloud; the resolution was not repeated there"
+                    ))));
                 }
                 state
                     .rclone
@@ -988,7 +1372,11 @@ const TRASH_TTL_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 /// Caminho do índice de datas de exclusão. Fica **fora** da pasta `lixeira/` de
 /// propósito, para não aparecer como item dela (nem seus `.tmp`/`.bak`).
 fn indice_lixeira(state: &AppState) -> PathBuf {
-    state.dir.join("lixeira-indice.json")
+    indice_lixeira_em(&state.dir)
+}
+
+fn indice_lixeira_em(dir_do_app: &Path) -> PathBuf {
+    dir_do_app.join("lixeira-indice.json")
 }
 
 fn carregar_indice_lixeira(path: &Path) -> HashMap<String, u64> {
@@ -1067,15 +1455,45 @@ fn collect_trash_items(
     }
 }
 
-#[tauri::command]
-pub async fn list_trash(state: State<'_, AppState>) -> AppResult<Vec<TrashItem>> {
-    let root = state.dir.join("lixeira");
+/// Roda um trabalho de disco síncrono fora do executor async (`spawn_blocking`).
+async fn em_segundo_plano<T: Send + 'static>(
+    trabalho: impl FnOnce() -> AppResult<T> + Send + 'static,
+) -> AppResult<T> {
+    tokio::task::spawn_blocking(trabalho)
+        .await
+        .map_err(|erro| AppError::new(erro.to_string()))?
+}
+
+/// Lê, muda e grava o índice da lixeira. Pede a guarda de
+/// `state.lixeira_trava` (já obtida pelo chamador, que pode precisar dela
+/// também para mexer nos arquivos): duas leituras-e-escritas cruzadas perdiam
+/// entradas.
+async fn atualizar_indice<R: Send + 'static>(
+    state: &AppState,
+    _guarda: &tokio::sync::MutexGuard<'_, ()>,
+    muda: impl FnOnce(&mut HashMap<String, u64>) -> R + Send + 'static,
+) -> AppResult<R> {
+    let caminho = indice_lixeira(state);
+    em_segundo_plano(move || {
+        let mut indice = carregar_indice_lixeira(&caminho);
+        let resultado = muda(&mut indice);
+        crate::state::write_json(&caminho, &indice)?;
+        Ok(resultado)
+    })
+    .await
+}
+
+/// Varre a lixeira local de `dir_do_app`: apaga o que passou de `TRASH_TTL_MS`,
+/// registra no índice a data de exclusão do que é novo, tira do índice o que
+/// não está mais no disco e devolve os itens que ficaram, do mais recente ao
+/// mais antigo. Síncrona; quem chama segura `lixeira_trava`.
+fn varrer_lixeira(dir_do_app: &Path, agora: u64) -> Vec<TrashItem> {
+    let root = dir_do_app.join("lixeira");
     if !root.exists() {
-        return Ok(Vec::new());
+        return Vec::new();
     }
-    let agora = now_ms();
     let cutoff = agora.saturating_sub(TRASH_TTL_MS);
-    let index_path = indice_lixeira(&state);
+    let index_path = indice_lixeira_em(dir_do_app);
     let mut indice = carregar_indice_lixeira(&index_path);
     let mut items = Vec::new();
     collect_trash_items(&root, &root, cutoff, agora, &mut indice, &mut items);
@@ -1084,7 +1502,70 @@ pub async fn list_trash(state: State<'_, AppState>) -> AppResult<Vec<TrashItem>>
     indice.retain(|rel, _| std::fs::symlink_metadata(root.join(rel)).is_ok_and(|m| m.is_file()));
     let _ = crate::state::write_json(&index_path, &indice);
     items.sort_by_key(|a| std::cmp::Reverse(a.deleted_at));
-    Ok(items)
+    items
+}
+
+/// Purga da lixeira local os itens excluídos há mais de `TRASH_TTL_MS` e limpa
+/// o índice — a parte de purga do `list_trash`, para rodar sem a tela aberta.
+///
+/// Síncrona (E/S de disco): chame dentro de `spawn_blocking`. **O chamador
+/// precisa segurar `state.lixeira_trava`** durante a chamada, por exemplo
+/// `let _g = state.lixeira_trava.lock().await;` antes do `spawn_blocking` e
+/// solto só depois do `.await` dele; a função não trava sozinha.
+pub(crate) fn purgar_lixeira_vencida(state: &AppState) {
+    varrer_lixeira(&state.dir, now_ms());
+}
+
+#[tauri::command]
+pub async fn list_trash(state: State<'_, AppState>) -> AppResult<Vec<TrashItem>> {
+    let _guarda = state.lixeira_trava.lock().await;
+    let dir = state.dir.clone();
+    em_segundo_plano(move || Ok(varrer_lixeira(&dir, now_ms()))).await
+}
+
+/// Move o item `id` da lixeira `lixeira` para `destino`, sem sobrescrever nada.
+fn restaurar_da_lixeira(lixeira: &Path, id: &str, destino: &Path) -> AppResult<PathBuf> {
+    let root = lixeira
+        .canonicalize()
+        .map_err(|_| AppError::new(crate::idioma::texto("lixeira vazia", "trash is empty")))?;
+    let candidate = root.join(id).canonicalize().map_err(|_| {
+        AppError::new(crate::idioma::texto(
+            "item não encontrado na lixeira",
+            "item not found in the trash",
+        ))
+    })?;
+    if !candidate.starts_with(&root) || !candidate.is_file() {
+        return Err(AppError::new(crate::idioma::texto(
+            "caminho inválido na lixeira",
+            "invalid path in the trash",
+        )));
+    }
+    if !destino.is_dir() {
+        return Err(AppError::new(crate::idioma::texto(
+            "pasta de destino inválida",
+            "invalid destination folder",
+        )));
+    }
+    let file_name = candidate
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .ok_or_else(|| {
+            AppError::new(crate::idioma::texto(
+                "nome de arquivo inválido",
+                "invalid file name",
+            ))
+        })?;
+    let target = unique_path(destino, &file_name)?;
+    if std::fs::rename(&candidate, &target).is_err() {
+        std::fs::copy(&candidate, &target).map_err(|e| {
+            AppError::new(crate::idioma::escolhe(
+                format!("não foi possível restaurar: {e}"),
+                format!("could not restore: {e}"),
+            ))
+        })?;
+        let _ = std::fs::remove_file(&candidate);
+    }
+    Ok(target)
 }
 
 #[tauri::command]
@@ -1093,48 +1574,95 @@ pub async fn restore_trash_item(
     id: String,
     destination_dir: String,
 ) -> AppResult<String> {
-    let root = state
-        .dir
-        .join("lixeira")
-        .canonicalize()
-        .map_err(|_| AppError::new("lixeira vazia"))?;
-    let candidate = root
-        .join(&id)
-        .canonicalize()
-        .map_err(|_| AppError::new("item não encontrado na lixeira"))?;
-    if !candidate.starts_with(&root) || !candidate.is_file() {
-        return Err(AppError::new("caminho inválido na lixeira"));
-    }
-    let dest_folder = PathBuf::from(&destination_dir);
-    if !dest_folder.is_dir() {
-        return Err(AppError::new("pasta de destino inválida"));
-    }
-    let file_name = candidate
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .ok_or_else(|| AppError::new("nome de arquivo inválido"))?;
-    let target = unique_path(&dest_folder, &file_name)?;
-    if std::fs::rename(&candidate, &target).is_err() {
-        std::fs::copy(&candidate, &target)
-            .map_err(|e| AppError::new(format!("não foi possível restaurar: {e}")))?;
-        let _ = std::fs::remove_file(&candidate);
-    }
-    let index_path = indice_lixeira(&state);
-    let mut indice = carregar_indice_lixeira(&index_path);
-    if indice.remove(&id).is_some() {
-        let _ = crate::state::write_json(&index_path, &indice);
-    }
+    let guarda = state.lixeira_trava.lock().await;
+    let lixeira = state.dir.join("lixeira");
+    let item = id.clone();
+    let target = em_segundo_plano(move || {
+        restaurar_da_lixeira(&lixeira, &item, Path::new(&destination_dir))
+    })
+    .await?;
+    // O arquivo já voltou; um índice que não deu para gravar só deixa uma
+    // entrada velha, que a próxima listagem limpa.
+    let _ = atualizar_indice(&state, &guarda, move |indice| {
+        indice.remove(&id);
+    })
+    .await;
     Ok(target.to_string_lossy().to_string())
+}
+
+/// Apaga o conteúdo da lixeira local `root`, menos a subpasta de cada pasta em
+/// `ocupadas` (o bisync dela pode estar guardando arquivos lá agora). A
+/// própria `root` fica. Devolve `true` se pulou alguma coisa. Um erro ao
+/// apagar um item não para o resto; o primeiro é devolvido no fim.
+fn esvaziar_lixeira_em(root: &Path, ocupadas: &[String]) -> AppResult<bool> {
+    let Ok(entradas) = std::fs::read_dir(root) else {
+        return Ok(false);
+    };
+    let mut pulou = false;
+    let mut primeiro_erro = None;
+    for entrada in entradas.flatten() {
+        let Ok(tipo) = entrada.file_type() else {
+            continue;
+        };
+        let caminho = entrada.path();
+        let link = e_link(&entrada);
+        let nome = entrada.file_name().to_string_lossy().to_string();
+        if tipo.is_dir() && !link && ocupadas.contains(&nome) {
+            pulou = true;
+            continue;
+        }
+        // Link: apaga só o link, nunca o que ele aponta.
+        let apagou = if link {
+            std::fs::remove_file(&caminho).or_else(|_| std::fs::remove_dir(&caminho))
+        } else if tipo.is_dir() {
+            std::fs::remove_dir_all(&caminho)
+        } else {
+            std::fs::remove_file(&caminho)
+        };
+        if let Err(erro) = apagou {
+            primeiro_erro.get_or_insert(erro);
+        }
+    }
+    if let Some(erro) = primeiro_erro {
+        return Err(AppError::new(crate::idioma::escolhe(
+            format!("não foi possível esvaziar a lixeira: {erro}"),
+            format!("couldn't empty the trash: {erro}"),
+        )));
+    }
+    Ok(pulou)
 }
 
 #[tauri::command]
 pub async fn empty_trash(state: State<'_, AppState>) -> AppResult<()> {
-    let root = state.dir.join("lixeira");
-    if root.exists() {
-        std::fs::remove_dir_all(&root)
-            .map_err(|e| AppError::new(format!("não foi possível esvaziar a lixeira: {e}")))?;
+    let _guarda = state.lixeira_trava.lock().await;
+    let ocupadas = state.pastas_em_andamento().await;
+    let dir = state.dir.clone();
+    let pulou = em_segundo_plano(move || {
+        let resultado = esvaziar_lixeira_em(&dir.join("lixeira"), &ocupadas);
+        // O índice acompanha o que ficou (nada, ou a lixeira das pastas
+        // puladas), mesmo que algum item não tenha saído.
+        let index_path = indice_lixeira_em(&dir);
+        let root = dir.join("lixeira");
+        let mut indice = carregar_indice_lixeira(&index_path);
+        indice
+            .retain(|rel, _| std::fs::symlink_metadata(root.join(rel)).is_ok_and(|m| m.is_file()));
+        if indice.is_empty() {
+            let _ = std::fs::remove_file(&index_path);
+        } else {
+            let _ = crate::state::write_json(&index_path, &indice);
+        }
+        resultado
+    })
+    .await?;
+    if pulou {
+        return Err(AppError::com_codigo(
+            "pasta_sincronizando",
+            crate::idioma::texto(
+                "o resto foi apagado, mas a lixeira de pastas que estão sincronizando agora ficou; tente de novo quando terminarem",
+                "the rest was deleted, but the trash of folders syncing right now was kept; try again when they finish",
+            ),
+        ));
     }
-    let _ = std::fs::remove_file(indice_lixeira(&state));
     Ok(())
 }
 
@@ -1149,25 +1677,15 @@ mod tests {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         crate::idioma::definir("pt");
-        let arquivo = json!({ "item": { "Name": "a.txt", "IsDir": false } });
-        let pasta = json!({ "item": { "Name": "Docs", "IsDir": true } });
-        let nada = json!({ "item": null });
-        assert!(existe_no_stat(Ok(arquivo.clone()), false).unwrap());
-        assert!(!existe_no_stat(Ok(nada.clone()), false).unwrap());
-        assert!(existe_no_stat(Ok(pasta.clone()), true).unwrap());
-        assert!(!existe_no_stat(Ok(arquivo), true).unwrap());
-        assert!(!existe_no_stat(Ok(nada), true).unwrap());
         // Rede caiu: não dá para saber; o envio para em vez de sobrescrever.
-        for e_pasta in [false, true] {
-            let erro = existe_no_stat(Err(AppError::new("connection reset")), e_pasta).unwrap_err();
-            assert!(
-                erro.message.contains("não foi possível conferir"),
-                "{}",
-                erro.message
-            );
-        }
+        let erro = tipo_no_stat(Err(AppError::new("connection reset"))).unwrap_err();
+        assert!(
+            erro.message.contains("não foi possível conferir"),
+            "{}",
+            erro.message
+        );
         crate::idioma::definir("en");
-        let erro = existe_no_stat(Err(AppError::new("timeout")), false).unwrap_err();
+        let erro = tipo_no_stat(Err(AppError::new("timeout"))).unwrap_err();
         crate::idioma::definir("pt");
         assert!(erro
             .message
@@ -1205,11 +1723,286 @@ mod tests {
     }
 
     #[test]
-    fn backup_do_envio_fica_ao_lado_da_pasta_de_destino() {
+    fn backup_do_envio_fica_na_lixeira_da_nuvem() {
+        // Fora de qualquer pasta sincronizada: na raiz da conta, a regra
+        // `- /.brisasync-lixeira/**` já exclui o caminho; numa subpasta, ele
+        // nem está dentro dela.
         assert_eq!(
-            backup_do_envio("conta", "Fotos/2020", 7),
-            "conta:Fotos/2020.anterior-7"
+            backup_do_envio("D", "Docs/a.pdf", 42),
+            "D:.brisasync-lixeira/envios/1970-01-01/Docs/a.pdf.anterior-42"
         );
+        assert_eq!(
+            caminho_do_backup("Docs/a.pdf", 42),
+            ".brisasync-lixeira/envios/1970-01-01/Docs/a.pdf.anterior-42"
+        );
+    }
+
+    #[test]
+    fn split_recusa_barra_invertida() {
+        let _guarda = crate::idioma::TRAVA
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::idioma::definir("pt");
+        let par = |a: &str, b: &str| (a.to_string(), b.to_string());
+        // Windows: `\` e letra de unidade viram caminho no disco; recusa.
+        assert!(super::super::separar_remoto("a/..\\x.txt", true).is_err());
+        assert!(super::super::separar_remoto("C:\\x", true).is_err());
+        assert!(super::super::separar_remoto("C:x", true).is_err());
+        assert!(super::super::separar_remoto("Docs/d:x.txt", true).is_err());
+        // Fora do Windows `\` é só um caractere do nome.
+        assert_eq!(
+            super::super::separar_remoto("a/..\\x.txt", false).unwrap(),
+            par("a", "..\\x.txt")
+        );
+        assert_eq!(
+            super::super::separar_remoto("C:\\x", false).unwrap(),
+            par("", "C:\\x")
+        );
+        // Em qualquer sistema: `.`, `..` e nome vazio.
+        for windows in [false, true] {
+            assert!(super::super::separar_remoto("a/../x.txt", windows).is_err());
+            assert!(super::super::separar_remoto("a/./x.txt", windows).is_err());
+            assert!(super::super::separar_remoto("..", windows).is_err());
+            assert!(super::super::separar_remoto("", windows).is_err());
+            assert_eq!(
+                super::super::separar_remoto("Docs/Sub/a.pdf", windows).unwrap(),
+                par("Docs/Sub", "a.pdf")
+            );
+            assert_eq!(
+                super::super::separar_remoto("a.pdf", windows).unwrap(),
+                par("", "a.pdf")
+            );
+        }
+        let erro = super::super::separar_remoto("..", false).unwrap_err();
+        assert_eq!(erro.message, "caminho na nuvem inválido");
+        crate::idioma::definir("en");
+        let erro = super::super::separar_remoto("..", false).unwrap_err();
+        crate::idioma::definir("pt");
+        assert_eq!(erro.message, "invalid cloud path");
+    }
+
+    #[test]
+    fn desfazer_que_falha_vira_nota_no_erro() {
+        let _guarda = crate::idioma::TRAVA
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::idioma::definir("pt");
+        let pasta = pasta_temporaria("desfazer-falha");
+        std::fs::write(pasta.join("b"), b"x").expect("escrever");
+        // `b` volta para `a`; `d` sumiu e não tem como voltar para `c`.
+        let notas = desfazer_renomeacoes(&pasta, &[("a", "b"), ("c", "d")]);
+        assert_eq!(
+            notas,
+            vec!["não foi possível desfazer a renomeação de c → d".to_string()]
+        );
+        assert!(pasta.join("a").is_file());
+        crate::idioma::definir("en");
+        let notas = desfazer_renomeacoes(&pasta, &[("c", "d")]);
+        crate::idioma::definir("pt");
+        assert_eq!(notas, vec!["could not undo renaming c → d".to_string()]);
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn existe_no_stat_tipo() {
+        let _guarda = crate::idioma::TRAVA
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::idioma::definir("pt");
+        assert_eq!(
+            tipo_no_stat(Ok(json!({"item": {"IsDir": false}}))).unwrap(),
+            Some(false)
+        );
+        assert_eq!(
+            tipo_no_stat(Ok(json!({"item": {"IsDir": true}}))).unwrap(),
+            Some(true)
+        );
+        assert_eq!(tipo_no_stat(Ok(json!({"item": null}))).unwrap(), None);
+        assert_eq!(tipo_no_stat(Ok(json!({}))).unwrap(), None);
+        assert!(tipo_no_stat(Err(AppError::new("timeout"))).is_err());
+    }
+
+    #[test]
+    fn colisao_de_tipo_vira_tipo_diferente() {
+        assert_eq!(
+            colisao_de_tipo(Some(true), false)
+                .unwrap_err()
+                .code
+                .as_deref(),
+            Some("tipo_diferente")
+        );
+        assert_eq!(
+            colisao_de_tipo(Some(false), true)
+                .unwrap_err()
+                .code
+                .as_deref(),
+            Some("tipo_diferente")
+        );
+        assert!(colisao_de_tipo(Some(true), true).is_ok());
+        assert!(colisao_de_tipo(Some(false), false).is_ok());
+        assert!(colisao_de_tipo(None, true).is_ok());
+    }
+
+    fn perfil(id: &str, conta: &str, remoto: &str, local: &str) -> Profile {
+        serde_json::from_value(json!({
+            "id": id,
+            "account": conta,
+            "remotePath": remoto,
+            "localPath": local,
+            "enabled": true,
+            "resyncNeeded": false
+        }))
+        .expect("perfil de teste")
+    }
+
+    #[test]
+    fn perfis_que_cobrem() {
+        let perfis = vec![
+            perfil("raiz", "A", "", "/x/raiz"),
+            perfil("docs", "B", "Docs", "/x/docs"),
+            perfil("sub", "B", "Fotos/2020", "/x/sub"),
+        ];
+        let ids = |v: Vec<String>| {
+            let mut v = v;
+            v.sort();
+            v
+        };
+        // Raiz cobre tudo da mesma conta, e só dela.
+        assert_eq!(
+            ids(super::perfis_que_cobrem(&perfis, "A", "qualquer/coisa.txt")),
+            vec!["raiz"]
+        );
+        // Prefixo por componente: "Docs" cobre "Docs/a.pdf", não "Docs2".
+        assert_eq!(
+            ids(super::perfis_que_cobrem(&perfis, "B", "Docs/a.pdf")),
+            vec!["docs"]
+        );
+        assert_eq!(
+            ids(super::perfis_que_cobrem(&perfis, "B", "Docs")),
+            vec!["docs"]
+        );
+        assert!(super::perfis_que_cobrem(&perfis, "B", "Docs2/a.pdf").is_empty());
+        // Enviar a pasta "Fotos" inteira escreve dentro de "Fotos/2020".
+        assert_eq!(
+            ids(super::perfis_que_cobrem(&perfis, "B", "Fotos")),
+            vec!["sub"]
+        );
+        assert!(super::perfis_que_cobrem(&perfis, "C", "Docs/a.pdf").is_empty());
+    }
+
+    #[test]
+    fn perfis_que_cobrem_local() {
+        let base = pasta_temporaria("cobre-local");
+        let sinc = base.join("Sinc");
+        let outra = base.join("Sinc2");
+        std::fs::create_dir_all(sinc.join("sub")).expect("criar");
+        std::fs::create_dir_all(&outra).expect("criar");
+        let perfis = vec![perfil("p", "A", "", &sinc.to_string_lossy())];
+        assert_eq!(
+            super::perfis_que_cobrem_local(&perfis, &sinc.join("sub")),
+            vec!["p"]
+        );
+        assert_eq!(super::perfis_que_cobrem_local(&perfis, &sinc), vec!["p"]);
+        // Caminho com `..` que volta para dentro também conta.
+        assert_eq!(
+            super::perfis_que_cobrem_local(&perfis, &outra.join("..").join("Sinc")),
+            vec!["p"]
+        );
+        assert!(super::perfis_que_cobrem_local(&perfis, &outra).is_empty());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn indice_da_lixeira_serializado() {
+        let dir = pasta_temporaria("indice-trava");
+        let state = std::sync::Arc::new(AppState::load(dir.clone()));
+        let mut tarefas = Vec::new();
+        for i in 0..16u64 {
+            let state = state.clone();
+            tarefas.push(tokio::spawn(async move {
+                let guarda = state.lixeira_trava.lock().await;
+                atualizar_indice(&state, &guarda, move |indice| {
+                    indice.insert(format!("item-{i}"), i);
+                })
+                .await
+                .expect("atualizar índice");
+            }));
+        }
+        for tarefa in tarefas {
+            tarefa.await.expect("tarefa");
+        }
+        let indice = carregar_indice_lixeira(&indice_lixeira(&state));
+        assert_eq!(indice.len(), 16, "{indice:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn purgar_lixeira_vencida_apaga_e_limpa_o_indice() {
+        let dir = pasta_temporaria("purgar-vencida");
+        let state = AppState::load(dir.clone());
+        let lixeira = dir.join("lixeira").join("p1");
+        std::fs::create_dir_all(&lixeira).expect("criar");
+        std::fs::write(lixeira.join("velho.txt"), b"x").expect("escrever");
+        std::fs::write(lixeira.join("novo.txt"), b"x").expect("escrever");
+        let indice = HashMap::from([
+            ("p1/velho.txt".to_string(), 1_u64),
+            ("p1/sumiu.txt".to_string(), now_ms()),
+        ]);
+        crate::state::write_json(&indice_lixeira(&state), &indice).expect("gravar");
+
+        purgar_lixeira_vencida(&state);
+
+        assert!(!lixeira.join("velho.txt").exists());
+        assert!(lixeira.join("novo.txt").is_file());
+        let indice = carregar_indice_lixeira(&indice_lixeira(&state));
+        assert_eq!(
+            indice.keys().cloned().collect::<Vec<_>>(),
+            vec!["p1/novo.txt".to_string()]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn esvaziar_pula_a_lixeira_de_pasta_sincronizando() {
+        let root = pasta_temporaria("esvaziar");
+        std::fs::create_dir_all(root.join("ocupada/2026")).expect("criar");
+        std::fs::create_dir_all(root.join("livre")).expect("criar");
+        std::fs::create_dir_all(root.join("conflitos/1")).expect("criar");
+        std::fs::write(root.join("ocupada/2026/a.txt"), b"x").expect("escrever");
+        std::fs::write(root.join("livre/b.txt"), b"x").expect("escrever");
+        std::fs::write(root.join("conflitos/1/c.txt"), b"x").expect("escrever");
+        std::fs::write(root.join("solto.txt"), b"x").expect("escrever");
+
+        let pulou = esvaziar_lixeira_em(&root, &["ocupada".to_string()]).expect("esvaziar");
+        assert!(pulou);
+        assert!(root.join("ocupada/2026/a.txt").is_file());
+        assert!(!root.join("livre").exists());
+        assert!(!root.join("conflitos").exists());
+        assert!(!root.join("solto.txt").exists());
+
+        let pulou = esvaziar_lixeira_em(&root, &[]).expect("esvaziar");
+        assert!(!pulou);
+        assert!(!root.join("ocupada").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn both_desfaz_o_primeiro_rename_se_o_segundo_falhar() {
+        let pasta = pasta_temporaria("both-desfaz");
+        std::fs::write(pasta.join("n.txt..path1"), b"nuvem").expect("escrever");
+        // A cópia local sumiu: o 2º rename falha.
+        let passos = plano_de_resolucao(
+            "both",
+            "n.txt",
+            "n.txt..path1",
+            "n.txt..path2",
+            ("n (nuvem).txt", "n (local).txt"),
+        )
+        .unwrap();
+        assert!(aplicar_no_disco(&pasta, &passos, &pasta.join("lixeira")).is_err());
+        assert!(pasta.join("n.txt..path1").is_file(), "1º rename desfeito");
+        assert!(!pasta.join("n (nuvem).txt").exists());
+        let _ = std::fs::remove_dir_all(&pasta);
     }
 
     #[test]
@@ -1465,5 +2258,53 @@ mod tests {
 
         assert_eq!(found.len(), 1);
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod testes_da_copia_de_seguranca {
+    use super::original_igual_a_copia;
+    use serde_json::json;
+
+    #[test]
+    fn copia_so_sai_com_o_original_comprovadamente_igual() {
+        let item = |size: i64, md5: &str, mod_time: &str| json!({"IsDir": false, "Size": size, "Hashes": {"md5": md5}, "ModTime": mod_time});
+        let copia = item(10, "abc", "2026-01-01T00:00:00Z");
+        // Original sumiu (o rclone apagou o destino após a verificação falhar).
+        assert!(!original_igual_a_copia(None, Some(&copia)));
+        // Original gravado pela metade ou com outro conteúdo.
+        assert!(!original_igual_a_copia(
+            Some(&item(4, "abc", "x")),
+            Some(&copia)
+        ));
+        assert!(!original_igual_a_copia(
+            Some(&item(10, "def", "2026-01-01T00:00:00Z")),
+            Some(&copia)
+        ));
+        // Igual de fato: a cópia pode sair.
+        assert!(original_igual_a_copia(
+            Some(&item(10, "abc", "2026-05-05T00:00:00Z")),
+            Some(&copia)
+        ));
+        // Sem hash em comum, vale a data; sem data, fica.
+        let sem_hash = |mod_time: Option<&str>| {
+            let mut v = json!({"IsDir": false, "Size": 10});
+            if let Some(m) = mod_time {
+                v["ModTime"] = json!(m);
+            }
+            v
+        };
+        assert!(original_igual_a_copia(
+            Some(&sem_hash(Some("t1"))),
+            Some(&sem_hash(Some("t1")))
+        ));
+        assert!(!original_igual_a_copia(
+            Some(&sem_hash(Some("t1"))),
+            Some(&sem_hash(Some("t2")))
+        ));
+        assert!(!original_igual_a_copia(
+            Some(&sem_hash(None)),
+            Some(&sem_hash(None))
+        ));
     }
 }

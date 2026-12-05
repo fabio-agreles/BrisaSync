@@ -22,7 +22,6 @@ const TRANSIENT: &[&str] = &[
     "i/o timeout",
     "tls handshake",
     "context deadline exceeded",
-    "eof",
     "temporary failure",
     "temporarily unavailable",
     "transport is closing",
@@ -33,7 +32,6 @@ const TRANSIENT: &[&str] = &[
     "userratelimitexceeded",
     "quota exceeded",
     "too many requests",
-    "try again",
     "backoff",
     // servidor
     "error 500",
@@ -45,6 +43,20 @@ const TRANSIENT: &[&str] = &[
     "service unavailable",
 ];
 
+/// Expressões que só valem como palavra inteira: "eof" também aparece em
+/// `thereof.txt` e "try again" em frases que não pedem nova tentativa.
+const TRANSIENT_PALAVRAS: &[&str] = &["eof", "try again"];
+
+/// `needle` aparece em `texto` cercada por caracteres que não são letras nem
+/// dígitos (ou pelas pontas)?
+fn contem_palavra(texto: &str, needle: &str) -> bool {
+    texto.match_indices(needle).any(|(inicio, achado)| {
+        let antes = texto[..inicio].chars().next_back();
+        let depois = texto[inicio + achado.len()..].chars().next();
+        !antes.is_some_and(char::is_alphanumeric) && !depois.is_some_and(char::is_alphanumeric)
+    })
+}
+
 /// A mensagem de erro do rclone indica uma falha transitória?
 pub fn is_transient(error: &str) -> bool {
     let lower = error.to_lowercase();
@@ -52,6 +64,9 @@ pub fn is_transient(error: &str) -> bool {
         return false;
     }
     TRANSIENT.iter().any(|needle| lower.contains(needle))
+        || TRANSIENT_PALAVRAS
+            .iter()
+            .any(|needle| contem_palavra(&lower, needle))
 }
 
 /// Espera antes da tentativa `attempt` (1 = primeira repetição): 15 s, 60 s, 180 s.
@@ -83,6 +98,13 @@ pub fn next_attempt(
         return None;
     }
     Some((attempt, backoff(attempt)))
+}
+
+/// Falha antes de a rodada começar (rede fora durante a preparação, por
+/// exemplo): devolve a espera da próxima tentativa, ou `None` se o erro é
+/// definitivo ou as `tentativas` já usadas chegaram a `MAX_ATTEMPTS`.
+pub fn proximo_passo_da_retentativa(erro_de_preparo: &str, tentativas: u32) -> Option<Duration> {
+    next_attempt(false, erro_de_preparo, true, tentativas).map(|(_, espera)| espera)
 }
 
 #[cfg(test)]
@@ -149,5 +171,34 @@ mod tests {
         let waits: Vec<u64> = (1..=4).map(|attempt| backoff(attempt).as_secs()).collect();
         assert_eq!(waits, vec![15, 60, 180, 180]);
         assert!(waits.windows(2).all(|pair| pair[0] <= pair[1]));
+    }
+
+    #[test]
+    fn eof_so_como_palavra() {
+        assert!(!is_transient(
+            "failed to copy thereof.txt: permission denied"
+        ));
+        assert!(!is_transient("retry against the entry again"));
+        assert!(is_transient("unexpected EOF"));
+        assert!(is_transient("read tcp: EOF"));
+        assert!(is_transient("Post \"http://x\": EOF."));
+        assert!(is_transient("please try again later"));
+    }
+
+    #[test]
+    fn retentativa_reagenda_falha_de_preparo() {
+        assert_eq!(
+            proximo_passo_da_retentativa("dial tcp: no such host", 0),
+            Some(backoff(1))
+        );
+        assert_eq!(
+            proximo_passo_da_retentativa("dial tcp: no such host", 2),
+            Some(backoff(3))
+        );
+        assert_eq!(
+            proximo_passo_da_retentativa("dial tcp: no such host", MAX_ATTEMPTS),
+            None
+        );
+        assert_eq!(proximo_passo_da_retentativa("permission denied", 0), None);
     }
 }

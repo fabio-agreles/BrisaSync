@@ -49,18 +49,55 @@ pub(super) async fn require_account(state: &AppState, account: &str) -> AppResul
     if known {
         Ok(())
     } else {
-        Err(AppError::new("conta não encontrada"))
+        Err(AppError::new(crate::idioma::texto(
+            "conta não encontrada",
+            "account not found",
+        )))
     }
 }
 
-/// Separa "Pasta/Sub/arquivo.zip" em ("Pasta/Sub", "arquivo.zip").
+/// Separa "Pasta/Sub/arquivo.zip" em ("Pasta/Sub", "arquivo.zip"); ver
+/// `separar_remoto`.
 pub(super) fn split_remote(remote_path: &str) -> AppResult<(String, String)> {
+    separar_remoto(remote_path, cfg!(windows))
+}
+
+/// O trabalho de `split_remote`, com a plataforma como parâmetro para os dois
+/// casos serem testados em qualquer sistema. Em todo sistema recusa nome vazio
+/// e componentes `.`/`..`. No Windows recusa também `\` (ele vira separador ao
+/// chegar ao disco: `a/..\x` sairia da pasta) e nome com letra de unidade
+/// (`C:x`, `C:\x`, absoluto ou relativo à unidade). Fora do Windows `\` é um
+/// caractere comum de nome de arquivo (Drive e S3 aceitam), e o download
+/// precisa funcionar.
+pub(super) fn separar_remoto(remote_path: &str, eh_windows: bool) -> AppResult<(String, String)> {
+    let invalido = || {
+        AppError::new(crate::idioma::texto(
+            "caminho na nuvem inválido",
+            "invalid cloud path",
+        ))
+    };
+    let letra_de_unidade = |parte: &str| {
+        let mut letras = parte.chars();
+        matches!(
+            (letras.next(), letras.next()),
+            (Some(letra), Some(':')) if letra.is_ascii_alphabetic()
+        )
+    };
+    if eh_windows && (remote_path.contains('\\') || remote_path.split('/').any(letra_de_unidade)) {
+        return Err(invalido());
+    }
+    if remote_path
+        .split('/')
+        .any(|parte| parte == ".." || parte == ".")
+    {
+        return Err(invalido());
+    }
     let trimmed = remote_path.trim_end_matches('/');
     let name = trimmed
         .rsplit('/')
         .next()
-        .filter(|name| !name.is_empty() && *name != ".." && *name != ".")
-        .ok_or_else(|| AppError::new("caminho na nuvem inválido"))?;
+        .filter(|name| !name.is_empty())
+        .ok_or_else(invalido)?;
     let parent = trimmed
         .rsplit_once('/')
         .map(|(dir, _)| dir.to_string())
@@ -91,15 +128,22 @@ pub(crate) async fn dump_da_configuracao(state: &AppState) -> AppResult<HashMap<
     let mut command = tokio::process::Command::new(binary);
     command.args(["config", "dump"]).sem_console();
     let output = command.output().await.map_err(|error| {
-        AppError::new(format!(
-            "não foi possível ler a configuração do rclone: {error}"
+        AppError::new(crate::idioma::escolhe(
+            format!("não foi possível ler a configuração do rclone: {error}"),
+            format!("could not read the rclone configuration: {error}"),
         ))
     })?;
 
     if !output.status.success() {
-        return Err(AppError::new(format!(
-            "rclone config dump falhou: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
+        return Err(AppError::new(crate::idioma::escolhe(
+            format!(
+                "rclone config dump falhou: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+            format!(
+                "rclone config dump failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
         )));
     }
 
@@ -107,7 +151,12 @@ pub(crate) async fn dump_da_configuracao(state: &AppState) -> AppResult<HashMap<
 }
 
 pub async fn list_accounts_inner(state: &AppState) -> AppResult<Vec<Account>> {
-    Ok(contas_do_dump(dump_da_configuracao(state).await?))
+    let contas = contas_do_dump(dump_da_configuracao(state).await?);
+    *state.provedores.lock().await = contas
+        .iter()
+        .map(|conta| (conta.name.clone(), conta.provider.clone()))
+        .collect();
+    Ok(contas)
 }
 
 /// O rclone.conf é da pessoa e pode ter remotes que o app não sabe operar
@@ -330,6 +379,10 @@ mod tests {
         assert!(!versao_mais_nova("1.2.0", "1.2.0-beta.1"));
         assert!(versao_mais_nova("1.1.0", "1.2.0-beta.1"));
         assert!(versao_mais_nova("1.2.0-beta.1", "1.2.0-beta.2"));
+        // Beta → candidata (RC) → final: quem tem a beta recebe a RC.
+        assert!(versao_mais_nova("1.2.0-beta.6", "v1.2.0-rc.1"));
+        assert!(!versao_mais_nova("1.2.0-rc.1", "1.2.0-beta.6"));
+        assert!(versao_mais_nova("1.2.0-rc.1", "1.2.0"));
         assert!(versao_mais_nova("1.2.0-beta.2", "1.2.0-beta.10"));
         assert!(versao_mais_nova("1.2.0-beta.9", "1.2.0-rc.1"));
         assert!(!versao_mais_nova("1.2.0+build.5", "1.2.0"));
@@ -534,30 +587,76 @@ mod tests {
 
     #[test]
     fn trava_recente_e_respeitada() {
+        use std::collections::HashSet;
         use std::time::Duration;
 
         let dir = std::env::temp_dir().join(format!("brisasync-travas-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("pasta temporária");
         let trava = dir.join("conta_Documentos..home_Documentos.lck");
-        std::fs::write(&trava, "pid").expect("trava");
+        std::fs::write(&trava, r#"{"PID":"999999"}"#).expect("trava");
         std::fs::write(dir.join("lista.path1.lst"), "x").expect("lista");
+        let nossas = HashSet::from(["conta_Documentos..home_Documentos".to_string()]);
+        let morto = |_: u32| false;
 
         // Recém-criada: pode ser uma sincronização de verdade rodando agora.
         assert_eq!(
-            super::remover_travas_antigas(&dir, Duration::from_secs(60)),
+            super::remover_travas_antigas(&dir, Duration::from_secs(60), &nossas, None, morto),
             0
         );
         assert!(trava.exists());
 
-        // Sem idade mínima, a trava antiga sai — e só ela.
+        // Sem idade mínima, a trava antiga e morta sai — e só ela.
         assert_eq!(
-            super::remover_travas_antigas(&dir, Duration::from_secs(0)),
+            super::remover_travas_antigas(&dir, Duration::from_secs(0), &nossas, None, morto),
             1
         );
         assert!(!trava.exists());
         assert!(dir.join("lista.path1.lst").exists());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn trava_de_outro_rclone_fica() {
+        use super::trava_pode_sair;
+        use std::collections::HashSet;
+        let nossas = HashSet::from(["gd_Docs..home_a".to_string()]);
+        let trava = |pid: &str| format!(r#"{{"Session":"/c/gd_Docs..home_a","PID":"{pid}"}}"#);
+        let vivo = |pid: u32| pid == 4242;
+
+        // Par que o app não cadastrou: é de um `rclone bisync` de fora.
+        assert!(!trava_pode_sair(
+            "gd_Outra..home_b",
+            &trava("1"),
+            &nossas,
+            None,
+            vivo
+        ));
+        // Par nosso, mas outro processo vivo segura a trava.
+        assert!(!trava_pode_sair(
+            "gd_Docs..home_a",
+            &trava("4242"),
+            &nossas,
+            Some(7),
+            vivo
+        ));
+        // O dono é o nosso daemon (sem tarefa) ou já morreu: resto.
+        assert!(trava_pode_sair(
+            "gd_Docs..home_a",
+            &trava("7"),
+            &nossas,
+            Some(7),
+            vivo
+        ));
+        assert!(trava_pode_sair(
+            "gd_Docs..home_a",
+            &trava("5"),
+            &nossas,
+            Some(7),
+            vivo
+        ));
+        // Conteúdo ilegível num par nosso: escrita interrompida.
+        assert!(trava_pode_sair("gd_Docs..home_a", "", &nossas, None, vivo));
     }
 
     #[test]
@@ -648,12 +747,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("pasta temporária");
 
-        assert_eq!(contar_itens_locais(&dir, &[]), 0);
+        assert_eq!(
+            contar_itens_locais(&dir, &crate::filtro::Filtro::default()),
+            0
+        );
         std::fs::write(dir.join("TABELA CLIENTES IPTV.xlsx"), b"x").expect("arquivo");
-        assert_eq!(contar_itens_locais(&dir, &[]), 1);
+        assert_eq!(
+            contar_itens_locais(&dir, &crate::filtro::Filtro::default()),
+            1
+        );
         // Pasta que não existe não é "vazia": evita barrar por engano uma
         // pasta que ainda vai ser criada.
-        assert!(contar_itens_locais(&dir.join("nao-existe"), &[]) > 0);
+        assert!(
+            contar_itens_locais(&dir.join("nao-existe"), &crate::filtro::Filtro::default()) > 0
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

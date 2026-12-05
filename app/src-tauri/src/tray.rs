@@ -194,6 +194,27 @@ pub fn aplicar_idioma(app: &AppHandle) {
     }
 }
 
+/// O que fazer quando a janela pede para fechar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fechamento {
+    /// Vai para a bandeja; o app continua sincronizando.
+    Esconder,
+    /// Encerra o app, mas há tarefa em andamento: pergunta antes.
+    PerguntarSaida,
+    /// Encerra o app agora.
+    Sair,
+}
+
+/// Decisão pura do fechamento da janela. `ha_tarefa`: sincronização rodando ou
+/// pasta em preparação.
+pub fn decidir_fechamento(encerra_ao_fechar: bool, ha_tarefa: bool) -> Fechamento {
+    match (encerra_ao_fechar, ha_tarefa) {
+        (false, _) => Fechamento::Esconder,
+        (true, true) => Fechamento::PerguntarSaida,
+        (true, false) => Fechamento::Sair,
+    }
+}
+
 /// "Sair" na bandeja e o botão de Ajustes passam por aqui.
 ///
 /// Sem tarefa em andamento, encerra na hora: perguntar por nada só atrapalha.
@@ -205,7 +226,7 @@ pub fn pedir_saida(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         let ativo = {
             let estado = app.state::<crate::state::AppState>();
-            !estado.running_job_ids().await.is_empty()
+            !estado.pastas_em_andamento().await.is_empty()
         };
         if !ativo {
             app.exit(0);
@@ -313,7 +334,17 @@ pub fn init(app: &mut App) -> tauri::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{bytes, icone, Estado};
+    use super::{bytes, decidir_fechamento, icone, Estado, Fechamento};
+
+    /// Fechar a janela com "encerra o app" ligado e uma tarefa rodando não
+    /// pode matar o bisync no meio: primeiro pergunta.
+    #[test]
+    fn saida_com_tarefa_pergunta_antes() {
+        assert_eq!(decidir_fechamento(true, true), Fechamento::PerguntarSaida);
+        assert_eq!(decidir_fechamento(true, false), Fechamento::Sair);
+        assert_eq!(decidir_fechamento(false, true), Fechamento::Esconder);
+        assert_eq!(decidir_fechamento(false, false), Fechamento::Esconder);
+    }
 
     /// A bandeja é montada em `tray::init` — com menu, tema e estado. Um
     /// `app.trayIcon` no `tauri.conf.json` faria o Tauri criar **outro** ícone:
