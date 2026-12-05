@@ -757,6 +757,10 @@ const EN: Record<string, string> = {
     "That folder is syncing right now. Try again when the round finishes.",
   "Já existe na nuvem uma pasta (ou arquivo) com o nome \"{nome}\". Renomeie antes de enviar.":
     "A folder (or file) named \"{nome}\" already exists in the cloud. Rename it before uploading.",
+  // Tarefa 11 da auditoria
+  "Alterações salvas.": "Changes saved.",
+  "Pastas com exclusões barradas ficaram de fora. Decida em Pastas.":
+    "Folders with blocked deletions were skipped. Decide in Folders.",
 };
 
 export type ChaveDeTraducao = keyof typeof EN;

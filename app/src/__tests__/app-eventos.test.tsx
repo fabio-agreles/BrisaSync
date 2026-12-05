@@ -1,0 +1,283 @@
+import "@testing-library/jest-dom/vitest";
+import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Profile, Settings, Snapshot } from "../lib/types";
+
+// O bridge inteiro é trocado: os eventos do backend viram `emitir(...)` e cada
+// chamada ao motor vira um `vi.fn` que o teste controla.
+const handlers = new Map<string, (payload: unknown) => void>();
+const api = vi.hoisted(() => ({}) as Record<string, ReturnType<typeof vi.fn>>);
+
+vi.mock("../lib/bridge", () => ({
+  api,
+  isDesktop: false,
+  subscribe: (event: string, handler: (payload: unknown) => void) => {
+    handlers.set(event, handler);
+    return () => handlers.delete(event);
+  },
+  errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
+}));
+
+import App from "../App";
+import { useProfiles } from "../hooks/useProfiles";
+
+const AJUSTES = {
+  theme: "system",
+  bandwidthUp: "",
+  bandwidthDown: "",
+  notifications: false,
+  ignoreRules: [],
+  proxy: "",
+  docsConversion: false,
+  symlinks: false,
+  autoRetry: true,
+  autoSync: true,
+  syncIntervalMin: 5,
+  driveClientId: "",
+  driveClientSecret: "",
+  dropboxClientId: "",
+  dropboxClientSecret: "",
+  language: "pt",
+  closeQuits: false,
+  conflictPolicy: "ask",
+  checkUpdates: true,
+} as Settings;
+
+const SNAP: Snapshot = {
+  engineReady: true,
+  paused: false,
+  running: false,
+  speed: 0,
+  bytes: 0,
+  totalBytes: 0,
+  errors: 0,
+  transfers: [],
+  jobs: 0,
+  runningProfiles: [],
+};
+
+const perfil = (id: string, extra: Partial<Profile> = {}): Profile => ({
+  id,
+  account: "pessoal",
+  remotePath: `Pasta-${id}`,
+  localPath: `/tmp/${id}`,
+  enabled: true,
+  resyncNeeded: false,
+  lastSync: 1,
+  lastError: null,
+  lastBytes: 0,
+  ...extra,
+});
+
+function emitir(evento: string, payload: unknown = undefined) {
+  act(() => handlers.get(evento)?.(payload));
+}
+
+function configurar(profiles: Profile[] = [perfil("p1")], snapshot: Snapshot = SNAP) {
+  Object.assign(api, {
+    engineStatus: vi.fn().mockResolvedValue({ available: true, version: "1", binary: "r", accounts: 1 }),
+    listAccounts: vi.fn().mockResolvedValue([{ name: "pessoal", provider: "drive", label: "P", clientOrigem: "rclone" }]),
+    listProfiles: vi.fn().mockResolvedValue(profiles),
+    getSettings: vi.fn().mockResolvedValue(AJUSTES),
+    saveSettings: vi.fn(async (s: Settings) => s),
+    autostartEnabled: vi.fn().mockResolvedValue(false),
+    recentActivity: vi.fn().mockResolvedValue([]),
+    syncStatus: vi.fn().mockResolvedValue(snapshot),
+    scanConflicts: vi.fn().mockResolvedValue([]),
+    accountUsage: vi.fn().mockResolvedValue([]),
+    accountEmails: vi.fn().mockResolvedValue({}),
+    pendingUpdate: vi.fn().mockResolvedValue(null),
+    setTrayTheme: vi.fn().mockResolvedValue(undefined),
+    startSync: vi.fn().mockResolvedValue(snapshot),
+    updateProfile: vi.fn(),
+    setPaused: vi.fn().mockResolvedValue(snapshot),
+  });
+}
+
+async function abrir() {
+  render(<App />);
+  // A abertura terminou quando o último passo (varredura de conflitos) rodou.
+  await waitFor(() => expect(api.scanConflicts).toHaveBeenCalled());
+  await act(async () => {});
+}
+
+beforeEach(() => {
+  handlers.clear();
+  localStorage.clear();
+  window.matchMedia = vi.fn().mockReturnValue({
+    matches: false,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+  });
+  configurar();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+  document.querySelectorAll("[data-teste-dialogo]").forEach((el) => el.remove());
+});
+
+describe("App: abertura", () => {
+  it("inicializa_mesmo_sem_rclone", async () => {
+    api.listAccounts.mockRejectedValue(new Error("rclone não encontrado"));
+    api.engineStatus.mockResolvedValue({ available: false, version: null, binary: null, accounts: 0 });
+    render(<App />);
+    await waitFor(() => expect(api.scanConflicts).toHaveBeenCalled());
+    // Aviso de erro do motor e estado inicial carregado (perfis, atividade).
+    expect(await screen.findByText("rclone não encontrado")).toBeInTheDocument();
+    expect(api.listProfiles).toHaveBeenCalled();
+    expect(api.recentActivity).toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: "3" });
+    expect(await screen.findByText("Pasta-p1")).toBeInTheDocument();
+  });
+});
+
+describe("App: eventos", () => {
+  it("settings_changed_nao_desfaz_fila", async () => {
+    await abrir();
+    // A chamada n devolve o idioma n: a 2ª leitura é a mais nova ("en").
+    const respostas = [{ ...AJUSTES, language: "pt" }, { ...AJUSTES, language: "en" }] as Settings[];
+    const pendentes: Array<() => void> = [];
+    let chamadas = 0;
+    api.getSettings.mockImplementation(() => {
+      const valor = respostas[chamadas++];
+      return new Promise<Settings>((resolver) => pendentes.push(() => resolver(valor)));
+    });
+    emitir("settings://changed");
+    emitir("settings://changed");
+    // O backend responde fora de ordem: sempre a leitura mais recente primeiro.
+    for (let rodada = 0; rodada < 4; rodada++) {
+      await act(async () => {
+        pendentes.pop()?.();
+      });
+    }
+    await waitFor(() =>
+      expect(document.querySelector(".topbar-titles h1")).toHaveTextContent("Overview"),
+    );
+  });
+
+  it("sync_changed_nao_varre_conflitos_sem_rodada", async () => {
+    await abrir();
+    vi.useFakeTimers();
+    api.scanConflicts.mockClear();
+    api.listAccounts.mockClear();
+    api.listProfiles.mockClear();
+    emitir("sync://changed", { concluidas: 0 });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1100);
+    });
+    expect(api.listProfiles).toHaveBeenCalledTimes(1);
+    expect(api.scanConflicts).not.toHaveBeenCalled();
+    expect(api.listAccounts).not.toHaveBeenCalled();
+  });
+
+  it("sync_changed_sem_payload_e_leve_e_com_rodada_e_completo", async () => {
+    await abrir();
+    vi.useFakeTimers();
+    api.scanConflicts.mockClear();
+    api.listAccounts.mockClear();
+    emitir("sync://changed", undefined);
+    emitir("sync://changed", { concluidas: 0 });
+    emitir("sync://changed", { concluidas: 2 });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1100);
+    });
+    // Rajada agrupada em um só ciclo, completo porque uma rodada terminou.
+    expect(api.scanConflicts).toHaveBeenCalledTimes(1);
+    expect(api.listAccounts).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("App: polling", () => {
+  it("polling_para_com_janela_oculta", async () => {
+    configurar([perfil("p1")], { ...SNAP, running: true, jobs: 1 });
+    // Relógio falso desde o início, para o intervalo criado na abertura.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await abrir();
+    api.syncStatus.mockClear();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2100);
+    });
+    expect(api.syncStatus).toHaveBeenCalled();
+
+    api.syncStatus.mockClear();
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6100);
+    });
+    expect(api.syncStatus).not.toHaveBeenCalled();
+  });
+
+  it("nao_consulta_sem_rodada_em_andamento", async () => {
+    await abrir();
+    vi.useFakeTimers();
+    api.syncStatus.mockClear();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6100);
+    });
+    expect(api.syncStatus).not.toHaveBeenCalled();
+  });
+});
+
+describe("App: atalhos e sincronizar tudo", () => {
+  it("atalho_ignorado_com_modal", async () => {
+    await abrir();
+    const dialogo = document.createElement("div");
+    dialogo.setAttribute("role", "dialog");
+    dialogo.setAttribute("data-teste-dialogo", "1");
+    document.body.appendChild(dialogo);
+    fireEvent.keyDown(window, { key: "6" });
+    expect(document.querySelector(".topbar-titles h1")).toHaveTextContent("Visão geral");
+    fireEvent.keyDown(window, { key: "/" });
+    expect(screen.queryByRole("dialog", { name: "Paleta de comandos" })).toBeNull();
+    dialogo.remove();
+    fireEvent.keyDown(window, { key: "6" });
+    expect(document.querySelector(".topbar-titles h1")).toHaveTextContent("Ajustes");
+  });
+
+  it("syncAll_pula_pasta_barrada", async () => {
+    configurar([perfil("p1", { deletesBlocked: true }), perfil("p2")]);
+    await abrir();
+    emitir("ui://sync-all");
+    await waitFor(() => expect(api.startSync).toHaveBeenCalledTimes(1));
+    expect(api.startSync).toHaveBeenCalledWith("p2", false);
+  });
+});
+
+describe("useProfiles.updateProfile", () => {
+  it("devolve false em erro e a mensagem passada em sucesso", async () => {
+    const notify = vi.fn();
+    const { result } = renderHook(() => useProfiles(notify, vi.fn()));
+    const p = perfil("p1");
+    act(() => result.current.setProfiles([p]));
+    api.updateProfile.mockRejectedValueOnce(new Error("falhou"));
+    let ok = true;
+    await act(async () => {
+      ok = await result.current.updateProfile(p);
+    });
+    expect(ok).toBe(false);
+    expect(notify).toHaveBeenCalledWith("falhou", "error");
+
+    api.updateProfile.mockResolvedValueOnce(p);
+    await act(async () => {
+      ok = await result.current.updateProfile(p, "Filtros salvos.");
+    });
+    expect(ok).toBe(true);
+    expect(notify).toHaveBeenLastCalledWith("Filtros salvos.", "ok");
+
+    api.updateProfile.mockResolvedValueOnce({ ...p, enabled: false });
+    await act(async () => {
+      await result.current.updateProfile({ ...p, enabled: false });
+    });
+    expect(notify).toHaveBeenLastCalledWith("Pasta desativada.", "ok");
+
+    api.updateProfile.mockResolvedValueOnce({ ...p, enabled: false });
+    await act(async () => {
+      await result.current.updateProfile({ ...p, enabled: false, remotePath: "x" });
+    });
+    expect(notify).toHaveBeenLastCalledWith("Alterações salvas.", "ok");
+  });
+});

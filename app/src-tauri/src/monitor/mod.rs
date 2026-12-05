@@ -97,7 +97,9 @@ async fn tick(app: &AppHandle) {
     state.prune_jobs(12).await;
     for evento in eventos_do_ciclo(concluidas) {
         if *evento == "sync://changed" {
-            let _ = app.emit(evento, ());
+            // `concluidas` diz à janela se vale a releitura pesada (contas e
+            // varredura de conflitos) ou só a leve (perfis e atividade).
+            let _ = app.emit(evento, serde_json::json!({ "concluidas": concluidas }));
         } else {
             let _ = app.emit(evento, snapshot(&state).await);
         }
