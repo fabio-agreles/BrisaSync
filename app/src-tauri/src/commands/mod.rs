@@ -53,8 +53,13 @@ pub(super) async fn require_account(state: &AppState, account: &str) -> AppResul
     }
 }
 
-/// Separa "Pasta/Sub/arquivo.zip" em ("Pasta/Sub", "arquivo.zip").
+/// Separa "Pasta/Sub/arquivo.zip" em ("Pasta/Sub", "arquivo.zip"). Recusa `\`
+/// (no Windows ele vira separador ao chegar ao disco: `a/..\x` sairia da
+/// pasta, `C:\x` seria absoluto) e qualquer componente `..`.
 pub(super) fn split_remote(remote_path: &str) -> AppResult<(String, String)> {
+    if remote_path.contains('\\') || remote_path.split('/').any(|parte| parte == "..") {
+        return Err(AppError::new("caminho na nuvem inválido"));
+    }
     let trimmed = remote_path.trim_end_matches('/');
     let name = trimmed
         .rsplit('/')

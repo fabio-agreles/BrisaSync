@@ -76,6 +76,11 @@ pub struct AppState {
     /// Quando cada cota foi lida da API (epoch ms), para não repetir a
     /// consulta a cada atualização da tela.
     pub usage_lido_em: Mutex<HashMap<String, u64>>,
+    /// Serializa quem mexe na lixeira local (`lixeira/`) e no seu índice
+    /// (`lixeira-indice.json`): listar/purgar, restaurar, esvaziar e o
+    /// descarte da resolução de conflitos. Sem ela, duas leituras-e-escritas
+    /// do índice ao mesmo tempo perdiam entradas.
+    pub lixeira_trava: Mutex<()>,
 }
 
 impl AppState {
@@ -120,6 +125,7 @@ impl AppState {
             atualizacao: Mutex::new(None),
             provedores: Mutex::new(HashMap::new()),
             usage_lido_em: Mutex::new(HashMap::new()),
+            lixeira_trava: Mutex::new(()),
         }
     }
 
