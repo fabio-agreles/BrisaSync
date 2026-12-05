@@ -105,6 +105,7 @@ pub fn run() {
                 // motor para junto (o `RunEvent::ExitRequested` desliga o rclone).
                 // Com tarefa rodando, `pedir_saida` pergunta antes (e sem tarefa
                 // encerra na hora); a decisão pura fica em `tray::decidir_fechamento`.
+                // `ha_tarefa = true` de propósito: quem sabe se há tarefa é `pedir_saida`.
                 if tray::decidir_fechamento(app.state::<AppState>().encerra_ao_fechar(), true)
                     != tray::Fechamento::Esconder
                 {

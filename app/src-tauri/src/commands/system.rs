@@ -912,7 +912,13 @@ pub async fn parar_ao_sair(state: &AppState) {
         super::sincronia::stop_running_jobs(state),
     )
     .await;
-    state.rclone.stop_gracioso(Duration::from_secs(3)).await;
+    // Teto também para a parada do daemon: sair durante uma subida lenta não
+    // pode passar do limite antigo de 5 s.
+    let _ = tokio::time::timeout(
+        Duration::from_secs(5),
+        state.rclone.stop_gracioso(Duration::from_secs(3)),
+    )
+    .await;
 }
 
 #[tauri::command]
@@ -1267,7 +1273,7 @@ mod testes_verificacao {
 
 #[cfg(test)]
 mod tests {
-    use super::{mascarar, mesclar_segredos, validar_ajustes};
+    use super::{mascarar, mesclar_segredos, url_do_proxy, validar_ajustes};
     use crate::models::Settings;
 
     #[test]
@@ -1316,5 +1322,30 @@ mod tests {
         };
         assert!(validar_ajustes(&ruim).is_err());
         assert!(validar_ajustes(&Settings::default()).is_ok());
+    }
+
+    #[test]
+    fn settings_antigo_com_campos_removidos_ainda_le() {
+        let antigo =
+            r#"{"theme":"dark","docsConversion":true,"symlinks":true,"driveClientSecret":"x"}"#;
+        let ajustes: Settings = serde_json::from_str(antigo).expect("json antigo");
+        assert_eq!(ajustes.theme, "dark");
+        assert_eq!(ajustes.drive_client_secret, "x");
+        assert!(!ajustes.drive_secret_salvo && !ajustes.dropbox_secret_salvo);
+    }
+
+    #[test]
+    fn proxy_do_updater() {
+        assert_eq!(
+            url_do_proxy("host:3128").map(|u| u.to_string()),
+            Some("http://host:3128/".to_string())
+        );
+        assert!(url_do_proxy("").is_none());
+        assert!(url_do_proxy("   ").is_none());
+        assert!(url_do_proxy("http://[").is_none());
+        let u = url_do_proxy("http://user:pw@h:1").expect("url");
+        assert_eq!(u.username(), "user");
+        assert_eq!(u.password(), Some("pw"));
+        assert_eq!(u.host_str(), Some("h"));
     }
 }
