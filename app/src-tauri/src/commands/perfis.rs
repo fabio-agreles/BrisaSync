@@ -333,43 +333,26 @@ pub async fn update_profile(
     Ok(updated)
 }
 
-/// Tira a pasta `id` da lista e devolve a conta dela (`None` se não existia).
-fn tirar_perfil(lista: &mut Vec<Profile>, id: &str) -> Option<String> {
-    let conta = lista.iter().find(|p| p.id == id).map(|p| p.account.clone());
-    lista.retain(|p| p.id != id);
-    conta
-}
-
 #[tauri::command]
 pub async fn delete_profile(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
 ) -> AppResult<()> {
-    let conta = {
+    {
         let mut profiles = state.profiles.lock().await;
         let mut nova = profiles.clone();
-        let conta = tirar_perfil(&mut nova, &id);
+        nova.retain(|profile| profile.id != id);
         state.save_profiles(&nova)?;
         *profiles = nova;
-        conta
-    };
+    }
     // O cadastro sumiu; agora interrompe a sincronização que porventura esteja
     // rodando para essa pasta, senão o rclone continuaria enviando arquivos.
     let falhas = stop_profile_jobs(&state, &id).await;
     super::sincronia::avisar_parada_pendente(&state, falhas, None).await;
-    // Sem o cadastro nada mais poda a lixeira dela: limpa na nuvem e no disco,
-    // só depois de parar os jobs (não disputa com o bisync) e em tarefa própria.
-    // Se algum job não parou, ele ainda pode estar escrevendo na lixeira: não
-    // a apaga por baixo dele.
-    if let (Some(conta), 0) = (conta, falhas) {
-        let app = app.clone();
-        tauri::async_runtime::spawn(async move {
-            use tauri::Manager;
-            let state = app.state::<AppState>();
-            super::sincronia::podar_lixeira_inteira(&state, &conta, &id).await;
-        });
-    }
+    // A lixeira dela (no disco e na nuvem) não some na hora: expira em 30
+    // dias pela faxina diária, como a de qualquer pasta. Remover por engano
+    // ainda deixa as versões guardadas recuperáveis.
     let _ = app.emit("sync://changed", ());
     Ok(())
 }
@@ -377,20 +360,6 @@ pub async fn delete_profile(
 #[cfg(test)]
 mod testes_caminhos {
     use super::*;
-
-    #[test]
-    fn tirar_perfil_devolve_a_conta_e_so_remove_o_id() {
-        let mut a = perfil("r", "l");
-        a.id = "a".into();
-        a.account = "Conta1".into();
-        let mut b = perfil("r", "l");
-        b.id = "b".into();
-        let mut lista = vec![a, b];
-        assert_eq!(tirar_perfil(&mut lista, "a").as_deref(), Some("Conta1"));
-        assert_eq!(lista.len(), 1);
-        assert_eq!(tirar_perfil(&mut lista, "zzz"), None);
-        assert_eq!(lista.len(), 1);
-    }
 
     fn perfil(remote: &str, local: &str) -> Profile {
         Profile {

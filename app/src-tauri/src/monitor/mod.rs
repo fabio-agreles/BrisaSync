@@ -106,7 +106,7 @@ async fn tick(app: &AppHandle) {
     }
 }
 
-/// Intervalo entre as faxinas (lixeira local e backups de envio na nuvem).
+/// Intervalo entre as faxinas (lixeira local e lixeira da nuvem, com os backups de envio).
 const INTERVALO_DA_FAXINA_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// Última faxina (ms) de cada tipo. Só em memória: ao reabrir o app ela roda
@@ -161,7 +161,7 @@ async fn manutencao_diaria(app: &AppHandle, state: &AppState) {
         tauri::async_runtime::spawn(async move {
             let state = app.state::<AppState>();
             // Todas as contas conectadas, não só as com pasta: uma conta cuja
-            // pasta foi removida ainda guarda backups de envio.
+            // pasta foi removida ainda guarda a lixeira dela e backups de envio.
             let contas = match crate::commands::dump_da_configuracao(&state).await {
                 Ok(dump) => crate::commands::contas_do_dump(dump),
                 Err(erro) => {
@@ -170,7 +170,7 @@ async fn manutencao_diaria(app: &AppHandle, state: &AppState) {
                 }
             };
             for conta in contas {
-                crate::commands::podar_envios_da_nuvem(&state, &conta.name).await;
+                crate::commands::podar_lixeiras_da_conta(&state, &conta.name).await;
             }
         });
     }

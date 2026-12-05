@@ -1666,7 +1666,7 @@ async fn podar_dias_vencidos(
     account: &str,
     base: &str,
     parametros: impl Fn(&str) -> Value,
-) {
+) -> Option<PodaDeDias> {
     let agora = now_ms();
     let listagem = state
         .rclone
@@ -1693,13 +1693,18 @@ async fn podar_dias_vencidos(
             })
             .unwrap_or_default(),
         // Lixeira que ainda não existe: nada a podar.
-        Err(erro) if erro.to_string().contains("directory not found") => return,
+        Err(erro) if erro.to_string().contains("directory not found") => return None,
         Err(erro) => {
             eprintln!("lixeira da nuvem: não foi possível listar {base} em {account}: {erro}");
-            return;
+            return None;
         }
     };
-    for dia in pastas_vencidas_da_lixeira(&nomes, agora) {
+    let vencidas = pastas_vencidas_da_lixeira(&nomes, agora);
+    let mut poda = PodaDeDias {
+        pastas: nomes.len(),
+        apagadas: 0,
+    };
+    for dia in vencidas {
         if let Err(erro) = state
             .rclone
             .call(
@@ -1712,28 +1717,23 @@ async fn podar_dias_vencidos(
             eprintln!(
                 "lixeira da nuvem: não foi possível apagar {base}/{dia} em {account}: {erro}"
             );
+        } else {
+            poda.apagadas += 1;
         }
     }
+    Some(poda)
 }
 
-/// Pedido de `operations/purge` para o dia vencido dos backups de envio
-/// (`.brisasync-lixeira/envios/AAAA-MM-DD`).
-pub(crate) fn parametros_da_poda_de_envios(account: &str, dia: &str) -> Value {
-    parametros_da_poda_de_dia(account, ".brisasync-lixeira/envios", dia)
+/// Resultado de `podar_dias_vencidos`: quantas pastas havia em `base` e quantas
+/// foram apagadas por estarem vencidas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PodaDeDias {
+    pub pastas: usize,
+    pub apagadas: usize,
 }
 
-/// Apaga da nuvem os backups de envio de dias com mais de 30 dias, para não
-/// crescerem até estourar a cota. Vai pela data da pasta, não do arquivo.
-/// Melhor-esforço: falhas só viram log.
-pub(crate) async fn podar_envios_da_nuvem(state: &AppState, conta: &str) {
-    podar_dias_vencidos(state, conta, ".brisasync-lixeira/envios", |dia| {
-        parametros_da_poda_de_envios(conta, dia)
-    })
-    .await;
-}
-
-/// Id que pode virar nome de pasta da lixeira: vazio, `.`/`..` ou com barra
-/// apontaria para a lixeira de todas as pastas (ou para fora dela).
+/// Nome de uma subpasta de `.brisasync-lixeira` que pode ser podada: vazio,
+/// `.`/`..` ou com barra apontaria para fora dela.
 fn id_de_lixeira_valido(profile_id: &str) -> bool {
     !profile_id.is_empty()
         && profile_id != "."
@@ -1741,60 +1741,93 @@ fn id_de_lixeira_valido(profile_id: &str) -> bool {
         && !profile_id.contains(['/', '\\'])
 }
 
-/// Pedido de `operations/purge` para a lixeira inteira de uma pasta, no mesmo
-/// lugar que `lixeira_da_nuvem` e `podar_lixeira_da_nuvem` usam.
-pub(crate) fn parametros_da_poda_inteira(account: &str, profile_id: &str) -> Option<Value> {
-    if !id_de_lixeira_valido(profile_id) {
-        return None;
-    }
-    let completo = lixeira_da_nuvem(account, profile_id);
-    let remoto = completo.strip_prefix(&format!("{account}:"))?;
-    Some(json!({ "fs": format!("{account}:"), "remote": remoto }))
+/// O que fazer com cada subpasta de `.brisasync-lixeira` na faxina diária:
+/// podar os dias vencidos de todas (pastas ativas, removidas e os backups de
+/// envio) e, numa pasta que já não está cadastrada e ficou sem nenhum dia,
+/// tirar o diretório vazio que sobrou.
+pub(crate) fn subpastas_da_lixeira_para_podar(nomes: &[String]) -> Vec<String> {
+    nomes
+        .iter()
+        .filter(|nome| id_de_lixeira_valido(nome))
+        .cloned()
+        .collect()
 }
 
-/// Lixeira local de uma pasta (`<dados>/lixeira/<id>`), a mesma da rodada.
-pub(crate) fn lixeira_local_do_perfil(dir: &Path, profile_id: &str) -> Option<PathBuf> {
-    id_de_lixeira_valido(profile_id).then(|| dir.join("lixeira").join(profile_id))
+/// A subpasta de uma pasta removida ficou vazia depois da poda?
+pub(crate) fn lixeira_orfa_esvaziou(poda: PodaDeDias, cadastrada: bool) -> bool {
+    !cadastrada && poda.apagadas == poda.pastas
 }
 
-/// Pasta removida do app: apaga a lixeira dela inteira, na nuvem
-/// (`.brisasync-lixeira/<id>`) e no disco (`lixeira/<id>`). Sem a pasta
-/// cadastrada nada mais a podaria. Melhor-esforço: falha só vira log.
-pub(crate) async fn podar_lixeira_inteira(state: &AppState, conta: &str, profile_id: &str) {
-    if let Some(parametros) = parametros_da_poda_inteira(conta, profile_id) {
-        let resposta = match state.rclone.ensure().await {
-            Ok(_) => {
-                state
-                    .rclone
-                    .call("operations/purge", parametros, Duration::from_secs(300))
-                    .await
-            }
-            Err(erro) => Err(erro),
+/// Faxina diária da lixeira da nuvem de uma conta: os dias com mais de 30 dias
+/// saem de toda subpasta de `.brisasync-lixeira` — inclusive as de pastas já
+/// removidas do app, que assim expiram sozinhas em vez de sumir na hora, e os
+/// backups de envio (`envios/`). Vai pela data da pasta, não do arquivo.
+/// Melhor-esforço: falhas só viram log.
+pub(crate) async fn podar_lixeiras_da_conta(state: &AppState, conta: &str) {
+    let listagem = state
+        .rclone
+        .call(
+            "operations/list",
+            json!({
+                "fs": format!("{conta}:"),
+                "remote": ".brisasync-lixeira",
+                "opt": { "recurse": false, "dirsOnly": true }
+            }),
+            Duration::from_secs(60),
+        )
+        .await;
+    let nomes: Vec<String> = match listagem {
+        Ok(resposta) => resposta
+            .get("list")
+            .and_then(Value::as_array)
+            .map(|itens| {
+                itens
+                    .iter()
+                    .filter_map(|item| item.get("Name").and_then(Value::as_str))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        Err(erro) if erro.to_string().contains("directory not found") => return,
+        Err(erro) => {
+            eprintln!("lixeira da nuvem: não foi possível listar a lixeira de {conta}: {erro}");
+            return;
+        }
+    };
+    let cadastradas: HashSet<String> = state
+        .profiles
+        .lock()
+        .await
+        .iter()
+        .filter(|perfil| perfil.account == conta)
+        .map(|perfil| perfil.id.clone())
+        .collect();
+    for sub in subpastas_da_lixeira_para_podar(&nomes) {
+        let base = format!(".brisasync-lixeira/{sub}");
+        let Some(poda) = podar_dias_vencidos(state, conta, &base, |dia| {
+            parametros_da_poda_de_dia(conta, &base, dia)
+        })
+        .await
+        else {
+            continue;
         };
-        match resposta {
-            Ok(_) => {}
-            // Lixeira que nunca foi criada: nada a apagar.
-            Err(erro)
-                if erro.to_string().contains("not found")
-                    || erro.to_string().contains("no such file") => {}
-            Err(erro) => {
-                eprintln!("lixeira da nuvem: não foi possível apagar a de {profile_id} em {conta}: {erro}");
+        // `envios` não é pasta cadastrada, mas também não deve sumir.
+        let cadastrada = sub == "envios" || cadastradas.contains(&sub);
+        if lixeira_orfa_esvaziou(poda, cadastrada) {
+            // `rmdirs` só tira diretórios vazios: nada com conteúdo se perde.
+            if let Err(erro) = state
+                .rclone
+                .call(
+                    "operations/rmdirs",
+                    json!({ "fs": format!("{conta}:"), "remote": base, "leaveRoot": false }),
+                    Duration::from_secs(60),
+                )
+                .await
+            {
+                eprintln!(
+                    "lixeira da nuvem: não foi possível tirar {base} vazia em {conta}: {erro}"
+                );
             }
-        }
-        if let Ok(mut ultimas) = ULTIMA_PODA_DA_NUVEM.lock() {
-            ultimas.remove(profile_id);
-        }
-    }
-    if let Some(pasta) = lixeira_local_do_perfil(&state.dir, profile_id) {
-        // A faxina e a restauração mexem em `lixeira/` sob esta trava.
-        let _guarda = state.lixeira_trava.lock().await;
-        match tokio::fs::remove_dir_all(&pasta).await {
-            Ok(()) => {}
-            Err(erro) if erro.kind() == std::io::ErrorKind::NotFound => {}
-            Err(erro) => eprintln!(
-                "lixeira local: não foi possível apagar {}: {erro}",
-                pasta.display()
-            ),
         }
     }
 }
@@ -2282,7 +2315,7 @@ mod tests {
     fn poda_de_envios_vai_pela_pasta_do_dia() {
         use super::{dia_da_lixeira, pastas_vencidas_da_lixeira};
         assert_eq!(
-            super::parametros_da_poda_de_envios("conta", "2026-10-01"),
+            super::parametros_da_poda_de_dia("conta", ".brisasync-lixeira/envios", "2026-10-01"),
             serde_json::json!({
                 "fs": "conta:",
                 "remote": ".brisasync-lixeira/envios/2026-10-01"
@@ -2921,28 +2954,31 @@ mod tests {
     }
 
     #[test]
-    fn poda_inteira_so_apaga_a_pasta_do_perfil() {
-        use super::{lixeira_local_do_perfil, parametros_da_poda_inteira};
+    fn lixeira_de_pasta_removida_expira_sozinha() {
+        use super::{lixeira_orfa_esvaziou, subpastas_da_lixeira_para_podar, PodaDeDias};
+        // Toda subpasta válida entra na faxina: pastas ativas, removidas e
+        // os backups de envio. Nome vazio ou com caminho fica de fora.
+        let nomes: Vec<String> = ["p1", "removida", "envios", "", ".", "..", "a\\b"]
+            .iter()
+            .map(|nome| nome.to_string())
+            .collect();
         assert_eq!(
-            parametros_da_poda_inteira("conta", "p1"),
-            Some(serde_json::json!({
-                "fs": "conta:",
-                "remote": ".brisasync-lixeira/p1"
-            }))
+            subpastas_da_lixeira_para_podar(&nomes),
+            vec!["p1".to_string(), "removida".into(), "envios".into()]
         );
-        assert_eq!(
-            lixeira_local_do_perfil(Path::new("/dados"), "p1"),
-            Some(Path::new("/dados").join("lixeira").join("p1"))
-        );
-        // Id vazio ou com caminho apagaria a lixeira de todas as pastas.
-        for ruim in ["", ".", "..", "a/b", "a\\b", "../x"] {
-            assert_eq!(parametros_da_poda_inteira("conta", ruim), None, "{ruim:?}");
-            assert_eq!(
-                lixeira_local_do_perfil(Path::new("/dados"), ruim),
-                None,
-                "{ruim:?}"
-            );
-        }
+        // Pasta removida: o diretório só sai quando todos os dias venceram.
+        let tudo = PodaDeDias {
+            pastas: 2,
+            apagadas: 2,
+        };
+        let parte = PodaDeDias {
+            pastas: 2,
+            apagadas: 1,
+        };
+        assert!(lixeira_orfa_esvaziou(tudo, false));
+        assert!(!lixeira_orfa_esvaziou(parte, false));
+        // Pasta cadastrada (ou `envios`) nunca perde o diretório.
+        assert!(!lixeira_orfa_esvaziou(tudo, true));
     }
 
     #[tokio::test]
