@@ -734,7 +734,11 @@ pub(crate) async fn registrar_ou_parar(
     job_id: u64,
     record: JobRecord,
 ) -> AppResult<()> {
-    state.jobs.lock().await.insert(job_id, record);
+    // Id reaproveitado por um daemon novo antes de o monitor reconciliar o
+    // registro antigo: dá o desfecho dele agora, em vez de perdê-lo.
+    if let Some(orfao) = state.registrar_job(job_id, record).await {
+        crate::monitor::desfecho_de_orfao(state, &orfao).await;
+    }
     if state.paused.load(Ordering::SeqCst) {
         // Sem confirmação do daemon a tarefa segue pendente (e visível); o
         // monitor insiste na parada.
@@ -836,6 +840,7 @@ pub(super) async fn start_profile_inner(
             filtros,
             escritas_locais: None,
             parada_pedida: false,
+            geracao: state.rclone.geracao(),
             alvo: (profile.remote(), profile.local_path.clone()),
         },
     )
@@ -1623,6 +1628,36 @@ pub(crate) async fn podar_lixeira_da_nuvem(state: &AppState, account: &str, prof
     }
 }
 
+/// Pedido de `operations/delete` para os backups de arquivos sobrescritos por
+/// envio (`.brisasync-lixeira/envios`) com mais de 30 dias.
+pub(crate) fn parametros_da_poda_de_envios(account: &str) -> Value {
+    json!({
+        "fs": format!("{account}:"),
+        "remote": ".brisasync-lixeira/envios",
+        "_filter": { "MinAge": "30d" }
+    })
+}
+
+/// Apaga da nuvem os backups de envio com mais de 30 dias, para não crescerem
+/// até estourar a cota. Melhor-esforço: pasta inexistente é ignorada e outras
+/// falhas só viram log.
+pub(crate) async fn podar_envios_da_nuvem(state: &AppState, conta: &str) {
+    if let Err(erro) = state
+        .rclone
+        .call(
+            "operations/delete",
+            parametros_da_poda_de_envios(conta),
+            Duration::from_secs(300),
+        )
+        .await
+    {
+        let texto = erro.to_string().to_lowercase();
+        if !texto.contains("not found") && !texto.contains("no such file") {
+            eprintln!("backups de envio: não foi possível podar {conta}: {erro}");
+        }
+    }
+}
+
 /// Id que pode virar nome de pasta da lixeira: vazio, `.`/`..` ou com barra
 /// apontaria para a lixeira de todas as pastas (ou para fora dela).
 fn id_de_lixeira_valido(profile_id: &str) -> bool {
@@ -2124,6 +2159,18 @@ mod tests {
         assert!(!bwlimit_valido("M") && !bwlimit_valido(".") && !bwlimit_valido("1.2.3"));
     }
 
+    #[test]
+    fn poda_de_envios_pede_arquivos_com_mais_de_30_dias() {
+        assert_eq!(
+            super::parametros_da_poda_de_envios("conta"),
+            serde_json::json!({
+                "fs": "conta:",
+                "remote": ".brisasync-lixeira/envios",
+                "_filter": { "MinAge": "30d" }
+            })
+        );
+    }
+
     #[tokio::test]
     async fn pausa_durante_a_preparacao_para_o_job() {
         use crate::state::{AppState, JobRecord};
@@ -2143,6 +2190,7 @@ mod tests {
             filtros: String::new(),
             escritas_locais: None,
             parada_pedida: false,
+            geracao: 0,
             alvo: ("c:".to_string(), "/x".to_string()),
         };
         state.paused.store(true, Ordering::SeqCst);
@@ -2452,6 +2500,7 @@ mod tests {
                 filtros: String::new(),
                 escritas_locais: None,
                 parada_pedida: false,
+                geracao: 0,
                 alvo: ("c:".to_string(), "/x".to_string()),
             },
         );
