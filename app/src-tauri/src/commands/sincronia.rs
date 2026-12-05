@@ -1072,7 +1072,7 @@ const MAIOR_SESSAO_DO_BISYNC: usize = 236;
 
 /// Um caminho como o rclone o põe no nome da sessão: sem barras nas pontas, e
 /// com espaço, `/`, `\`, `:`, `?` e `*` trocados por `_`.
-fn canonico_do_bisync(caminho: &str) -> String {
+pub(crate) fn canonico_do_bisync(caminho: &str) -> String {
     caminho
         .trim_matches(|c| c == '/' || c == '\\')
         .chars()
