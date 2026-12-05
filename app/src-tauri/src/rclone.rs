@@ -169,17 +169,7 @@ impl Rclone {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt as _;
-            // Sem `libc` como dependência direta não há `getegid()`; o grupo da
-            // pasta pessoal faz as vezes do grupo do usuário (no esquema de grupo
-            // privado é o mesmo). Sem `HOME` legível, nenhum grupo é "o seu".
-            let gid_usuario = std::env::var_os("HOME")
-                .and_then(|home| std::fs::metadata(home).ok())
-                .map(|home| home.gid());
-            let seguro = match gid_usuario {
-                Some(gid) => permissoes_seguras(meta.mode(), meta.gid(), gid),
-                None => meta.mode() & 0o020 == 0 && permissoes_seguras(meta.mode(), 0, 0),
-            };
-            if !seguro {
+            if !permissoes_seguras(meta.mode(), meta.gid(), gid_do_usuario()) {
                 return false;
             }
         }
@@ -319,67 +309,8 @@ impl Rclone {
         let binary = self.binary().await?;
 
         let (usuario, senha) = credenciais()?;
-        let mut command = Command::new(&binary);
-        command
-            .arg("rcd")
-            .arg("--rc-addr")
-            .arg("127.0.0.1:0")
-            // Sem `--rc-no-auth`: o painel exige HTTP Basic e a senha muda a cada
-            // execução (ver `credenciais`). A senha vai por variável de ambiente
-            // (`RCLONE_RC_PASS`) para não aparecer em `ps` / `/proc/<pid>/cmdline`.
-            .arg("--rc-user")
-            .arg(&usuario)
-            .env("RCLONE_RC_PASS", &senha)
-            .arg("--log-level")
-            // INFO (e não ERROR) para que cada tarefa devolva o log da execução:
-            // é dele que sai o resumo "No changes found" usado para não avisar
-            // sobre verificações automáticas que não moveram nada.
-            .arg("INFO")
-            .arg("--stats")
-            .arg("1s")
-            // ---------- velocidade ----------
-            // O Google Drive limita por *requisições por minuto* no projeto OAuth
-            // compartilhado do rclone (`project_number:202264815644`). Sem um teto,
-            // o rclone leva 403 em cascata e o “pacer” passa a dormir 8 s, 16 s por
-            // tentativa — a sincronização anda a poucos KB/s mesmo com banda sobrando.
-            // Pedir menos por segundo evita o castigo e o resultado é mais rápido.
-            .arg("--tpslimit")
-            .arg("10")
-            .arg("--tpslimit-burst")
-            .arg("20")
-            // Arquivos menores que o corte sobem em uma única requisição (em vez de
-            // uma por pedaço); os maiores usam pedaços de 32 MiB, o que reduz de ~13
-            // para 4 requisições um arquivo de 100 MiB.
-            .arg("--drive-upload-cutoff")
-            .arg("16M")
-            .arg("--drive-chunk-size")
-            .arg("32M")
-            // Mais arquivos em paralelo — o suficiente para encher a banda sem
-            // multiplicar os 403.
-            .arg("--transfers")
-            .arg("6")
-            .arg("--checkers")
-            .arg("8")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            // O stderr traz a porta escolhida (ver `porta_do_log`); depois dela é
-            // drenado até o fim para o rclone nunca travar com o pipe cheio.
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
         let proxy = self.current_proxy();
-        if !proxy.is_empty() {
-            command
-                .env("HTTP_PROXY", &proxy)
-                .env("HTTPS_PROXY", &proxy)
-                .env("ALL_PROXY", &proxy)
-                .env("http_proxy", &proxy)
-                .env("https_proxy", &proxy)
-                .env("all_proxy", &proxy)
-                .env("NO_PROXY", "127.0.0.1,localhost")
-                .env("no_proxy", "127.0.0.1,localhost");
-        }
-        // Sem console piscando no Windows (o rclone roda escondido a vida toda).
-        command.sem_console();
+        let mut command = comando_do_daemon(&binary, &usuario, &senha, &proxy);
         let mut child = command.spawn().map_err(|error| {
             AppError::new(format!("não foi possível iniciar o rclone: {error}"))
         })?;
@@ -565,6 +496,86 @@ impl Rclone {
     }
 }
 
+/// Variáveis de ambiente do rclone que tiram o log do stderr ou o calam.
+const VARIAVEIS_QUE_DESVIAM_O_LOG: [&str; 4] = [
+    "RCLONE_LOG_FILE",
+    "RCLONE_SYSLOG",
+    "RCLONE_LOG_SYSTEMD",
+    "RCLONE_QUIET",
+];
+
+/// Monta o comando do `rclone rcd` (sem iniciá-lo).
+fn comando_do_daemon(binary: &Path, usuario: &str, senha: &str, proxy: &str) -> Command {
+    let mut command = Command::new(binary);
+    command
+        .arg("rcd")
+        .arg("--rc-addr")
+        .arg("127.0.0.1:0")
+        // Sem `--rc-no-auth`: o painel exige HTTP Basic e a senha muda a cada
+        // execução (ver `credenciais`). A senha vai por variável de ambiente
+        // (`RCLONE_RC_PASS`) para não aparecer em `ps` / `/proc/<pid>/cmdline`.
+        .arg("--rc-user")
+        .arg(usuario)
+        .env("RCLONE_RC_PASS", senha)
+        .arg("--log-level")
+        // INFO (e não ERROR) para que cada tarefa devolva o log da execução:
+        // é dele que sai o resumo "No changes found" usado para não avisar
+        // sobre verificações automáticas que não moveram nada.
+        .arg("INFO")
+        .arg("--stats")
+        .arg("1s")
+        // ---------- velocidade ----------
+        // O Google Drive limita por *requisições por minuto* no projeto OAuth
+        // compartilhado do rclone (`project_number:202264815644`). Sem um teto,
+        // o rclone leva 403 em cascata e o “pacer” passa a dormir 8 s, 16 s por
+        // tentativa — a sincronização anda a poucos KB/s mesmo com banda sobrando.
+        // Pedir menos por segundo evita o castigo e o resultado é mais rápido.
+        .arg("--tpslimit")
+        .arg("10")
+        .arg("--tpslimit-burst")
+        .arg("20")
+        // Arquivos menores que o corte sobem em uma única requisição (em vez de
+        // uma por pedaço); os maiores usam pedaços de 32 MiB, o que reduz de ~13
+        // para 4 requisições um arquivo de 100 MiB.
+        .arg("--drive-upload-cutoff")
+        .arg("16M")
+        .arg("--drive-chunk-size")
+        .arg("32M")
+        // Mais arquivos em paralelo — o suficiente para encher a banda sem
+        // multiplicar os 403.
+        .arg("--transfers")
+        .arg("6")
+        .arg("--checkers")
+        .arg("8")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        // O stderr traz a porta escolhida (ver `porta_do_log`); depois dela é
+        // drenado até o fim para o rclone nunca travar com o pipe cheio.
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    // O ambiente do usuário não pode tirar a linha da porta do stderr:
+    // `RCLONE_LOG_FILE`, `RCLONE_SYSLOG` e `RCLONE_LOG_SYSTEMD` mandam o log para
+    // outro lugar e `RCLONE_QUIET` o reduz a ERROR (conferido no 1.75.2). Já
+    // `RCLONE_LOG_LEVEL` não atrapalha: o `--log-level` acima vale mais.
+    for variavel in VARIAVEIS_QUE_DESVIAM_O_LOG {
+        command.env_remove(variavel);
+    }
+    if !proxy.is_empty() {
+        command
+            .env("HTTP_PROXY", proxy)
+            .env("HTTPS_PROXY", proxy)
+            .env("ALL_PROXY", proxy)
+            .env("http_proxy", proxy)
+            .env("https_proxy", proxy)
+            .env("all_proxy", proxy)
+            .env("NO_PROXY", "127.0.0.1,localhost")
+            .env("no_proxy", "127.0.0.1,localhost");
+    }
+    // Sem console piscando no Windows (o rclone roda escondido a vida toda).
+    command.sem_console();
+    command
+}
+
 /// Lê o stderr do daemon: avisa a porta assim que a linha do painel aparece e
 /// continua consumindo o resto (descartado, como antes) até o processo fechar o
 /// pipe — com `--stats 1s` o rclone escreve sem parar e travaria com o pipe cheio.
@@ -594,6 +605,27 @@ async fn drenar_stderr(stderr: ChildStderr, aviso_porta: oneshot::Sender<u16>) {
             }
         }
     }
+}
+
+/// Gid que nenhum arquivo tem (`(gid_t)-1`): usado quando não dá para saber o
+/// grupo do usuário, e aí nenhum binário gravável pelo grupo é aceito.
+#[cfg(unix)]
+const GID_NENHUM: u32 = u32::MAX;
+
+/// Grupo efetivo deste processo. No Linux, `/proc/self` pertence ao uid/gid
+/// efetivos (sem `libc` como dependência direta não há `getegid()`); nos outros
+/// Unix, o grupo da pasta pessoal faz as vezes (no esquema de grupo privado é o
+/// mesmo).
+#[cfg(unix)]
+fn gid_do_usuario() -> u32 {
+    use std::os::unix::fs::MetadataExt as _;
+    #[cfg(target_os = "linux")]
+    if let Ok(proc_self) = std::fs::metadata("/proc/self") {
+        return proc_self.gid();
+    }
+    std::env::var_os("HOME")
+        .and_then(|home| std::fs::metadata(home).ok())
+        .map_or(GID_NENHUM, |home| home.gid())
 }
 
 /// Permissões aceitáveis para o binário do rclone (que recebe os tokens OAuth):
@@ -759,6 +791,30 @@ mod tests {
         assert!(!permissoes_seguras(0o644, 1000, 1000));
     }
 
+    /// Variáveis do ambiente do usuário que mandam o log do rclone para fora do
+    /// stderr (ou o calam) sumiriam com a linha da porta e o motor não subiria.
+    #[test]
+    fn daemon_ignora_variaveis_que_desviam_o_log() {
+        let comando = comando_do_daemon(Path::new("rclone"), "brisasync", "segredo", "");
+        let removidas: Vec<String> = comando
+            .as_std()
+            .get_envs()
+            .filter(|(_, valor)| valor.is_none())
+            .map(|(chave, _)| chave.to_string_lossy().to_string())
+            .collect();
+        for variavel in [
+            "RCLONE_LOG_FILE",
+            "RCLONE_SYSLOG",
+            "RCLONE_LOG_SYSTEMD",
+            "RCLONE_QUIET",
+        ] {
+            assert!(
+                removidas.iter().any(|chave| chave == variavel),
+                "{variavel} não foi removida: {removidas:?}"
+            );
+        }
+    }
+
     /// Prontidão só conta com uma resposta de `core/version` que tenha versão:
     /// outro serviço na mesma porta (ou um corpo vazio) não é o rclone.
     #[test]
@@ -777,6 +833,13 @@ mod tests {
                 "2026/12/04 20:50:09 NOTICE: Serving remote control on http://127.0.0.1:40241/"
             ),
             Some(40241)
+        );
+        // Com `RCLONE_USE_JSON_LOG` a linha vira JSON e a porta continua legível.
+        assert_eq!(
+            porta_do_log(
+                r#"{"time":"2026-12-04T21:16:26-03:00","level":"notice","msg":"Serving remote control on http://127.0.0.1:43271/","source":"rcserver/rcserver.go:151"}"#
+            ),
+            Some(43271)
         );
         assert_eq!(
             porta_do_log("2026/12/04 20:50:09 INFO  : Using --user u --pass XXXX"),
