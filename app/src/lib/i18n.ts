@@ -10,7 +10,7 @@
 //
 // `scripts/checar-i18n.mjs` lista as chaves usadas no código que ainda não têm
 // tradução, para isso não passar batido.
-import { useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 
 export type Lang = "pt" | "en";
 
@@ -54,7 +54,7 @@ export function traduzir(
   texto: string,
   valores?: Record<string, string | number>,
 ): string {
-  const base = lang === "en" ? EN[texto] ?? texto : texto;
+  const base = lang === "en" ? (Object.hasOwn(EN, texto) ? EN[texto] : texto) : texto;
   if (!valores) return base;
   return base.replace(/\{(\w+)\}/g, (bruto, nome: string) =>
     nome in valores ? String(valores[nome]) : bruto,
@@ -74,8 +74,10 @@ export function useIdioma(): Lang {
 /** Em componentes: `const t = useT()`. */
 export function useT() {
   const lang = useIdioma();
-  return (texto: string, valores?: Record<string, string | number>) =>
-    traduzir(lang, texto, valores);
+  return useCallback(
+    (texto: string, valores?: Record<string, string | number>) => traduzir(lang, texto, valores),
+    [lang],
+  );
 }
 
 /** Locale para Intl/`toLocaleDateString`. */
@@ -747,6 +749,14 @@ const EN: Record<string, string> = {
   "Escolher a primeira pasta": "Choose the first folder",
   "Defina a pasta local e a pasta remota que ficarão iguais nos dois lados.":
     "Pick the local folder and remote folder to keep identical on both sides.",
+  // Tarefa 10 da auditoria
+  "{enviados} de {total} arquivos enviados para {conta}:{caminho}.":
+    "{enviados} of {total} files uploaded to {conta}:{caminho}.",
+  "Nenhum arquivo enviado.": "No file uploaded.",
+  "Essa pasta está sincronizando agora. Tente de novo quando a rodada terminar.":
+    "That folder is syncing right now. Try again when the round finishes.",
+  "Já existe na nuvem uma pasta (ou arquivo) com o nome \"{nome}\". Renomeie antes de enviar.":
+    "A folder (or file) named \"{nome}\" already exists in the cloud. Rename it before uploading.",
 };
 
 export type ChaveDeTraducao = keyof typeof EN;

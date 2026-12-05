@@ -7,6 +7,9 @@ import { formatBytes, joinPath, parentPath } from "../lib/format";
 import { locale, useT } from "../lib/i18n";
 import type { Account, FolderSize, RemoteEntry } from "../lib/types";
 
+const MSG_PASTA_SINCRONIZANDO_PT =
+  "Essa pasta está sincronizando agora. Tente de novo quando a rodada terminar.";
+
 export function Files({
   accounts,
   account,
@@ -42,7 +45,14 @@ export function Files({
   const atual = listagem && listagem.account === account && listagem.path === path ? listagem : null;
   const entries = useMemo(() => atual?.entries ?? [], [atual]);
   const size = atual?.size ?? null;
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusyEstado] = useState<string | null>(null);
+  /// Espelho síncrono de `busy`: o drop e os cliques rápidos leem isto, pois o
+  /// estado do React só vale na renderização seguinte.
+  const busyRef = useRef<string | null>(null);
+  const setBusy = useCallback((valor: string | null) => {
+    busyRef.current = valor;
+    setBusyEstado(valor);
+  }, []);
   const [uploadProgress, setUploadProgress] = useState<{ current: number; total: number } | null>(
     null,
   );
@@ -87,18 +97,30 @@ export function Files({
 
   const uploadPaths = useCallback(
     async (files: string[]) => {
-      if (!account || files.length === 0) return;
+      if (!account || files.length === 0 || busyRef.current !== null) return;
       setBusy("upload");
+      let enviados = 0;
       try {
         for (let index = 0; index < files.length; index += 1) {
           setUploadProgress({ current: index + 1, total: files.length });
           const file = files[index];
           try {
             await api.uploadFile(account, path, file);
+            enviados += 1;
           } catch (cause) {
             const codigo = errorCode(cause);
-            if (codigo !== "arquivo_existe" && codigo !== "pasta_existe") throw cause;
             const nome = file.split(/[\\/]/).pop() ?? file;
+            if (codigo === "tipo_diferente") {
+              notify(
+                t(
+                  `Já existe na nuvem uma pasta (ou arquivo) com o nome "{nome}". Renomeie antes de enviar.`,
+                  { nome },
+                ),
+                "error",
+              );
+              continue;
+            }
+            if (codigo !== "arquivo_existe" && codigo !== "pasta_existe") throw cause;
             // Pasta: o envio mescla e sobrescreve arquivos iguais, então a pergunta
             // avisa que os substituídos vão para uma pasta "{nome}.anterior-…".
             const substituir =
@@ -119,28 +141,57 @@ export function Files({
                   );
             if (substituir) {
               await api.uploadFile(account, path, file, true);
+              enviados += 1;
             }
           }
         }
-        notify(
-          files.length === 1
-            ? t("Enviado para {conta}:{caminho}.", { conta: account, caminho: path || "/" })
-            : t("{n} arquivos enviados para {conta}:{caminho}.", {
-                n: files.length,
-                conta: account,
-                caminho: path || "/",
-              }),
-          "ok",
-        );
+        const caminho = path || "/";
+        if (enviados === 0) {
+          notify(t("Nenhum arquivo enviado."), "info");
+        } else if (files.length === 1) {
+          notify(t("Enviado para {conta}:{caminho}.", { conta: account, caminho }), "ok");
+        } else if (enviados === files.length) {
+          notify(
+            t("{n} arquivos enviados para {conta}:{caminho}.", { n: enviados, conta: account, caminho }),
+            "ok",
+          );
+        } else {
+          notify(
+            t("{enviados} de {total} arquivos enviados para {conta}:{caminho}.", {
+              enviados,
+              total: files.length,
+              conta: account,
+              caminho,
+            }),
+            "ok",
+          );
+        }
         await load();
       } catch (cause) {
-        notify(errorMessage(cause), "error");
+        notify(
+          errorCode(cause) === "pasta_sincronizando"
+            ? t(MSG_PASTA_SINCRONIZANDO_PT)
+            : errorMessage(cause),
+          "error",
+        );
+        if (enviados > 0) {
+          notify(
+            t("{enviados} de {total} arquivos enviados para {conta}:{caminho}.", {
+              enviados,
+              total: files.length,
+              conta: account,
+              caminho: path || "/",
+            }),
+            "ok",
+          );
+          await load();
+        }
       } finally {
         setUploadProgress(null);
         setBusy(null);
       }
     },
-    [account, path, load, notify, t],
+    [account, path, load, notify, setBusy, t],
   );
 
   const upload = useCallback(async () => {
@@ -158,6 +209,7 @@ export function Files({
         notify(errorMessage(cause), "error");
       }
     } else {
+      if (busyRef.current !== null) return;
       setBusy("upload");
       try {
         const remote = await api.uploadFile(
@@ -212,7 +264,7 @@ export function Files({
       // A conta é a da listagem em que a linha apareceu, não a selecionada
       // agora: o mesmo caminho pode existir nas duas.
       const conta = atual?.account;
-      if (!conta || !atual.entries.includes(entry)) return;
+      if (!conta || !atual.entries.includes(entry) || busyRef.current !== null) return;
       setBusy(entry.path);
       try {
         let target = "/tmp/demonstracao";
@@ -232,7 +284,7 @@ export function Files({
         setBusy(null);
       }
     },
-    [atual, notify, t],
+    [atual, notify, setBusy, t],
   );
 
   useEffect(() => {
@@ -274,18 +326,29 @@ export function Files({
 
   const downloadSelected = useCallback(async () => {
     const conta = atual?.account;
-    if (!conta || selected.size === 0) return;
+    if (!conta || selected.size === 0 || busyRef.current !== null) return;
     const targets = atual.entries.filter((e) => !e.isDir && selected.has(e.path));
     if (targets.length === 0) return;
 
     let folder = "/tmp/demonstracao";
+    // Ocupado já durante o seletor de pasta, para nada começar por cima.
+    setBusy(targets[0].path);
     if (isDesktop) {
-      const picked = await open({
-        directory: true,
-        title: t("Escolha a pasta para baixar"),
-      });
-      if (typeof picked !== "string") return;
-      folder = picked;
+      try {
+        const picked = await open({
+          directory: true,
+          title: t("Escolha a pasta para baixar"),
+        });
+        if (typeof picked !== "string") {
+          setBusy(null);
+          return;
+        }
+        folder = picked;
+      } catch (cause) {
+        setBusy(null);
+        notify(errorMessage(cause), "error");
+        return;
+      }
     }
 
     let okCount = 0;
@@ -308,7 +371,7 @@ export function Files({
         "ok",
       );
     }
-  }, [atual, notify, selected, t]);
+  }, [atual, notify, selected, setBusy, t]);
 
   const segments = path.split("/").filter(Boolean);
 
@@ -583,6 +646,7 @@ export function Files({
                           className="tiny-btn"
                           title={t("Baixar para o computador")}
                           aria-label={t("Baixar arquivo")}
+                          disabled={busy !== null}
                           onClick={(event) => {
                             event.stopPropagation();
                             void download(entry);
