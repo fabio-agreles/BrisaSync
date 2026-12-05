@@ -360,7 +360,9 @@ pub async fn delete_profile(
     super::sincronia::avisar_parada_pendente(&state, falhas, None).await;
     // Sem o cadastro nada mais poda a lixeira dela: limpa na nuvem e no disco,
     // só depois de parar os jobs (não disputa com o bisync) e em tarefa própria.
-    if let Some(conta) = conta {
+    // Se algum job não parou, ele ainda pode estar escrevendo na lixeira: não
+    // a apaga por baixo dele.
+    if let (Some(conta), 0) = (conta, falhas) {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             use tauri::Manager;

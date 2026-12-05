@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, errorMessage } from "../lib/bridge";
+import { api, errorCode, errorMessage } from "../lib/bridge";
 import { t as tr } from "../lib/i18n";
 import type { EngineStatus, Profile, Snapshot } from "../lib/types";
 
@@ -71,9 +71,16 @@ export function useEngineStatus(profiles: Profile[], notify: NotifyFn) {
       // pelo backend, que mantém a trava de lado vazio.
       targets.map((profile) => api.startSync(profile.id, false)),
     );
-    const failure = results.find((result) => result.status === "rejected");
-    if (failure && failure.status === "rejected") {
-      notify(errorMessage(failure.reason), "error");
+    const rejeitadas = results.flatMap((result) =>
+      result.status === "rejected" ? [result.reason] : [],
+    );
+    // Pasta que já estava sincronizando não é falha: se foi só isso e nada
+    // começou, avisa sem dizer "Sincronização iniciada".
+    const falha = rejeitadas.find((motivo) => errorCode(motivo) !== "pasta_sincronizando");
+    if (falha !== undefined) {
+      notify(errorMessage(falha), "error");
+    } else if (rejeitadas.length === results.length) {
+      notify(errorMessage(rejeitadas[0]), "info");
     } else {
       notify(tr("Sincronização iniciada."), "ok");
     }

@@ -771,8 +771,6 @@ const EN: Record<string, string> = {
     "Some folders are syncing; their trash will be emptied later.",
   "A cópia deste computador vai para “Lixeira e versões anteriores”, aqui nesta tela, e dá para restaurá-la. A versão da nuvem volta ao nome original.":
     "This computer's copy goes to “Trash and previous versions”, on this screen, and can be restored. The cloud version returns to the original name.",
-  "A cópia da nuvem vai para a lixeira do provedor (a do próprio serviço, fora do BrisaSync). A versão local volta ao nome original.":
-    "The cloud copy goes to the provider's own trash (the service's, outside BrisaSync). The local version returns to the original name.",
   "A cópia descartada fica em “Lixeira e versões anteriores”, nesta tela.":
     "The discarded copy is kept in “Trash and previous versions”, on this screen.",
   "A cópia descartada fica na lixeira do provedor, não nesta tela.":
@@ -782,6 +780,9 @@ const EN: Record<string, string> = {
   "Para apagar as credenciais, use \"Apagar credenciais\".":
     "To remove the credentials, use \"Remove credentials\".",
   "Credenciais apagadas.": "Credentials deleted.",
+  // Revisão final da auditoria
+  "A cópia da nuvem vai para a lixeira do provedor (a do próprio serviço, fora do BrisaSync). A cópia local dessa versão fica em “Lixeira e versões anteriores”, aqui nesta tela, e dá para restaurá-la. A versão local volta ao nome original.":
+    "The cloud copy goes to the provider's own trash (the service's, outside BrisaSync). The local copy of that version is kept in “Trash and previous versions”, on this screen, and can be restored. The local version returns to the original name.",
 };
 
 export type ChaveDeTraducao = keyof typeof EN;

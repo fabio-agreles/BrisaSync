@@ -422,9 +422,15 @@ pub(crate) fn original_igual_a_copia(original: Option<&Value>, copia: Option<&Va
 /// Fora de qualquer pasta sincronizada — com a raiz da conta sincronizada, a
 /// regra `- /.brisasync-lixeira/**` já a exclui. Ao lado do destino, como era
 /// antes, o próximo bisync baixava a cópia `.anterior-…` para o computador.
+///
+/// Fica numa pasta do dia (`envios/AAAA-MM-DD/…`): a poda de 30 dias vai pela
+/// data da pasta, nunca pela data do arquivo, porque a cópia no servidor
+/// preserva a data de modificação original e um arquivo antigo sobrescrito hoje
+/// perderia o backup na poda seguinte.
 pub(crate) fn caminho_do_backup(remote_path: &str, agora: u64) -> String {
     format!(
-        ".brisasync-lixeira/envios/{}.anterior-{agora}",
+        ".brisasync-lixeira/envios/{}/{}.anterior-{agora}",
+        super::sincronia::dia_da_lixeira(agora),
         remote_path.trim_matches('/')
     )
 }
@@ -906,7 +912,18 @@ pub async fn resolve_conflict(
     // Rodada normal, sem `force`: o `force` só sai do botão "Confirmar
     // exclusões".
     state.reset_attempts(&profile_id).await;
-    if let Err(erro) = start_profile(&state, &profile_id, false).await {
+    // Pasta ocupada não é falha: a rodada que a ocupa já cuida do resto.
+    if let Err(erro) = start_profile(&state, &profile_id, false)
+        .await
+        .map(|_| ())
+        .or_else(|erro| {
+            if erro.code.as_deref() == Some(super::sincronia::PASTA_SINCRONIZANDO) {
+                Ok(())
+            } else {
+                Err(erro)
+            }
+        })
+    {
         state
             .push_activity(
                 "info",
@@ -1712,11 +1729,11 @@ mod tests {
         // nem está dentro dela.
         assert_eq!(
             backup_do_envio("D", "Docs/a.pdf", 42),
-            "D:.brisasync-lixeira/envios/Docs/a.pdf.anterior-42"
+            "D:.brisasync-lixeira/envios/1970-01-01/Docs/a.pdf.anterior-42"
         );
         assert_eq!(
             caminho_do_backup("Docs/a.pdf", 42),
-            ".brisasync-lixeira/envios/Docs/a.pdf.anterior-42"
+            ".brisasync-lixeira/envios/1970-01-01/Docs/a.pdf.anterior-42"
         );
     }
 

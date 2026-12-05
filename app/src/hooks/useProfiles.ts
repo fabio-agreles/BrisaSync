@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react";
-import { api, errorMessage } from "../lib/bridge";
+import { api, errorCode, errorMessage } from "../lib/bridge";
 import { t as tr } from "../lib/i18n";
 import type { Profile, Snapshot } from "../lib/types";
 
@@ -21,7 +21,8 @@ export function useProfiles(
         setSnapshot(await api.startSync(id, resync, force));
         notify(tr("Sincronização iniciada."), "ok");
       } catch (cause) {
-        notify(errorMessage(cause), "error");
+        // Pasta já sincronizando: nada falhou, só não há o que iniciar.
+        notify(errorMessage(cause), errorCode(cause) === "pasta_sincronizando" ? "info" : "error");
       }
     },
     [notify, setSnapshot],

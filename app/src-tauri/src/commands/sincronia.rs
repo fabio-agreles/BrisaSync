@@ -711,6 +711,33 @@ pub async fn start_profile_confirmando_exclusoes(
     start_profile_with(state, id, false, true, true).await
 }
 
+/// Código do erro de um pedido manual para uma pasta que já está sincronizando
+/// (ou sendo usada por envio, download ou resolução de conflito).
+pub(crate) const PASTA_SINCRONIZANDO: &str = "pasta_sincronizando";
+
+/// Resposta a um pedido que não pôde começar porque a pasta está ocupada. O
+/// agendador e as retentativas (`manual == false`) seguem em silêncio: o
+/// estado atual é o que elas queriam. Um clique do usuário recebe um erro, para
+/// a interface não dizer "Sincronização iniciada" quando nada iniciou.
+fn resposta_de_pasta_ocupada(manual: bool) -> Result<(), AppError> {
+    if manual {
+        Err(AppError::com_codigo(
+            PASTA_SINCRONIZANDO,
+            crate::idioma::texto(
+                "Essa pasta já está sincronizando ou em uso agora.",
+                "That folder is already syncing or in use right now.",
+            ),
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+async fn pasta_ocupada(state: &AppState, manual: bool) -> AppResult<Snapshot> {
+    resposta_de_pasta_ocupada(manual)?;
+    Ok(snapshot(state).await)
+}
+
 pub(super) async fn start_profile_with(
     state: &AppState,
     id: &str,
@@ -723,7 +750,7 @@ pub(super) async fn start_profile_with(
     // arquivo de trava. Se já existe um pedido em preparação, devolvemos o
     // estado atual, que é exatamente o que o usuário pediu.
     if !state.begin_start(id).await {
-        return Ok(snapshot(state).await);
+        return pasta_ocupada(state, manual).await;
     }
     // A trava `starting` só cobre a preparação e é liberada assim que o job é
     // registrado. Sem esta checagem, um novo pedido depois disso (clique
@@ -732,7 +759,7 @@ pub(super) async fn start_profile_with(
     // Se já há uma rodada em andamento, devolvemos o estado atual.
     if state.perfil_tem_job_pendente(id).await {
         state.end_start(id).await;
-        return Ok(snapshot(state).await);
+        return pasta_ocupada(state, manual).await;
     }
     let result = start_profile_inner(state, id, force_resync, confirmar_exclusoes, manual).await;
     state.end_start(id).await;
@@ -1595,9 +1622,13 @@ pub(crate) fn deve_podar_lixeira_da_nuvem(ultima_ms: Option<u64>, agora_ms: u64)
 
 /// Pedido de `operations/purge` para uma pasta de dia vencida.
 pub(crate) fn parametros_da_poda(account: &str, profile_id: &str, dia: &str) -> Value {
+    parametros_da_poda_de_dia(account, &format!(".brisasync-lixeira/{profile_id}"), dia)
+}
+
+fn parametros_da_poda_de_dia(account: &str, base: &str, dia: &str) -> Value {
     json!({
         "fs": format!("{account}:"),
-        "remote": format!(".brisasync-lixeira/{profile_id}/{dia}")
+        "remote": format!("{base}/{dia}")
     })
 }
 
@@ -1621,13 +1652,29 @@ pub(crate) async fn podar_lixeira_da_nuvem(state: &AppState, account: &str, prof
         // Marca antes de tentar: uma falha também espera o dia seguinte.
         ultimas.insert(profile_id.to_string(), agora);
     }
+    let base = format!(".brisasync-lixeira/{profile_id}");
+    podar_dias_vencidos(state, account, &base, |dia| {
+        parametros_da_poda(account, profile_id, dia)
+    })
+    .await;
+}
+
+/// Lista as pastas de dia de `base` (na raiz da conta) e apaga as vencidas com
+/// `operations/purge`. Pasta inexistente: nada a podar.
+async fn podar_dias_vencidos(
+    state: &AppState,
+    account: &str,
+    base: &str,
+    parametros: impl Fn(&str) -> Value,
+) {
+    let agora = now_ms();
     let listagem = state
         .rclone
         .call(
             "operations/list",
             json!({
                 "fs": format!("{account}:"),
-                "remote": format!(".brisasync-lixeira/{profile_id}"),
+                "remote": base,
                 "opt": { "recurse": false, "dirsOnly": true }
             }),
             Duration::from_secs(60),
@@ -1648,7 +1695,7 @@ pub(crate) async fn podar_lixeira_da_nuvem(state: &AppState, account: &str, prof
         // Lixeira que ainda não existe: nada a podar.
         Err(erro) if erro.to_string().contains("directory not found") => return,
         Err(erro) => {
-            eprintln!("lixeira da nuvem: não foi possível listar {account}: {erro}");
+            eprintln!("lixeira da nuvem: não foi possível listar {base} em {account}: {erro}");
             return;
         }
     };
@@ -1657,44 +1704,32 @@ pub(crate) async fn podar_lixeira_da_nuvem(state: &AppState, account: &str, prof
             .rclone
             .call(
                 "operations/purge",
-                parametros_da_poda(account, profile_id, &dia),
+                parametros(&dia),
                 Duration::from_secs(300),
             )
             .await
         {
-            eprintln!("lixeira da nuvem: não foi possível apagar {account} {dia}: {erro}");
+            eprintln!(
+                "lixeira da nuvem: não foi possível apagar {base}/{dia} em {account}: {erro}"
+            );
         }
     }
 }
 
-/// Pedido de `operations/delete` para os backups de arquivos sobrescritos por
-/// envio (`.brisasync-lixeira/envios`) com mais de 30 dias.
-pub(crate) fn parametros_da_poda_de_envios(account: &str) -> Value {
-    json!({
-        "fs": format!("{account}:"),
-        "remote": ".brisasync-lixeira/envios",
-        "_filter": { "MinAge": "30d" }
-    })
+/// Pedido de `operations/purge` para o dia vencido dos backups de envio
+/// (`.brisasync-lixeira/envios/AAAA-MM-DD`).
+pub(crate) fn parametros_da_poda_de_envios(account: &str, dia: &str) -> Value {
+    parametros_da_poda_de_dia(account, ".brisasync-lixeira/envios", dia)
 }
 
-/// Apaga da nuvem os backups de envio com mais de 30 dias, para não crescerem
-/// até estourar a cota. Melhor-esforço: pasta inexistente é ignorada e outras
-/// falhas só viram log.
+/// Apaga da nuvem os backups de envio de dias com mais de 30 dias, para não
+/// crescerem até estourar a cota. Vai pela data da pasta, não do arquivo.
+/// Melhor-esforço: falhas só viram log.
 pub(crate) async fn podar_envios_da_nuvem(state: &AppState, conta: &str) {
-    if let Err(erro) = state
-        .rclone
-        .call(
-            "operations/delete",
-            parametros_da_poda_de_envios(conta),
-            Duration::from_secs(300),
-        )
-        .await
-    {
-        let texto = erro.to_string().to_lowercase();
-        if !texto.contains("not found") && !texto.contains("no such file") {
-            eprintln!("backups de envio: não foi possível podar {conta}: {erro}");
-        }
-    }
+    podar_dias_vencidos(state, conta, ".brisasync-lixeira/envios", |dia| {
+        parametros_da_poda_de_envios(conta, dia)
+    })
+    .await;
 }
 
 /// Id que pode virar nome de pasta da lixeira: vazio, `.`/`..` ou com barra
@@ -1751,6 +1786,8 @@ pub(crate) async fn podar_lixeira_inteira(state: &AppState, conta: &str, profile
         }
     }
     if let Some(pasta) = lixeira_local_do_perfil(&state.dir, profile_id) {
+        // A faxina e a restauração mexem em `lixeira/` sob esta trava.
+        let _guarda = state.lixeira_trava.lock().await;
         match tokio::fs::remove_dir_all(&pasta).await {
             Ok(()) => {}
             Err(erro) if erro.kind() == std::io::ErrorKind::NotFound => {}
@@ -1943,6 +1980,48 @@ pub(crate) fn falha_de_retomada(error: &AppError, pausado_agora: bool) -> bool {
     !pausado_agora && !matches!(error.code.as_deref(), Some(PAUSADA) | Some(PASTA_ALTERADA))
 }
 
+/// Grava `erro` como último erro da pasta `id`. `false` se ela não existe.
+pub(crate) fn definir_ultimo_erro(perfis: &mut [Profile], id: &str, erro: &str) -> bool {
+    match perfis.iter_mut().find(|item| item.id == id) {
+        Some(perfil) => {
+            perfil.last_error = Some(erro.to_string());
+            true
+        }
+        None => false,
+    }
+}
+
+/// Uma rodada que nem chegou a começar (retomada, retentativa, agendador) precisa
+/// aparecer na pasta: sem `last_error` o cartão continua "em dia" enquanto a
+/// atividade diz o contrário. Grava o erro na pasta e registra na atividade;
+/// quem chama decide antes se o erro conta (pausa e pasta alterada não contam)
+/// e emite `sync://changed` depois.
+pub(crate) async fn registrar_falha_de_inicio(
+    state: &AppState,
+    profile_id: &str,
+    titulo_pt: &'static str,
+    titulo_en: &'static str,
+    ultimo_erro: &str,
+    detalhe: &str,
+) {
+    {
+        let mut profiles = state.profiles.lock().await;
+        if definir_ultimo_erro(&mut profiles, profile_id, ultimo_erro) {
+            if let Err(erro) = state.save_profiles(&profiles) {
+                eprintln!("não foi possível salvar as pastas: {erro}");
+            }
+        }
+    }
+    state
+        .push_activity(
+            "error",
+            crate::idioma::texto(titulo_pt, titulo_en),
+            detalhe,
+            Some(profile_id),
+        )
+        .await;
+}
+
 async fn retomar_perfil(state: &AppState, id: &str) {
     let Err(error) = start_profile_auto(state, id).await else {
         return;
@@ -1950,14 +2029,15 @@ async fn retomar_perfil(state: &AppState, id: &str) {
     if !falha_de_retomada(&error, state.paused.load(Ordering::SeqCst)) {
         return;
     }
-    state
-        .push_activity(
-            "error",
-            crate::idioma::texto("Falha ao retomar", "Could not resume"),
-            &error.message,
-            Some(id),
-        )
-        .await;
+    registrar_falha_de_inicio(
+        state,
+        id,
+        "Falha ao retomar",
+        "Could not resume",
+        &error.message,
+        &error.message,
+    )
+    .await;
 }
 
 #[tauri::command]
@@ -2199,15 +2279,55 @@ mod tests {
     }
 
     #[test]
-    fn poda_de_envios_pede_arquivos_com_mais_de_30_dias() {
+    fn poda_de_envios_vai_pela_pasta_do_dia() {
+        use super::{dia_da_lixeira, pastas_vencidas_da_lixeira};
         assert_eq!(
-            super::parametros_da_poda_de_envios("conta"),
+            super::parametros_da_poda_de_envios("conta", "2026-10-01"),
             serde_json::json!({
                 "fs": "conta:",
-                "remote": ".brisasync-lixeira/envios",
-                "_filter": { "MinAge": "30d" }
+                "remote": ".brisasync-lixeira/envios/2026-10-01"
             })
         );
+        // Independe da data de modificação do arquivo: só vale o dia do backup.
+        let agora = 1_796_000_000_000u64;
+        let antigo = dia_da_lixeira(agora - 31 * 86_400_000);
+        let hoje = dia_da_lixeira(agora);
+        let nomes = vec![antigo.clone(), hoje];
+        assert_eq!(pastas_vencidas_da_lixeira(&nomes, agora), vec![antigo]);
+    }
+
+    #[test]
+    fn pedido_manual_em_pasta_ocupada_vira_erro_e_o_automatico_segue_em_silencio() {
+        let _guarda = crate::idioma::TRAVA
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let erro = super::resposta_de_pasta_ocupada(true).unwrap_err();
+        assert_eq!(erro.code.as_deref(), Some(super::PASTA_SINCRONIZANDO));
+        assert!(super::resposta_de_pasta_ocupada(false).is_ok());
+    }
+
+    #[test]
+    fn ultimo_erro_so_vai_para_a_pasta_certa() {
+        let perfil = |id: &str| crate::models::Profile {
+            id: id.to_string(),
+            account: String::new(),
+            remote_path: String::new(),
+            local_path: String::new(),
+            enabled: true,
+            resync_needed: false,
+            last_sync: None,
+            last_error: None,
+            last_bytes: 0,
+            excluded_folders: Vec::new(),
+            sync_interval_min: None,
+            filters_applied: None,
+            deletes_blocked: false,
+        };
+        let mut perfis = vec![perfil("a"), perfil("b")];
+        assert!(super::definir_ultimo_erro(&mut perfis, "b", "falhou"));
+        assert_eq!(perfis[0].last_error, None);
+        assert_eq!(perfis[1].last_error.as_deref(), Some("falhou"));
+        assert!(!super::definir_ultimo_erro(&mut perfis, "x", "falhou"));
     }
 
     #[tokio::test]

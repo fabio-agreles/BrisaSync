@@ -24,7 +24,7 @@ const RESOLUTIONS: Record<
     label: "Manter a minha",
     title: "Manter a versão deste computador?",
     description:
-      "A cópia da nuvem vai para a lixeira do provedor (a do próprio serviço, fora do BrisaSync). A versão local volta ao nome original.",
+      "A cópia da nuvem vai para a lixeira do provedor (a do próprio serviço, fora do BrisaSync). A cópia local dessa versão fica em “Lixeira e versões anteriores”, aqui nesta tela, e dá para restaurá-la. A versão local volta ao nome original.",
   },
   both: {
     label: "Manter as duas",

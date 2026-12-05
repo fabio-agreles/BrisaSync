@@ -1088,23 +1088,15 @@ async fn iniciar_automatica(app: &AppHandle, state: &AppState, id: &str, local_p
     }
     // Se o pedido nem chegou ao rclone, a pasta precisa mostrar o erro —
     // senão o cartão continua “em dia” enquanto a atividade diz o contrário.
-    {
-        let mut profiles = state.profiles.lock().await;
-        if let Some(alvo) = profiles.iter_mut().find(|item| item.id == id) {
-            alvo.last_error = Some(error.to_string());
-        }
-        if let Err(erro) = state.save_profiles(&profiles) {
-            eprintln!("autosync: não foi possível salvar as pastas: {erro}");
-        }
-    }
-    state
-        .push_activity(
-            "error",
-            crate::idioma::texto("Sincronização automática", "Automatic sync"),
-            &format!("{local_path}: {error}"),
-            Some(id),
-        )
-        .await;
+    crate::commands::registrar_falha_de_inicio(
+        state,
+        id,
+        "Sincronização automática",
+        "Automatic sync",
+        &error.to_string(),
+        &format!("{local_path}: {error}"),
+    )
+    .await;
     let _ = app.emit("sync://changed", ());
 }
 

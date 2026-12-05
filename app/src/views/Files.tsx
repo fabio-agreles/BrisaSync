@@ -359,6 +359,8 @@ export function Files({
         okCount += 1;
       } catch (cause) {
         notify(errorMessage(cause), "error");
+        // Pasta sincronizando vale para os próximos também: um aviso só.
+        if (errorCode(cause) === "pasta_sincronizando") break;
       }
     }
     setBusy(null);

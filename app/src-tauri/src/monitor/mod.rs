@@ -157,27 +157,23 @@ async fn manutencao_diaria(app: &AppHandle, state: &AppState) {
     }
     // A poda da nuvem usa o daemon: não o liga só para isso.
     if state.rclone.is_running().await && reservar_faxina(&ULTIMA_FAXINA_NUVEM, agora) {
-        let contas = contas_com_pasta(&state.profiles.lock().await);
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             let state = app.state::<AppState>();
+            // Todas as contas conectadas, não só as com pasta: uma conta cuja
+            // pasta foi removida ainda guarda backups de envio.
+            let contas = match crate::commands::dump_da_configuracao(&state).await {
+                Ok(dump) => crate::commands::contas_do_dump(dump),
+                Err(erro) => {
+                    eprintln!("backups de envio: não foi possível listar as contas: {erro}");
+                    return;
+                }
+            };
             for conta in contas {
-                crate::commands::podar_envios_da_nuvem(&state, &conta).await;
+                crate::commands::podar_envios_da_nuvem(&state, &conta.name).await;
             }
         });
     }
-}
-
-/// Contas que têm ao menos uma pasta, sem repetição e em ordem.
-fn contas_com_pasta(perfis: &[Profile]) -> Vec<String> {
-    let mut contas: Vec<String> = perfis
-        .iter()
-        .filter(|perfil| !perfil.account.is_empty())
-        .map(|perfil| perfil.account.clone())
-        .collect();
-    contas.sort_unstable();
-    contas.dedup();
-    contas
 }
 
 /// Eventos que um ciclo com tarefa em andamento deve emitir. O snapshot move o
@@ -821,23 +817,15 @@ fn schedule_retry(app: &AppHandle, profile_id: String, wait: Duration) {
             &bruto,
             state.attempts_used(&profile_id).await,
         );
-        {
-            let mut profiles = state.profiles.lock().await;
-            if let Some(profile) = profiles.iter_mut().find(|item| item.id == profile_id) {
-                profile.last_error = Some(amigavel.clone());
-            }
-            if let Err(erro) = state.save_profiles(&profiles) {
-                eprintln!("monitor: não foi possível salvar as pastas: {erro}");
-            }
-        }
-        state
-            .push_activity(
-                "error",
-                crate::idioma::texto("Não foi possível repetir", "Could not retry"),
-                &amigavel,
-                Some(&profile_id),
-            )
-            .await;
+        crate::commands::registrar_falha_de_inicio(
+            &state,
+            &profile_id,
+            "Não foi possível repetir",
+            "Could not retry",
+            &amigavel,
+            &amigavel,
+        )
+        .await;
         if let Some(espera) = proximo {
             state.bump_attempt(&profile_id).await;
             schedule_retry(&app, profile_id, espera);
@@ -1002,16 +990,11 @@ mod tests {
     }
 
     #[test]
-    fn faxina_so_uma_vez_por_dia_e_contas_sem_repeticao() {
-        use super::{contas_com_pasta, faxina_vencida};
+    fn faxina_so_uma_vez_por_dia() {
+        use super::faxina_vencida;
         let dia = 24 * 60 * 60 * 1000;
         assert!(faxina_vencida(None, 5));
         assert!(!faxina_vencida(Some(1000), 1000 + dia - 1));
         assert!(faxina_vencida(Some(1000), 1000 + dia));
-        let (mut a, mut b, mut c) = (perfil("x"), perfil("y"), perfil("z"));
-        a.account = "b".to_string();
-        b.account = "a".to_string();
-        c.account = "b".to_string();
-        assert_eq!(contas_com_pasta(&[a, b, c]), vec!["a", "b"]);
     }
 }

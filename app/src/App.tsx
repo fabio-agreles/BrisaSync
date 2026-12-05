@@ -705,7 +705,14 @@ export default function App() {
           }}
           footer={
             <>
-              <button className="btn ghost" onClick={() => setExitRequest(null)}>
+              <button
+                className="btn ghost"
+                onClick={() => {
+                  // Igual a fechar a pergunta: nada é interrompido.
+                  setExitRequest(null);
+                  if (exitRequest.hidden) void api.hideWindow();
+                }}
+              >
                 {tr("Cancelar")}
               </button>
               <button

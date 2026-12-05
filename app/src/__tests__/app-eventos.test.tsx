@@ -15,10 +15,13 @@ vi.mock("../lib/bridge", () => ({
     handlers.set(event, handler);
     return () => handlers.delete(event);
   },
-  errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
+  errorMessage: (e: unknown) =>
+    e instanceof Error ? e.message : ((e as { message?: string })?.message ?? String(e)),
+  errorCode: (e: unknown) => (e as { code?: string } | null)?.code,
 }));
 
 import App from "../App";
+import { useEngineStatus } from "../hooks/useEngineStatus";
 import { useProfiles } from "../hooks/useProfiles";
 
 const AJUSTES = {
@@ -279,5 +282,40 @@ describe("useProfiles.updateProfile", () => {
       await result.current.updateProfile({ ...p, enabled: false, remotePath: "x" });
     });
     expect(notify).toHaveBeenLastCalledWith("Alterações salvas.", "ok");
+  });
+});
+
+describe("pasta já sincronizando (pasta_sincronizando)", () => {
+  const ocupada = { code: "pasta_sincronizando", message: "Essa pasta já está sincronizando." };
+
+  it("syncProfile avisa como info, sem dizer que iniciou", async () => {
+    const notify = vi.fn();
+    const { result } = renderHook(() => useProfiles(notify, vi.fn()));
+    api.startSync.mockRejectedValueOnce(ocupada);
+    await act(async () => {
+      await result.current.syncProfile("p1");
+    });
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith(ocupada.message, "info");
+  });
+
+  it("syncAll só com pastas ocupadas avisa como info; com alguma iniciada, diz que iniciou", async () => {
+    const notify = vi.fn();
+    const perfis = [perfil("p1"), perfil("p2")];
+    const { result } = renderHook(() => useEngineStatus(perfis, notify));
+    api.startSync.mockRejectedValue(ocupada);
+    await act(async () => {
+      await result.current.syncAll();
+    });
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenLastCalledWith(ocupada.message, "info");
+
+    notify.mockClear();
+    api.startSync.mockReset();
+    api.startSync.mockRejectedValueOnce(ocupada).mockResolvedValueOnce(SNAP);
+    await act(async () => {
+      await result.current.syncAll();
+    });
+    expect(notify).toHaveBeenCalledWith("Sincronização iniciada.", "ok");
   });
 });

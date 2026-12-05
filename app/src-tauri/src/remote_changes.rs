@@ -823,7 +823,7 @@ fn refresh_token_do_conf(config: &Value) -> Option<String> {
 /// Grava o token renovado da conta no `rclone.conf` (mesma chamada do reparo
 /// das contas OneDrive, só que sem mexer nos outros parâmetros).
 async fn gravar_token_no_conf(state: &AppState, conta: &str, token: &Value) -> bool {
-    state
+    match state
         .rclone
         .call(
             "config/update",
@@ -835,7 +835,13 @@ async fn gravar_token_no_conf(state: &AppState, conta: &str, token: &Value) -> b
             Duration::from_secs(30),
         )
         .await
-        .is_ok()
+    {
+        Ok(_) => true,
+        Err(erro) => {
+            eprintln!("remote_changes: não foi possível gravar o token de {conta}: {erro}");
+            false
+        }
+    }
 }
 
 fn extract_access_token(config: &Value) -> Option<String> {

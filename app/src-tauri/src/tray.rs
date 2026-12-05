@@ -226,7 +226,7 @@ pub fn pedir_saida(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         let ativo = {
             let estado = app.state::<crate::state::AppState>();
-            !estado.running_job_ids().await.is_empty()
+            !estado.pastas_em_andamento().await.is_empty()
         };
         if !ativo {
             app.exit(0);
