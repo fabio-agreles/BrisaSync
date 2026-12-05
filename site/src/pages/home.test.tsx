@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { LANG_KEY, LangProvider } from "@/i18n";
-import { PACKAGES, VERSION } from "@/lib/release";
+import { PACKAGES, PKGBUILD_URL, VERSION } from "@/lib/release";
 import { findLeaks, visibleTexts } from "@/test/leaks";
 import Home from "./home";
 
@@ -53,15 +53,26 @@ async function pick(c: ReturnType<typeof render>, os: "linux" | "windows", id: s
 }
 
 describe("Home em português", () => {
-  it("mostra a rc.1, sem 'beta', e a linha do Arch com makepkg", async () => {
+  it("mostra a rc.1, sem 'beta', e o card do Arch com o .pkg.tar.zst e pacman -U", async () => {
     const c = renderHome("pt");
     expect(c.container.textContent).toContain(VERSION);
     expect(c.container.textContent ?? "").not.toMatch(/beta/i);
     expect(c.container.textContent).toContain("Arch, Manjaro, EndeavourOS");
     await pick(c, "linux", "arch");
-    await waitFor(() => expect(c.container.textContent).toContain("makepkg -si"));
-    expect(c.getByTestId("button-download-file").textContent).toContain("Ver PKGBUILD");
-    expect(c.getByTestId("button-download-file").hasAttribute("download")).toBe(false);
+    await waitFor(() => expect(c.container.textContent).toContain("sudo pacman -U ./brisasync-1.2.0rc1-1-x86_64.pkg.tar.zst"));
+    expect(c.container.textContent).not.toContain("makepkg");
+    const btn = c.getByTestId("button-download-file");
+    expect(btn.getAttribute("href")?.endsWith(".pkg.tar.zst")).toBe(true);
+    expect(btn.textContent).toContain("Baixar .pkg.tar.zst");
+    expect(c.getByTestId("button-pkg-arch").textContent).toContain("Arch");
+    expect(c.getByTestId("button-pkg-arch").textContent).not.toContain("PKGBUILD");
+    const link = c.getByTestId("link-pkgbuild");
+    expect(link.getAttribute("href")).toBe(PKGBUILD_URL);
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(link.textContent).toContain("Ver PKGBUILD");
+    fireEvent.click(c.getByTestId("button-pkg-deb"));
+    await waitFor(() => expect(c.queryByTestId("link-pkgbuild")).toBeNull());
   });
 
   it("o botão de download aponta para o href do pacote escolhido", async () => {
@@ -93,11 +104,25 @@ describe("Home em inglês", () => {
     for (const p of PACKAGES) await pick(c, p.os, p.id);
     expect(c.getByTestId("button-download-file").textContent).toContain("Download");
   });
+
+  it("card do Arch em EN: .pkg.tar.zst, pacman -U e link View PKGBUILD", async () => {
+    const c = renderHome("en");
+    await pick(c, "linux", "arch");
+    await waitFor(() => expect(c.container.textContent).toContain("sudo pacman -U ./brisasync-1.2.0rc1-1-x86_64.pkg.tar.zst"));
+    const btn = c.getByTestId("button-download-file");
+    expect(btn.getAttribute("href")?.endsWith(".pkg.tar.zst")).toBe(true);
+    expect(btn.textContent).toContain("Download .pkg.tar.zst");
+    const link = c.getByTestId("link-pkgbuild");
+    expect(link.getAttribute("href")).toBe(PKGBUILD_URL);
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(link.textContent).toContain("View PKGBUILD");
+    expect(c.container.textContent).not.toContain("Ver PKGBUILD");
+  });
 });
 
 // Texts allowed to be identical in PT and EN on this page (on top of the shared brand list):
 // hints made of distro names, package names and file names that are not UI text.
-const HOME_SAME_IN_BOTH = ["Arch (PKGBUILD)", "Debian, Ubuntu, Linux Mint, Pop!_OS", "Fedora, openSUSE, RHEL", "Arch, Manjaro, EndeavourOS", "node_modules"];
+const HOME_SAME_IN_BOTH = ["Arch", "Debian, Ubuntu, Linux Mint, Pop!_OS", "Fedora, openSUSE, RHEL", "Arch, Manjaro, EndeavourOS", "node_modules"];
 
 describe("Home PT x EN", () => {
   it("nenhum texto visível em EN é idêntico ao de PT (fora da lista de marcas)", () => {

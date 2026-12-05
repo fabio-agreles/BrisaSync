@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PACKAGES, RELEASE_BASE, VERSION, formatSize, rpmVersion } from "./release";
+import { PACKAGES, PKGBUILD_URL, RELEASE_BASE, VERSION, archVersion, formatSize, rpmVersion } from "./release";
 
 describe("release", () => {
   it("converte a versão para o formato rpm", () => {
@@ -21,13 +21,24 @@ describe("release", () => {
     expect(f("flatpak")).toBe("BrisaSync-v1.2.0-rc.1-x86_64.flatpak");
     expect(f("appimage")).toBe("BrisaSync_1.2.0-rc.1_amd64.AppImage");
   });
-  it("arch aponta para o PKGBUILD e usa makepkg", () => {
-    const arch = PACKAGES.find((p) => p.id === "arch")!;
-    expect(arch.href).toBe("https://github.com/fabio-agreles/BrisaSync/blob/main/packaging/arch/PKGBUILD");
-    expect(arch.cmd).toContain("makepkg -si");
+  it("archVersion converte a versão para o pkgver do PKGBUILD", () => {
+    expect(archVersion("1.2.0-rc.1")).toBe("1.2.0rc1");
+    expect(archVersion("1.2.0")).toBe("1.2.0");
+    expect(archVersion("1.3.0-rc.12")).toBe("1.3.0rc12");
   });
-  it("os demais href começam por RELEASE_BASE", () => {
-    for (const p of PACKAGES.filter((p) => p.id !== "arch")) expect(p.href.startsWith(RELEASE_BASE)).toBe(true);
+  it("arch aponta para o pacote pré-construído e usa pacman -U", () => {
+    const arch = PACKAGES.find((p) => p.id === "arch")!;
+    expect(arch.file).toBe("brisasync-1.2.0rc1-1-x86_64.pkg.tar.zst");
+    expect(arch.href).toBe("https://github.com/fabio-agreles/BrisaSync/releases/download/v1.2.0-rc.1/brisasync-1.2.0rc1-1-x86_64.pkg.tar.zst");
+    expect(arch.href.endsWith(".pkg.tar.zst")).toBe(true);
+    expect(arch.cmd).toBe("cd ~/Downloads && sudo pacman -U ./brisasync-1.2.0rc1-1-x86_64.pkg.tar.zst");
+    expect(arch.cmd).not.toContain("makepkg");
+  });
+  it("PKGBUILD_URL fica como link secundário", () => {
+    expect(PKGBUILD_URL).toBe("https://github.com/fabio-agreles/BrisaSync/blob/main/packaging/arch/PKGBUILD");
+  });
+  it("todos os href começam por RELEASE_BASE", () => {
+    for (const p of PACKAGES) expect(p.href.startsWith(RELEASE_BASE)).toBe(true);
   });
   it("tamanhos e comando do exe", () => {
     expect(PACKAGES.map((p) => p.sizeMB)).toEqual([23.6, 34.2, 34.2, 26.5, 24.1, 109.1]);

@@ -39,7 +39,7 @@ import { Link } from "wouter";
 import { usePageMeta } from "@/lib/page-meta";
 import { useLang, useT } from "@/i18n";
 import { homeDict } from "@/i18n/home";
-import { PACKAGES, VERSION, formatSize, type Pkg } from "@/lib/release";
+import { PACKAGES, PKGBUILD_URL, VERSION, formatSize, type Pkg } from "@/lib/release";
 import { LangSwitch } from "@/components/lang-switch";
 import { SiGoogledrive, SiDropbox, SiNextcloud, SiLinux } from "react-icons/si";
 import { FaWindows } from "react-icons/fa";
@@ -740,11 +740,16 @@ function Downloads() {
                 <motion.div key={pkg.id} initial={{ opacity: 0, x: 12 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -12 }} transition={{ duration: 0.3, ease }}>
                   <div className="font-mono text-[11px] uppercase tracking-[0.2em] text-[hsl(var(--muted-foreground))]">{t.dl_file}</div>
                   <div className="mt-2 break-all font-mono text-sm" data-testid="text-filename">{pkg.file}</div>
-                  <div className="mt-1 text-sm text-[hsl(var(--muted-foreground))]">{isArch ? `${t.dl_arch_meta} · ${formatSize(pkg.sizeMB, lang)}` : `${formatSize(pkg.sizeMB, lang)} · x86_64`}</div>
+                  <div className="mt-1 text-sm text-[hsl(var(--muted-foreground))]">{`${formatSize(pkg.sizeMB, lang)} · x86_64`}</div>
                   <a href={pkg.href} className="group mt-6 inline-flex w-full items-center justify-center gap-2.5 rounded-2xl bg-[hsl(var(--primary))] px-6 py-4 font-medium text-[hsl(var(--primary-foreground))] shadow-[0_16px_40px_-16px_hsl(229_82%_50%/0.8)] transition hover:-translate-y-0.5 hover:bg-[hsl(229_82%_52%)] active:translate-y-0 active:scale-[0.98]" data-testid="button-download-file">
-                    <Download className="h-[18px] w-[18px] transition-transform group-hover:translate-y-0.5" /> {isArch ? t.dl_view_pkgbuild : <>{t.dl_btn} {txt[pkg.id].label}</>}
+                    <Download className="h-[18px] w-[18px] transition-transform group-hover:translate-y-0.5" /> <>{t.dl_btn} {isArch ? ".pkg.tar.zst" : txt[pkg.id].label}</>
                   </a>
                   {pkg.cmd && <CopyCmd cmd={pkg.cmd} />}
+                  {isArch && (
+                    <a href={PKGBUILD_URL} target="_blank" rel="noopener noreferrer" className="mt-4 flex w-fit items-center gap-1.5 text-sm text-[hsl(var(--muted-foreground))] underline-offset-4 hover:text-[hsl(var(--foreground))] hover:underline" data-testid="link-pkgbuild">
+                      {t.dl_view_pkgbuild} <ArrowUpRight className="h-3.5 w-3.5" />
+                    </a>
+                  )}
                   <a href={`${GH}/releases`} target="_blank" rel="noreferrer" className="mt-5 inline-flex items-center gap-1.5 text-sm text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]" data-testid="link-all-releases">
                     {t.dl_all} <ArrowUpRight className="h-3.5 w-3.5" />
                   </a>
