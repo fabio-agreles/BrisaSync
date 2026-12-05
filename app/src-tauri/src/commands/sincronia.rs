@@ -33,6 +33,23 @@ impl LadoVazio {
             }
         }
     }
+
+    pub(crate) fn mensagem_en(self) -> &'static str {
+        match self {
+            Self::Nuvem => {
+                "the cloud folder is empty and the local one has files: syncing now would delete \
+                 everything on the computer. Nothing was deleted. Check the cloud folder (the \
+                 Drive trash keeps what left it); if the empty folder is intentional, click this \
+                 error and choose Resync."
+            }
+            Self::Local => {
+                "the local folder is empty and the cloud one has files: syncing now would delete \
+                 everything in the cloud. Nothing was deleted. Recreate the local folder if it \
+                 vanished by accident; if the empty folder is intentional, click this error and \
+                 choose Resync."
+            }
+        }
+    }
 }
 
 /// Decide se a rodada precisa ser barrada.
@@ -820,7 +837,12 @@ pub(super) async fn start_profile_inner(
     let job_id = response
         .get("jobid")
         .and_then(Value::as_u64)
-        .ok_or_else(|| AppError::new("o rclone não retornou um identificador de tarefa"))?;
+        .ok_or_else(|| {
+            AppError::new(crate::idioma::texto(
+                "o rclone não retornou um identificador de tarefa",
+                "rclone did not return a job identifier",
+            ))
+        })?;
 
     registrar_ou_parar(
         state,
@@ -889,10 +911,18 @@ async fn perfil_pronto_para_rodar(state: &AppState, id: &str) -> AppResult<Profi
         .iter()
         .find(|profile| profile.id == id)
         .cloned()
-        .ok_or_else(|| AppError::new("pasta não encontrada"))?;
+        .ok_or_else(|| {
+            AppError::new(crate::idioma::texto(
+                "pasta não encontrada",
+                "folder not found",
+            ))
+        })?;
 
     if !profile.enabled {
-        return Err(AppError::new("esta pasta está desativada"));
+        return Err(AppError::new(crate::idioma::texto(
+            "esta pasta está desativada",
+            "this folder is turned off",
+        )));
     }
     Ok(profile)
 }
@@ -926,9 +956,15 @@ pub(crate) fn pasta_local_disponivel(caminho: &Path, ja_sincronizou: bool) -> Ap
         )));
     }
     std::fs::create_dir_all(caminho).map_err(|error| {
-        AppError::new(format!(
-            "não foi possível preparar a pasta local {}: {error}",
-            caminho.display()
+        AppError::new(crate::idioma::escolhe(
+            format!(
+                "não foi possível preparar a pasta local {}: {error}",
+                caminho.display()
+            ),
+            format!(
+                "could not prepare the local folder {}: {error}",
+                caminho.display()
+            ),
         ))
     })
 }
@@ -1320,7 +1356,10 @@ async fn conferir_lados(
             })?
     };
     if let Some(lado) = bloqueio_por_lado_vazio(resync, remotos == 0, locais == 0) {
-        return Err(AppError::new(lado.mensagem()));
+        return Err(AppError::new(crate::idioma::texto(
+            lado.mensagem(),
+            lado.mensagem_en(),
+        )));
     }
     if resync && remotos == 0 && locais > 0 {
         state

@@ -414,7 +414,11 @@ async fn ler_tarefa(state: &AppState, job_id: u64) -> Option<Resultado> {
             Some(Resultado {
                 finished: true,
                 success: false,
-                error: "não foi possível consultar o estado da tarefa".to_string(),
+                error: crate::idioma::texto(
+                    "não foi possível consultar o estado da tarefa",
+                    "could not check the job status",
+                )
+                .to_string(),
                 moved: true,
                 log: String::new(),
             })
