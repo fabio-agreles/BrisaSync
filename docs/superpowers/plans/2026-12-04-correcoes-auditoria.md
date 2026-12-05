@@ -370,7 +370,7 @@ Legenda: **C** = confirmado no código; **C-lógica** = caminho confirmado, ocor
 - [ ] **Passo 4:** `npx vitest run && npm run i18n:check` → PASSA.
 - [ ] **Passo 5:** commit `telas: estado coerente, confirmações e toasts só após o salvamento`.
 
-### Tarefa 13 (após T1–T12): mensagens de erro do backend em inglês (B13)
+### Task 13: (após T1–T12): mensagens de erro do backend em inglês (B13)
 
 **Arquivos:** todos os `AppError::new("…")` com texto fixo em `app/src-tauri/src/commands/*.rs` e `monitor/mod.rs` (sozinha nesta onda — toca muitos arquivos).
 - [ ] **Passo 1:** teste `nenhum_apperror_fixo`: script de teste (Rust `#[test]` que lê os fontes com `include_str!`) falha se houver `AppError::new("` seguido de literal sem passar por `idioma::`; lista de exceções vazia.
