@@ -1651,8 +1651,6 @@ pub(crate) fn lixeira_local_do_perfil(dir: &Path, profile_id: &str) -> Option<Pa
 /// Pasta removida do app: apaga a lixeira dela inteira, na nuvem
 /// (`.brisasync-lixeira/<id>`) e no disco (`lixeira/<id>`). Sem a pasta
 /// cadastrada nada mais a podaria. Melhor-esforço: falha só vira log.
-// Chamada pelo `delete_profile` (tarefa paralela); tirar o `allow` na junção.
-#[allow(dead_code)]
 pub(crate) async fn podar_lixeira_inteira(state: &AppState, conta: &str, profile_id: &str) {
     if let Some(parametros) = parametros_da_poda_inteira(conta, profile_id) {
         let resposta = match state.rclone.ensure().await {
