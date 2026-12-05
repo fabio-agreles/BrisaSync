@@ -301,6 +301,22 @@ impl AppState {
         }
     }
 
+    /// Registra a tarefa. Se já havia um registro PENDENTE com o mesmo id mas de
+    /// outra geração do daemon, ele é órfão (o id foi reaproveitado por um
+    /// daemon novo): sai do mapa e é devolvido para quem chama dar o desfecho
+    /// dele, em vez de ser substituído em silêncio.
+    pub async fn registrar_job(&self, job_id: u64, record: JobRecord) -> Option<JobRecord> {
+        let mut jobs = self.jobs.lock().await;
+        let orfao = match jobs.get(&job_id) {
+            Some(antigo) if !antigo.done && antigo.geracao != record.geracao => {
+                jobs.remove(&job_id)
+            }
+            _ => None,
+        };
+        jobs.insert(job_id, record);
+        orfao
+    }
+
     /// Mantém apenas as `keep` tarefas concluídas mais recentes.
     pub async fn prune_jobs(&self, keep: usize) {
         let mut jobs = self.jobs.lock().await;
@@ -786,6 +802,44 @@ mod tests {
         // Conclusão normal do monitor continua valendo.
         assert!(state.concluir_job(2, None).await);
         assert!(!state.concluir_job(99, None).await);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn id_reaproveitado_devolve_o_orfao_pendente() {
+        let dir = pasta_temporaria("id-reaproveitado");
+        let state = AppState::load(dir.clone());
+        let registro = |perfil: &str, geracao: u64, done: bool| JobRecord {
+            profile_id: perfil.to_string(),
+            profile_name: perfil.to_string(),
+            started_at: 0,
+            resync: false,
+            done,
+            misses: 0,
+            manual: false,
+            filtros: String::new(),
+            escritas_locais: None,
+            parada_pedida: false,
+            geracao,
+            alvo: ("c:".to_string(), "/x".to_string()),
+        };
+        assert!(state
+            .registrar_job(7, registro("a", 1, false))
+            .await
+            .is_none());
+        // Mesma geração ou registro já concluído: nada a devolver.
+        assert!(state
+            .registrar_job(7, registro("a", 1, false))
+            .await
+            .is_none());
+        let orfao = state.registrar_job(7, registro("b", 2, false)).await;
+        assert_eq!(orfao.map(|r| r.profile_id), Some("a".to_string()));
+        assert_eq!(state.jobs.lock().await[&7].profile_id, "b");
+        state.mark_job_done(7).await;
+        assert!(state
+            .registrar_job(7, registro("c", 3, false))
+            .await
+            .is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

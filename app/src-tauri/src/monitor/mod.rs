@@ -135,6 +135,8 @@ fn reservar_faxina(trava: &std::sync::Mutex<Option<u64>>, agora_ms: u64) -> bool
 /// para não atrasar o monitor.
 async fn manutencao_diaria(app: &AppHandle, state: &AppState) {
     let agora = now_ms();
+    // A vaga do dia é reservada antes de rodar: melhor-esforço, e uma falha só
+    // é repetida no dia seguinte (ou ao reabrir o app).
     if reservar_faxina(&ULTIMA_FAXINA_LOCAL, agora) {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
@@ -266,39 +268,46 @@ async fn reconciliar_jobs_orfaos(app: &AppHandle, state: &AppState, geracao_atua
     }
     for (job_id, record) in pendentes {
         state.mark_job_done(job_id).await;
-        // O app já tinha pedido a parada: o daemon ter caído só a confirma.
-        if record.parada_pedida {
-            continue;
-        }
-        {
-            let mut profiles = state.profiles.lock().await;
-            if let Some(profile) = profiles.iter_mut().find(|p| p.id == record.profile_id) {
-                profile.last_error = Some(
-                    crate::idioma::texto(
-                        "o motor de sincronização parou no meio da sincronização",
-                        "the sync engine stopped mid-sync",
-                    )
-                    .to_string(),
-                );
-            }
-            if let Err(erro) = state.save_profiles(&profiles) {
-                eprintln!("monitor: não foi possível salvar as pastas: {erro}");
-            }
-        }
-        state
-            .push_activity(
-                "error",
-                crate::idioma::texto("Sincronização interrompida", "Sync interrupted"),
-                crate::idioma::texto(
-                    "o motor parou antes de terminar; será tentada de novo",
-                    "the engine stopped before finishing; it will be retried",
-                ),
-                Some(&record.profile_id),
-            )
-            .await;
+        desfecho_de_orfao(state, &record).await;
     }
     let _ = app.emit("sync://changed", ());
     let _ = app.emit("sync://snapshot", snapshot(state).await);
+}
+
+/// O que acontece com a pasta de uma tarefa órfã (daemon trocado ou caído):
+/// grava o erro nela e registra na atividade. Quem chama já a deu como
+/// concluída (ou a tirou do mapa).
+pub(crate) async fn desfecho_de_orfao(state: &AppState, record: &JobRecord) {
+    // O app já tinha pedido a parada: o daemon ter caído só a confirma.
+    if record.parada_pedida {
+        return;
+    }
+    {
+        let mut profiles = state.profiles.lock().await;
+        if let Some(profile) = profiles.iter_mut().find(|p| p.id == record.profile_id) {
+            profile.last_error = Some(
+                crate::idioma::texto(
+                    "o motor de sincronização parou no meio da sincronização",
+                    "the sync engine stopped mid-sync",
+                )
+                .to_string(),
+            );
+        }
+        if let Err(erro) = state.save_profiles(&profiles) {
+            eprintln!("monitor: não foi possível salvar as pastas: {erro}");
+        }
+    }
+    state
+        .push_activity(
+            "error",
+            crate::idioma::texto("Sincronização interrompida", "Sync interrupted"),
+            crate::idioma::texto(
+                "o motor parou antes de terminar; será tentada de novo",
+                "the engine stopped before finishing; it will be retried",
+            ),
+            Some(&record.profile_id),
+        )
+        .await;
 }
 
 /// Tarefas cuja parada o rclone ainda não confirmou: repete o pedido. Quando

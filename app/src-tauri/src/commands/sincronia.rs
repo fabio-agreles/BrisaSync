@@ -734,7 +734,11 @@ pub(crate) async fn registrar_ou_parar(
     job_id: u64,
     record: JobRecord,
 ) -> AppResult<()> {
-    state.jobs.lock().await.insert(job_id, record);
+    // Id reaproveitado por um daemon novo antes de o monitor reconciliar o
+    // registro antigo: dá o desfecho dele agora, em vez de perdê-lo.
+    if let Some(orfao) = state.registrar_job(job_id, record).await {
+        crate::monitor::desfecho_de_orfao(state, &orfao).await;
+    }
     if state.paused.load(Ordering::SeqCst) {
         // Sem confirmação do daemon a tarefa segue pendente (e visível); o
         // monitor insiste na parada.
@@ -2155,6 +2159,18 @@ mod tests {
         assert!(bwlimit_valido("100") && bwlimit_valido(".5k"));
         assert!(!bwlimit_valido("abc") && !bwlimit_valido("5MM") && !bwlimit_valido("-1M"));
         assert!(!bwlimit_valido("M") && !bwlimit_valido(".") && !bwlimit_valido("1.2.3"));
+    }
+
+    #[test]
+    fn poda_de_envios_pede_arquivos_com_mais_de_30_dias() {
+        assert_eq!(
+            super::parametros_da_poda_de_envios("conta"),
+            serde_json::json!({
+                "fs": "conta:",
+                "remote": ".brisasync-lixeira/envios",
+                "_filter": { "MinAge": "30d" }
+            })
+        );
     }
 
     #[tokio::test]
