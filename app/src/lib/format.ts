@@ -4,8 +4,10 @@ const UNITS = ["B", "KB", "MB", "GB", "TB"];
 
 export function formatBytes(value: number, digits = 1): string {
   if (!Number.isFinite(value) || value <= 0) return "0 B";
+  // Valores abaixo de 1 byte viram "1 B" (expoente nunca negativo).
+  if (value < 1) return "1 B";
   const exponent = Math.min(
-    Math.floor(Math.log(value) / Math.log(1024)),
+    Math.max(0, Math.floor(Math.log(value) / Math.log(1024))),
     UNITS.length - 1,
   );
   const scaled = value / 1024 ** exponent;
@@ -24,8 +26,9 @@ export function formatSpeed(value: number): string {
 export function formatEta(seconds: number | null): string {
   if (seconds === null || !Number.isFinite(seconds) || seconds <= 0) return "—";
   if (seconds < 60) return `${Math.ceil(seconds)} s`;
-  const minutes = Math.floor(seconds / 60);
-  const rest = Math.round(seconds % 60);
+  const total = Math.round(seconds);
+  const minutes = Math.floor(total / 60);
+  const rest = total % 60;
   if (minutes < 60) return `${minutes} min ${rest} s`;
   const hours = Math.floor(minutes / 60);
   return `${hours} h ${minutes % 60} min`;
