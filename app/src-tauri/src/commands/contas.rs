@@ -181,6 +181,29 @@ pub(crate) fn escolher_nome_da_conta(
     Ok(candidato)
 }
 
+/// Pega a trava de conexão sem esperar: outra autorização aberta (que pode
+/// durar minutos) não deve deixar este pedido pendurado em silêncio.
+fn trava_de_conexao(trava: &tokio::sync::Mutex<()>) -> AppResult<tokio::sync::MutexGuard<'_, ()>> {
+    trava.try_lock().map_err(|_| {
+        AppError::new(crate::idioma::texto(
+            "já existe uma conexão de conta em andamento; conclua ou cancele a autorização aberta",
+            "an account connection is already in progress; finish or cancel the open authorization",
+        ))
+    })
+}
+
+/// Nomes de todos os remotes do `rclone.conf` e quantas contas já existem do
+/// provedor (base do nome automático).
+async fn nomes_e_contagem(state: &AppState, provider: &str) -> AppResult<(Vec<String>, usize)> {
+    let dump = dump_da_configuracao(state).await?;
+    let todos: Vec<String> = dump.keys().cloned().collect();
+    let do_provedor = contas_do_dump(dump)
+        .iter()
+        .filter(|account| account.provider == provider)
+        .count();
+    Ok((todos, do_provedor))
+}
+
 #[tauri::command]
 pub async fn connect_account(
     app: AppHandle,
@@ -201,18 +224,13 @@ pub async fn connect_account(
     // Uma conexão por vez: o nome da conta é escolhido antes da autorização (que
     // pode levar minutos) e a trava impede que duas conexões disputem o mesmo
     // nome ou o mesmo navegador.
-    let _conexao = state.conexao.lock().await;
+    let _conexao = trava_de_conexao(&state.conexao)?;
 
     state.rclone.ensure().await?;
 
     // A colisão de nome vale contra TODOS os remotes do rclone.conf (inclusive
     // s3, crypt…): `config/create` com nome repetido sobrescreveria o remote.
-    let dump = dump_da_configuracao(&state).await?;
-    let todos: Vec<String> = dump.keys().cloned().collect();
-    let do_provedor = contas_do_dump(dump)
-        .iter()
-        .filter(|account| account.provider == provider)
-        .count();
+    let (todos, do_provedor) = nomes_e_contagem(&state, &provider).await?;
     // Só para recusar cedo um nome digitado que já existe; o nome definitivo sai
     // de novo, com o dump fresco, logo antes do `config/create`.
     escolher_nome_da_conta(provider_label(&provider), name.trim(), do_provedor, &todos)?;
@@ -307,12 +325,7 @@ pub async fn connect_account(
     // A autorização demora: o `rclone.conf` pode ter mudado desde a primeira
     // leitura. Relê e refaz a escolha — `config/create` com nome em uso
     // sobrescreveria o remote de outra conta.
-    let dump = dump_da_configuracao(&state).await?;
-    let todos: Vec<String> = dump.keys().cloned().collect();
-    let do_provedor = contas_do_dump(dump)
-        .iter()
-        .filter(|account| account.provider == provider)
-        .count();
+    let (todos, do_provedor) = nomes_e_contagem(&state, &provider).await?;
     let account_name =
         escolher_nome_da_conta(provider_label(&provider), name.trim(), do_provedor, &todos)?;
 
@@ -341,14 +354,17 @@ pub async fn connect_account(
         // o pularia e a conta apareceria quebrada na lista.
         if let Err(error) = completar_onedrive(&state, &account_name).await {
             eprintln!("onedrive: não foi possível concluir a configuração: {error}");
-            let _ = state
+            if let Err(erro) = state
                 .rclone
                 .call(
                     "config/delete",
                     json!({ "name": account_name }),
                     Duration::from_secs(20),
                 )
-                .await;
+                .await
+            {
+                eprintln!("onedrive: não foi possível remover o remote incompleto: {erro}");
+            }
             return Err(AppError::new(crate::idioma::texto(
                 "a conta foi autorizada, mas não foi possível descobrir qual drive usar. Tente conectar de novo.",
                 "the account was authorized, but the drive to use could not be determined. Try connecting again.",
@@ -992,7 +1008,7 @@ pub(super) fn resposta_para(opcao: &Value) -> Option<String> {
 mod tests {
     use super::{
         endereco_local, escolher_nome_da_conta, listagens_da_conta, normalizar_url_nextcloud,
-        precisa_reparo,
+        precisa_reparo, trava_de_conexao,
     };
     use serde_json::json;
 
@@ -1072,6 +1088,15 @@ mod tests {
         }
         assert!(normalizar_url_nextcloud("http://localhost:8080", "ana").is_ok());
         assert!(normalizar_url_nextcloud("http://[::1]:8080/nc", "ana").is_ok());
+    }
+
+    #[test]
+    fn segunda_conexao_e_recusada_sem_esperar() {
+        let trava = tokio::sync::Mutex::new(());
+        let primeira = trava_de_conexao(&trava).expect("livre");
+        assert!(trava_de_conexao(&trava).is_err());
+        drop(primeira);
+        assert!(trava_de_conexao(&trava).is_ok());
     }
 
     #[test]
