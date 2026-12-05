@@ -778,7 +778,9 @@ const EN: Record<string, string> = {
   "A cópia descartada fica na lixeira do provedor, não nesta tela.":
     "The discarded copy is kept in the provider's trash, not on this screen.",
   "•••••••• (salvo)": "•••••••• (saved)",
-  "Apagar credenciais": "Delete credentials",
+  "Apagar credenciais": "Remove credentials",
+  "Para apagar as credenciais, use \"Apagar credenciais\".":
+    "To remove the credentials, use \"Remove credentials\".",
   "Credenciais apagadas.": "Credentials deleted.",
 };
 

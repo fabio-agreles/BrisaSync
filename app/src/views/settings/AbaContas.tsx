@@ -17,7 +17,7 @@ export function AbaContas({
   settings: SettingsModel;
   engine: EngineStatus | null;
   accounts: Account[];
-  onUpdate: (patch: Partial<SettingsModel>) => Promise<boolean> | void;
+  onUpdate: (patch: Partial<SettingsModel>) => Promise<boolean>;
   onAddAccount: () => void;
   notify: (message: string, kind?: "info" | "ok" | "error") => void;
 }) {
@@ -69,20 +69,20 @@ export function AbaContas({
   // Só dá o aviso depois que o backend confirmou. Como o segredo nunca volta do
   // Rust, "campo vazio + flag ligada" significa "manter o gravado".
   const gravar = async (id: string, segredo: string, mantem: boolean) => {
-    const salvou = await Promise.resolve(
-      onUpdate({
-        driveClientId: id,
-        driveClientSecret: segredo,
-        driveSecretSalvo: Boolean(segredo) || mantem,
-      }),
-    );
-    if (salvou === false) return;
+    const salvou = await onUpdate({
+      driveClientId: id,
+      driveClientSecret: segredo,
+      driveSecretSalvo: Boolean(segredo) || mantem,
+    });
+    if (salvou !== true) return false;
+    // O segredo digitado não fica no estado: o campo volta a mostrar "(salvo)".
+    setClientSecret("");
     if (id) {
       notify(
         t("Credenciais salvas. As contas conectadas agora precisam ser autorizadas de novo."),
         "ok",
       );
-      return;
+      return true;
     }
     // Apagou: a mensagem diz o projeto que de fato vale agora, lido do backend.
     let fonte: "usuario" | "brisasync" | "rclone" | null = null;
@@ -99,12 +99,20 @@ export function AbaContas({
           : t("Credenciais apagadas."),
       "ok",
     );
+    return true;
   };
 
   const salvarCredenciais = () => {
     const id = clientId.trim();
     const segredo = clientSecret.trim();
     const mantem = Boolean(settings.driveSecretSalvo) && !segredo && Boolean(id);
+    if (!id && !segredo) {
+      // Apagar é um gesto próprio: campo em branco + Salvar não tira nada do lugar.
+      if (settings.driveClientId || settings.driveSecretSalvo) {
+        notify(t("Para apagar as credenciais, use \"Apagar credenciais\"."), "error");
+      }
+      return;
+    }
     // Segredo vazio só é aceito quando já há um gravado para manter.
     if (!id !== !(segredo || mantem)) {
       notify(
@@ -121,9 +129,9 @@ export function AbaContas({
   };
 
   const apagarCredenciais = () => {
-    setClientId("");
-    setClientSecret("");
-    void gravar("", "", false);
+    void gravar("", "", false).then((apagou) => {
+      if (apagou) setClientId("");
+    });
   };
 
   return (
