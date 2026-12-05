@@ -1124,13 +1124,15 @@ pub(crate) fn aplicar_no_disco(pasta: &Path, passos: &[Passo], lixeira: &Path) -
         match passo {
             Passo::Renomear { de, para } => {
                 if let Err(error) = std::fs::rename(pasta.join(de), pasta.join(para)) {
-                    for (de, para) in feitos.iter().rev() {
-                        let _ = std::fs::rename(pasta.join(para), pasta.join(de));
-                    }
-                    return Err(AppError::new(crate::idioma::escolhe(
+                    let mut mensagem = crate::idioma::escolhe(
                         format!("não foi possível renomear \"{de}\": {error}"),
                         format!("could not rename \"{de}\": {error}"),
-                    )));
+                    );
+                    for nota in desfazer_renomeacoes(pasta, &feitos) {
+                        mensagem.push_str(". ");
+                        mensagem.push_str(&nota);
+                    }
+                    return Err(AppError::new(mensagem));
                 }
                 feitos.push((de, para));
             }
@@ -1138,6 +1140,23 @@ pub(crate) fn aplicar_no_disco(pasta: &Path, passos: &[Passo], lixeira: &Path) -
         }
     }
     Ok(())
+}
+
+/// Desfaz as renomeações `feitos` (`(de, para)`), da última para a primeira.
+/// Devolve uma nota para cada uma que não deu para desfazer, para o erro dizer
+/// em que estado a pasta ficou.
+fn desfazer_renomeacoes(pasta: &Path, feitos: &[(&str, &str)]) -> Vec<String> {
+    feitos
+        .iter()
+        .rev()
+        .filter(|(de, para)| std::fs::rename(pasta.join(para), pasta.join(de)).is_err())
+        .map(|(de, para)| {
+            crate::idioma::escolhe(
+                format!("não foi possível desfazer a renomeação de {de} → {para}"),
+                format!("could not undo renaming {de} → {para}"),
+            )
+        })
+        .collect()
 }
 
 /// Repete o plano na nuvem (`fs` é o remoto do perfil, `pasta_rel` a pasta do
@@ -1628,17 +1647,68 @@ mod tests {
 
     #[test]
     fn split_recusa_barra_invertida() {
-        assert!(split_remote("a/..\\x.txt").is_err());
-        assert!(split_remote("C:\\x").is_err());
-        assert!(split_remote("a/../x.txt").is_err());
+        let _guarda = crate::idioma::TRAVA
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::idioma::definir("pt");
+        let par = |a: &str, b: &str| (a.to_string(), b.to_string());
+        // Windows: `\` e letra de unidade viram caminho no disco; recusa.
+        assert!(super::super::separar_remoto("a/..\\x.txt", true).is_err());
+        assert!(super::super::separar_remoto("C:\\x", true).is_err());
+        assert!(super::super::separar_remoto("C:x", true).is_err());
+        assert!(super::super::separar_remoto("Docs/d:x.txt", true).is_err());
+        // Fora do Windows `\` é só um caractere do nome.
         assert_eq!(
-            split_remote("Docs/Sub/a.pdf").unwrap(),
-            ("Docs/Sub".to_string(), "a.pdf".to_string())
+            super::super::separar_remoto("a/..\\x.txt", false).unwrap(),
+            par("a", "..\\x.txt")
         );
         assert_eq!(
-            split_remote("a.pdf").unwrap(),
-            (String::new(), "a.pdf".to_string())
+            super::super::separar_remoto("C:\\x", false).unwrap(),
+            par("", "C:\\x")
         );
+        // Em qualquer sistema: `.`, `..` e nome vazio.
+        for windows in [false, true] {
+            assert!(super::super::separar_remoto("a/../x.txt", windows).is_err());
+            assert!(super::super::separar_remoto("a/./x.txt", windows).is_err());
+            assert!(super::super::separar_remoto("..", windows).is_err());
+            assert!(super::super::separar_remoto("", windows).is_err());
+            assert_eq!(
+                super::super::separar_remoto("Docs/Sub/a.pdf", windows).unwrap(),
+                par("Docs/Sub", "a.pdf")
+            );
+            assert_eq!(
+                super::super::separar_remoto("a.pdf", windows).unwrap(),
+                par("", "a.pdf")
+            );
+        }
+        let erro = super::super::separar_remoto("..", false).unwrap_err();
+        assert_eq!(erro.message, "caminho na nuvem inválido");
+        crate::idioma::definir("en");
+        let erro = super::super::separar_remoto("..", false).unwrap_err();
+        crate::idioma::definir("pt");
+        assert_eq!(erro.message, "invalid cloud path");
+    }
+
+    #[test]
+    fn desfazer_que_falha_vira_nota_no_erro() {
+        let _guarda = crate::idioma::TRAVA
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::idioma::definir("pt");
+        let pasta = pasta_temporaria("desfazer-falha");
+        std::fs::write(pasta.join("b"), b"x").expect("escrever");
+        // `b` volta para `a`; `d` sumiu e não tem como voltar para `c`.
+        let notas = desfazer_renomeacoes(&pasta, &[("a", "b"), ("c", "d")]);
+        assert_eq!(
+            notas,
+            vec!["não foi possível desfazer a renomeação de c → d".to_string()]
+        );
+        assert!(pasta.join("a").is_file());
+        crate::idioma::definir("en");
+        let notas = desfazer_renomeacoes(&pasta, &[("c", "d")]);
+        crate::idioma::definir("pt");
+        assert_eq!(notas, vec!["could not undo renaming c → d".to_string()]);
+        let _ = std::fs::remove_dir_all(&pasta);
     }
 
     #[test]
