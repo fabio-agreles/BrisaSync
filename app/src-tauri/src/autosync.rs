@@ -15,11 +15,16 @@
 //! longa — pede outra rodada. Ainda há uma carência depois da conclusão.
 
 use crate::{
-    commands::start_profile_auto,
+    commands::{regras_de_filtro, start_profile_auto},
+    filtro::Filtro,
     models::{now_ms, Profile},
+    remote_changes::{Alcance, RemoteWatcher},
     state::AppState,
 };
-use notify::{Event, EventKind, RecursiveMode, Watcher};
+use notify::{
+    event::{CreateKind, ModifyKind, RemoveKind, RenameMode},
+    Event, EventKind, RecursiveMode, Watcher,
+};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -27,6 +32,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, Manager};
+use tokio::sync::{mpsc, watch};
 
 /// Cadência do supervisor: alinha watches e decide o que sincronizar.
 const TICK: Duration = Duration::from_millis(800);
@@ -42,6 +48,49 @@ const RETRY_WATCH: Duration = Duration::from_secs(10 * 60);
 /// Eventos guardados por pasta durante uma rodada. Passou disso, a rodada
 /// seguinte acontece de qualquer jeito (não dá para provar que foi só o rclone).
 const MAX_EVENTOS_DURANTE: usize = 2_000;
+/// No Linux, um watch não recursivo por subpasta: o modo recursivo do
+/// `notify` registraria também as pastas que a rodada nem leva
+/// (`node_modules`, excluídas), gastando `fs.inotify.max_user_watches`. Nos
+/// outros sistemas o watch recursivo é um só para a árvore inteira.
+const POR_PASTA: bool = cfg!(target_os = "linux");
+
+/// Uma pasta de perfil que o observador quer acompanhar.
+#[derive(Clone)]
+struct Alvo {
+    profile_id: String,
+    /// As regras de filtro em texto, para saber quando mudaram.
+    chave: String,
+    filtro: Filtro,
+}
+
+/// Uma pasta de perfil observada.
+struct Observada {
+    profile_id: String,
+    /// Regras da rodada: o que elas deixam de fora não acorda a pasta.
+    filtro: Filtro,
+    chave: String,
+    /// Diretórios com watch (no Linux, a raiz e cada subpasta incluída).
+    pastas: HashSet<PathBuf>,
+}
+
+/// Regras calculadas para um perfil e o que as gerou.
+struct FiltroGuardado {
+    origem: String,
+    alvo: Alvo,
+    /// `regras_de_filtro` falhou: o alvo é provisório (observa tudo).
+    falhou_em: Option<Instant>,
+}
+
+impl FiltroGuardado {
+    /// Ainda vale para as entradas `origem`? A falha é tentada de novo
+    /// depois de `RETRY_WATCH`.
+    fn vale_para(&self, origem: &str) -> bool {
+        self.origem == origem
+            && self
+                .falhou_em
+                .is_none_or(|quando| quando.elapsed() < RETRY_WATCH)
+    }
+}
 
 /// Eventos que chegaram enquanto a pasta sincronizava.
 #[derive(Default)]
@@ -58,8 +107,18 @@ struct Shared {
     dirty: Mutex<HashMap<String, Instant>>,
     /// Última tentativa disparada pelo agendador.
     attempted: Mutex<HashMap<String, Instant>>,
-    /// Pastas observadas → perfil dono.
-    watched: Mutex<HashMap<PathBuf, String>>,
+    /// Pastas observadas → perfil dono e as regras dele.
+    watched: Mutex<HashMap<PathBuf, Observada>>,
+    /// Diretórios criados (ou trazidos de fora) numa pasta observada, à espera
+    /// do próximo tique para ganhar watch.
+    novas_pastas: Mutex<HashSet<PathBuf>>,
+    /// Diretórios que saíram da árvore (apagados ou levados embora), à espera
+    /// de `unwatch`: o notify não larga os watches de baixo quando a própria
+    /// raiz é movida.
+    largar: Mutex<HashSet<PathBuf>>,
+    /// Regras calculadas por perfil, com o que as gerou: `regras_de_filtro`
+    /// pode consultar o rclone, então só é chamada de novo quando muda algo.
+    filtros: Mutex<HashMap<String, FiltroGuardado>>,
     /// Pastas que não deu para observar → momento da última tentativa.
     watch_failed: Mutex<HashMap<PathBuf, Instant>>,
     /// Eventos recebidos durante a rodada de cada perfil.
@@ -255,106 +314,397 @@ fn ignored(path: &Path) -> bool {
         || path.components().any(|part| part.as_os_str() == ".git")
 }
 
+/// Caminho relativo à raiz da sincronização, com `/`, como o filtro espera.
+fn relativo(raiz: &Path, caminho: &Path) -> String {
+    caminho
+        .strip_prefix(raiz)
+        .map(|resto| {
+            resto
+                .components()
+                .map(|parte| parte.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/")
+        })
+        .unwrap_or_default()
+}
+
+/// O caminho (relativo, não vazio) fica fora da rodada: ele mesmo ou alguma
+/// pasta acima dele é recusada pelo filtro.
+fn fora_do_filtro(filtro: &Filtro, relativo: &str, pasta: bool) -> bool {
+    let mut acima = 0;
+    while let Some(barra) = relativo[acima..].find('/') {
+        acima += barra;
+        if filtro.exclui_pasta(&relativo[..acima]) {
+            return true;
+        }
+        acima += 1;
+    }
+    if pasta {
+        filtro.exclui_pasta(relativo)
+    } else {
+        filtro.exclui(relativo, false)
+    }
+}
+
+/// O `i`-ésimo caminho do evento deixou a árvore (apagado ou levado embora)?
+fn saiu(kind: &EventKind, i: usize) -> bool {
+    match kind {
+        EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(RenameMode::From)) => true,
+        EventKind::Modify(ModifyKind::Name(RenameMode::Both)) => i == 0,
+        _ => false,
+    }
+}
+
+/// O `i`-ésimo caminho do evento apareceu na árvore (criado ou trazido)?
+fn entrou(kind: &EventKind, i: usize) -> bool {
+    match kind {
+        EventKind::Create(_)
+        | EventKind::Modify(ModifyKind::Name(RenameMode::To | RenameMode::Any)) => true,
+        EventKind::Modify(ModifyKind::Name(RenameMode::Both)) => i == 1,
+        _ => false,
+    }
+}
+
 fn handle_event(shared: &Shared, event: Event) {
     if !relevant(&event) {
         return;
     }
-    let Ok(watched) = shared.watched.lock() else {
+    let Ok(mut watched) = shared.watched.lock() else {
         return;
     };
-    for path in &event.paths {
+    for (i, path) in event.paths.iter().enumerate() {
         if ignored(path) {
             continue;
         }
         // A pasta observada mais específica é a dona do arquivo.
-        let owner = watched
-            .iter()
+        let Some((root, observada)) = watched
+            .iter_mut()
             .filter(|(root, _)| path.starts_with(root))
             .max_by_key(|(root, _)| root.as_os_str().len())
-            .map(|(_, profile_id)| profile_id.clone());
-        if let Some(profile_id) = owner {
-            shared.mark_dirty(&profile_id, path);
+        else {
+            continue;
+        };
+        if saiu(&event.kind, i) {
+            // O que saiu vai para `largar`: se foi a raiz que se mudou, o
+            // notify não larga os watches das subpastas sozinho.
+            let saidas: Vec<PathBuf> = observada
+                .pastas
+                .iter()
+                .filter(|pasta| pasta.starts_with(path))
+                .cloned()
+                .collect();
+            if !saidas.is_empty() {
+                observada.pastas.retain(|pasta| !pasta.starts_with(path));
+                if let Ok(mut largar) = shared.largar.lock() {
+                    largar.extend(saidas);
+                }
+            }
+        }
+        let pasta = match event.kind {
+            EventKind::Create(CreateKind::Folder) | EventKind::Remove(RemoveKind::Folder) => true,
+            EventKind::Remove(_) => false,
+            _ => path.is_dir(),
+        };
+        let rel = relativo(root, path);
+        if !rel.is_empty() && fora_do_filtro(&observada.filtro, &rel, pasta) {
+            continue;
+        }
+        if POR_PASTA && pasta && entrou(&event.kind, i) {
+            if let Ok(mut novas) = shared.novas_pastas.lock() {
+                novas.insert(path.clone());
+            }
+        }
+        let profile_id = observada.profile_id.clone();
+        shared.mark_dirty(&profile_id, path);
+    }
+}
+
+/// As subpastas diretas de cada uma das `pastas` que a rodada leva (sem o
+/// `.git` e o que o filtro deixa de fora). Links não são seguidos (o rclone
+/// também não segue). Lê o disco: chame fora do executor assíncrono.
+fn subpastas(raiz: &Path, pastas: &[PathBuf], filtro: &Filtro) -> Vec<PathBuf> {
+    let mut filhas = Vec::new();
+    for pasta in pastas {
+        let Ok(entradas) = std::fs::read_dir(pasta) else {
+            continue;
+        };
+        for entrada in entradas.flatten() {
+            if !entrada.file_type().is_ok_and(|tipo| tipo.is_dir()) {
+                continue;
+            }
+            let caminho = entrada.path();
+            if ignored(&caminho) || filtro.exclui_pasta(&relativo(raiz, &caminho)) {
+                continue;
+            }
+            filhas.push(caminho);
         }
     }
+    filhas
+}
+
+/// Registra os `diretorios` da pasta `raiz` que ainda não têm watch. Devolve
+/// os que ficaram observados (os de antes e os novos) e o primeiro erro. Para
+/// no limite do inotify: os seguintes falhariam igual.
+fn observar<W: Watcher + ?Sized>(
+    watcher: &mut W,
+    shared: &Shared,
+    raiz: &Path,
+    diretorios: Vec<PathBuf>,
+) -> (Vec<PathBuf>, Option<notify::Error>) {
+    let modo = if POR_PASTA {
+        RecursiveMode::NonRecursive
+    } else {
+        RecursiveMode::Recursive
+    };
+    let mut observados = Vec::new();
+    let mut primeiro_erro = None;
+    for diretorio in diretorios {
+        let ja_tem = shared
+            .watched
+            .lock()
+            .map(|watched| {
+                watched
+                    .get(raiz)
+                    .map(|observada| observada.pastas.contains(&diretorio))
+            })
+            .unwrap_or(None);
+        match ja_tem {
+            // A pasta deixou de ser observada no meio do caminho.
+            None => break,
+            Some(true) => {
+                observados.push(diretorio);
+                continue;
+            }
+            Some(false) => {}
+        }
+        match watcher.watch(&diretorio, modo) {
+            Ok(()) => {
+                if let Ok(mut watched) = shared.watched.lock() {
+                    if let Some(observada) = watched.get_mut(raiz) {
+                        observada.pastas.insert(diretorio.clone());
+                    }
+                }
+                observados.push(diretorio);
+            }
+            Err(error) => {
+                if !POR_PASTA {
+                    // O watch recursivo registra subpasta por subpasta e para
+                    // no meio quando bate no limite: libera o que entrou.
+                    let _ = watcher.unwatch(&diretorio);
+                }
+                let limite = matches!(error.kind, notify::ErrorKind::MaxFilesWatch);
+                primeiro_erro.get_or_insert(error);
+                if limite {
+                    break;
+                }
+            }
+        }
+    }
+    (observados, primeiro_erro)
+}
+
+/// Observa `inicio` e, no Linux, a subárvore dele, nível por nível: cada
+/// pasta ganha watch **antes** de ter as filhas listadas, então uma subpasta
+/// criada no meio do percurso (`cp -r`, `unzip`, `git clone`) ou aparece na
+/// listagem ou gera um evento de criação. A listagem roda em
+/// `spawn_blocking`. Devolve o primeiro erro; os watches que entraram ficam.
+async fn observar_arvore<W: Watcher + ?Sized>(
+    watcher: &mut W,
+    shared: &Shared,
+    raiz: &Path,
+    inicio: &Path,
+    filtro: &Filtro,
+) -> Option<notify::Error> {
+    let mut nivel = vec![inicio.to_path_buf()];
+    let mut primeiro_erro = None;
+    loop {
+        let (observados, erro) = observar(watcher, shared, raiz, nivel);
+        if let Some(erro) = erro {
+            let limite = matches!(erro.kind, notify::ErrorKind::MaxFilesWatch);
+            primeiro_erro.get_or_insert(erro);
+            if limite {
+                break;
+            }
+        }
+        if !POR_PASTA || observados.is_empty() {
+            break;
+        }
+        let (raiz_, filtro_) = (raiz.to_path_buf(), filtro.clone());
+        nivel = tokio::task::spawn_blocking(move || subpastas(&raiz_, &observados, &filtro_))
+            .await
+            .unwrap_or_default();
+        if nivel.is_empty() {
+            break;
+        }
+    }
+    primeiro_erro
+}
+
+/// Anota a falha da pasta `raiz`; devolve o aviso só na primeira vez.
+fn anotar_falha(
+    shared: &Shared,
+    raiz: &Path,
+    profile_id: &str,
+    error: notify::Error,
+) -> Option<WatchFalhou> {
+    let primeira = shared
+        .watch_failed
+        .lock()
+        .map(|mut falhas| falhas.insert(raiz.to_path_buf(), Instant::now()).is_none())
+        .unwrap_or(false);
+    primeira.then(|| WatchFalhou {
+        path: raiz.to_path_buf(),
+        profile_id: profile_id.to_string(),
+        limite: matches!(error.kind, notify::ErrorKind::MaxFilesWatch),
+        erro: error.to_string(),
+    })
 }
 
 /// Alinha as pastas observadas com os perfis ativos, criando e removendo watches.
 ///
 /// Devolve as pastas que acabaram de falhar pela primeira vez (as que voltam a
 /// falhar nas novas tentativas não são repetidas), para a atividade avisar.
-fn sync_watches<W: Watcher + ?Sized>(
+async fn sync_watches<W: Watcher + ?Sized>(
     watcher: &mut W,
     shared: &Shared,
-    wanted: &HashMap<PathBuf, String>,
+    wanted: &HashMap<PathBuf, Alvo>,
 ) -> Vec<WatchFalhou> {
-    if let Ok(mut falhas) = shared.watch_failed.lock() {
-        falhas.retain(|path, _| wanted.contains_key(path));
-    }
-    let atuais: Vec<PathBuf> = shared
+    // Pasta que saiu da lista, mudou de dono ou de regras, ou cuja raiz foi
+    // apagada ou levada embora: larga tudo dela (se continuar na lista, a
+    // árvore é percorrida de novo logo abaixo).
+    let largadas: Vec<(PathBuf, HashSet<PathBuf>)> = shared
         .watched
         .lock()
-        .map(|watched| watched.keys().cloned().collect())
+        .map(|mut watched| {
+            let sair: Vec<PathBuf> = watched
+                .iter()
+                .filter(|(root, observada)| {
+                    !observada.pastas.contains(*root)
+                        || wanted.get(*root).is_none_or(|alvo| {
+                            alvo.profile_id != observada.profile_id || alvo.chave != observada.chave
+                        })
+                })
+                .map(|(root, _)| root.clone())
+                .collect();
+            sair.into_iter()
+                .filter_map(|root| watched.remove(&root).map(|obs| (root, obs.pastas)))
+                .collect()
+        })
         .unwrap_or_default();
-
-    for path in atuais {
-        if wanted.contains_key(&path) {
-            continue;
+    if let Ok(mut falhas) = shared.watch_failed.lock() {
+        falhas.retain(|path, _| {
+            wanted.contains_key(path) && !largadas.iter().any(|(root, _)| root == path)
+        });
+    }
+    for (_, pastas) in &largadas {
+        for pasta in pastas {
+            let _ = watcher.unwatch(pasta);
         }
-        let _ = watcher.unwatch(&path);
-        if let Ok(mut watched) = shared.watched.lock() {
-            watched.remove(&path);
+    }
+    // Diretórios que saíram da árvore. O notify pode já ter largado o watch
+    // (o erro de "não observado" não importa); o que voltou a ser observado
+    // desde o evento fica.
+    let sairam: Vec<PathBuf> = shared
+        .largar
+        .lock()
+        .map(|mut largar| std::mem::take(&mut *largar).into_iter().collect())
+        .unwrap_or_default();
+    for pasta in sairam {
+        let de_novo = shared
+            .watched
+            .lock()
+            .map(|watched| watched.values().any(|obs| obs.pastas.contains(&pasta)))
+            .unwrap_or(false);
+        if !de_novo {
+            let _ = watcher.unwatch(&pasta);
         }
     }
 
     let mut novas_falhas = Vec::new();
-    for (path, profile_id) in wanted {
-        let ja_observada = shared
-            .watched
-            .lock()
-            .map(|watched| watched.contains_key(path))
-            .unwrap_or(false);
-        if ja_observada {
+
+    // Diretórios criados desde o último tique.
+    let novas: HashSet<PathBuf> = shared
+        .novas_pastas
+        .lock()
+        .map(|mut novas| std::mem::take(&mut *novas))
+        .unwrap_or_default();
+    for nova in novas {
+        let dona = shared.watched.lock().ok().and_then(|watched| {
+            watched
+                .iter()
+                .filter(|(root, _)| nova.starts_with(root))
+                .max_by_key(|(root, _)| root.as_os_str().len())
+                .map(|(root, obs)| (root.clone(), obs.profile_id.clone(), obs.filtro.clone()))
+        });
+        let Some((root, profile_id, filtro)) = dona else {
             continue;
+        };
+        if let Some(error) = observar_arvore(watcher, shared, &root, &nova, &filtro).await {
+            novas_falhas.extend(anotar_falha(shared, &root, &profile_id, error));
         }
-        let tentou_ha_pouco = shared
-            .watch_failed
-            .lock()
-            .map(|falhas| {
-                falhas
-                    .get(path)
-                    .is_some_and(|quando| quando.elapsed() < RETRY_WATCH)
-            })
-            .unwrap_or(false);
-        if tentou_ha_pouco {
-            continue;
+    }
+
+    for (path, alvo) in wanted {
+        let (ja_observada, falhou_em) = (
+            shared
+                .watched
+                .lock()
+                .map(|watched| watched.contains_key(path))
+                .unwrap_or(false),
+            shared
+                .watch_failed
+                .lock()
+                .ok()
+                .and_then(|falhas| falhas.get(path).copied()),
+        );
+        match falhou_em {
+            // Cada tentativa percorre a árvore inteira: só depois da espera.
+            Some(quando) if quando.elapsed() < RETRY_WATCH => continue,
+            // Observada por inteiro.
+            None if ja_observada => continue,
+            _ => {}
         }
-        match watcher.watch(path, RecursiveMode::Recursive) {
-            Ok(()) => {
-                if let Ok(mut watched) = shared.watched.lock() {
-                    watched.insert(path.clone(), profile_id.clone());
-                }
+        if !ja_observada {
+            if let Ok(mut watched) = shared.watched.lock() {
+                watched.insert(
+                    path.clone(),
+                    Observada {
+                        profile_id: alvo.profile_id.clone(),
+                        filtro: alvo.filtro.clone(),
+                        chave: alvo.chave.clone(),
+                        pastas: HashSet::new(),
+                    },
+                );
+            }
+        }
+        match observar_arvore(watcher, shared, path, path, &alvo.filtro).await {
+            None => {
                 if let Ok(mut falhas) = shared.watch_failed.lock() {
                     falhas.remove(path);
                 }
             }
-            Err(error) => {
-                // O inotify registra subpasta por subpasta e para no meio quando
-                // bate no limite: as que entraram ficariam ocupando o limite das
-                // outras pastas (e avisando só de parte desta). Libera todas.
-                let _ = watcher.unwatch(path);
-                let primeira = shared
-                    .watch_failed
+            Some(error) => {
+                // Sem a raiz não chega evento nenhum: a pasta não conta como
+                // observada e é tentada de novo depois da espera.
+                let sem_raiz = shared
+                    .watched
                     .lock()
-                    .map(|mut falhas| falhas.insert(path.clone(), Instant::now()).is_none())
-                    .unwrap_or(false);
-                if primeira {
-                    novas_falhas.push(WatchFalhou {
-                        path: path.clone(),
-                        profile_id: profile_id.clone(),
-                        limite: matches!(error.kind, notify::ErrorKind::MaxFilesWatch),
-                        erro: error.to_string(),
-                    });
+                    .map(|mut watched| {
+                        let sem_raiz = watched
+                            .get(path)
+                            .is_some_and(|observada| !observada.pastas.contains(path));
+                        if sem_raiz {
+                            if let Some(observada) = watched.remove(path) {
+                                return Some(observada.pastas);
+                            }
+                        }
+                        None
+                    })
+                    .unwrap_or_default();
+                for pasta in sem_raiz.into_iter().flatten() {
+                    let _ = watcher.unwatch(&pasta);
                 }
+                novas_falhas.extend(anotar_falha(shared, path, &alvo.profile_id, error));
             }
         }
     }
@@ -377,7 +727,7 @@ pub fn spawn(app: AppHandle) {
         let mut ultima_tentativa = Instant::now();
         let mut avisado = false;
 
-        let mut remote_watcher = crate::remote_changes::RemoteWatcher::default();
+        let mut nuvem = vigiar_nuvem(app.clone());
 
         loop {
             let state = app.state::<AppState>();
@@ -399,10 +749,133 @@ pub fn spawn(app: AppHandle) {
                 avisado = true;
                 avisar_sem_observador(&state).await;
             }
-            supervise(&app, &state, &shared, watcher.as_mut(), &mut remote_watcher).await;
+            supervise(&app, &state, &shared, watcher.as_mut(), &mut nuvem).await;
             tokio::time::sleep(TICK).await;
         }
     });
+}
+
+/// Ponta do supervisor na checagem da nuvem, que roda em tarefa própria: uma
+/// rede lenta (até 10 s por requisição, várias páginas, renovação de token)
+/// não pode segurar as decisões das pastas.
+struct Nuvem {
+    /// Contas a consultar; a tarefa lê sempre a lista mais recente.
+    contas: watch::Sender<HashSet<String>>,
+    /// Contas com mudança e onde ela caiu.
+    mudancas: mpsc::UnboundedReceiver<HashMap<String, Alcance>>,
+}
+
+impl Nuvem {
+    fn publicar(&self, contas: HashSet<String>) {
+        self.contas.send_if_modified(|atuais| {
+            let mudou = *atuais != contas;
+            if mudou {
+                *atuais = contas;
+            }
+            mudou
+        });
+    }
+
+    /// O que a checagem já achou. Nunca espera.
+    fn recebidas(&mut self) -> Vec<HashMap<String, Alcance>> {
+        let mut recebidas = Vec::new();
+        while let Ok(mudancas) = self.mudancas.try_recv() {
+            recebidas.push(mudancas);
+        }
+        recebidas
+    }
+}
+
+fn vigiar_nuvem(app: AppHandle) -> Nuvem {
+    let (contas, leitor) = watch::channel(HashSet::new());
+    let (envio, mudancas) = mpsc::unbounded_channel();
+    tauri::async_runtime::spawn(async move {
+        // O próprio `RemoteWatcher` espera o intervalo entre as consultas
+        // (`REMOTE_POLL_INTERVAL`); aqui só se olha a lista de contas de novo.
+        let mut remote_watcher = RemoteWatcher::default();
+        loop {
+            let ativas = leitor.borrow().clone();
+            let state = app.state::<AppState>();
+            let achadas = remote_watcher.check_accounts(&state, &ativas).await;
+            if !achadas.is_empty() && envio.send(achadas).is_err() {
+                break;
+            }
+            tokio::time::sleep(TICK).await;
+        }
+    });
+    Nuvem { contas, mudancas }
+}
+
+/// A pasta não pode começar outra rodada agora? Com tarefa registrada, os
+/// eventos vão para `durante` e o que estava marcado antes entra nela. Em
+/// preparação ainda não há tarefa: a marca fica, senão uma edição feita
+/// nesse meio-tempo se perderia se a preparação não chegar ao rclone.
+fn ocupada(
+    shared: &Shared,
+    profile_id: &str,
+    pending: &HashSet<String>,
+    ocupadas: &HashSet<String>,
+) -> bool {
+    if pending.contains(profile_id) {
+        shared.take_dirty(profile_id);
+        return true;
+    }
+    ocupadas.contains(profile_id)
+}
+
+/// As pastas a observar, com as regras de filtro da rodada de cada uma.
+async fn alvos(state: &AppState, shared: &Shared, profiles: &[Profile]) -> HashMap<PathBuf, Alvo> {
+    let ignorar = state.settings.lock().await.ignore_rules.clone();
+    let mut alvos = HashMap::new();
+    for profile in profiles.iter().filter(|profile| profile.enabled) {
+        let path = PathBuf::from(&profile.local_path);
+        if !path.is_dir() {
+            continue;
+        }
+        // O que entra nas regras; a conta só muda o Cofre Pessoal, na raiz.
+        let origem = format!(
+            "{ignorar:?}|{:?}|{}|{}",
+            profile.excluded_folders, profile.remote_path, profile.account
+        );
+        let guardado = shared.filtros.lock().ok().and_then(|filtros| {
+            filtros
+                .get(&profile.id)
+                .filter(|guardado| guardado.vale_para(&origem))
+                .map(|guardado| guardado.alvo.clone())
+        });
+        let alvo = match guardado {
+            Some(alvo) => alvo,
+            None => {
+                // Sem as regras (provedor desconhecido), observa tudo, como
+                // antes, e tenta de novo depois da espera; a rodada em si
+                // não começa sem elas.
+                let lidas = regras_de_filtro(state, profile).await;
+                let falhou_em = lidas.is_err().then(Instant::now);
+                let regras = lidas.unwrap_or_default();
+                let alvo = Alvo {
+                    profile_id: profile.id.clone(),
+                    chave: regras.join("\n"),
+                    filtro: Filtro::novo(&regras),
+                };
+                if let Ok(mut filtros) = shared.filtros.lock() {
+                    filtros.insert(
+                        profile.id.clone(),
+                        FiltroGuardado {
+                            origem,
+                            alvo: alvo.clone(),
+                            falhou_em,
+                        },
+                    );
+                }
+                alvo
+            }
+        };
+        alvos.insert(path, alvo);
+    }
+    if let Ok(mut filtros) = shared.filtros.lock() {
+        filtros.retain(|id, _| profiles.iter().any(|profile| profile.id == *id));
+    }
+    alvos
 }
 
 fn criar_observador(shared: &Arc<Shared>) -> Option<notify::RecommendedWatcher> {
@@ -480,19 +953,21 @@ async fn supervise<W: Watcher + ?Sized>(
     state: &AppState,
     shared: &Shared,
     mut watcher: Option<&mut W>,
-    remote_watcher: &mut crate::remote_changes::RemoteWatcher,
+    nuvem: &mut Nuvem,
 ) {
     if state.paused.load(Ordering::SeqCst) {
         shared.clear_dirty();
+        nuvem.publicar(HashSet::new());
         return;
     }
 
     let settings = state.settings.lock().await.clone();
     if !settings.auto_sync {
         shared.clear_dirty();
+        nuvem.publicar(HashSet::new());
         // Sem sincronização automática não há motivo para observar pastas.
         if let Some(watcher) = watcher.as_deref_mut() {
-            let _ = sync_watches(watcher, shared, &HashMap::new());
+            let _ = sync_watches(watcher, shared, &HashMap::new()).await;
         }
         return;
     }
@@ -515,16 +990,9 @@ async fn supervise<W: Watcher + ?Sized>(
         shared.terminou(profile_id, escritas.as_deref());
     }
 
-    let wanted: HashMap<PathBuf, String> = profiles
-        .iter()
-        .filter(|profile| profile.enabled)
-        .filter_map(|profile| {
-            let path = PathBuf::from(&profile.local_path);
-            path.is_dir().then(|| (path, profile.id.clone()))
-        })
-        .collect();
     if let Some(watcher) = watcher {
-        for falha in sync_watches(watcher, shared, &wanted) {
+        let wanted = alvos(state, shared, &profiles).await;
+        for falha in sync_watches(watcher, shared, &wanted).await {
             avisar_falha_de_watch(state, &falha).await;
         }
     }
@@ -539,7 +1007,8 @@ async fn supervise<W: Watcher + ?Sized>(
         .filter(|profile| profile.enabled && !pending.contains(&profile.id))
         .map(|profile| profile.account.clone())
         .collect();
-    let changed_accounts = remote_watcher.check_accounts(state, &active_accounts).await;
+    nuvem.publicar(active_accounts);
+    let changed_accounts = nuvem.recebidas();
 
     // Pasta com exclusões barradas espera o usuário decidir (confirmar ou
     // restaurar); rodá-la de novo só repetiria o mesmo erro.
@@ -549,15 +1018,15 @@ async fn supervise<W: Watcher + ?Sized>(
     {
         // Guardada antes de olhar se a pasta está ocupada: o cursor da conta
         // já avançou, então esta é a única chance de não perder a mudança.
-        if changed_accounts
-            .get(&profile.account)
-            .is_some_and(|alcance| alcance.afeta(&profile.remote_path))
-        {
+        if changed_accounts.iter().any(|mudancas| {
+            mudancas
+                .get(&profile.account)
+                .is_some_and(|alcance| alcance.afeta(&profile.remote_path))
+        }) {
             shared.marcar_nuvem(&profile.id);
         }
 
-        if pending.contains(&profile.id) || ocupadas.contains(&profile.id) {
-            shared.take_dirty(&profile.id);
+        if ocupada(shared, &profile.id, &pending, &ocupadas) {
             continue;
         }
 
@@ -642,11 +1111,16 @@ async fn iniciar_automatica(app: &AppHandle, state: &AppState, id: &str, local_p
 #[cfg(test)]
 mod tests {
     use super::{
-        desde_a_ultima_rodada, ignored, relevant, sobrou_mudanca, sync_watches, Durante, Shared,
-        MAX_EVENTOS_DURANTE, RETRY_WATCH,
+        desde_a_ultima_rodada, handle_event, ignored, ocupada, relevant, sobrou_mudanca,
+        sync_watches, Alvo, Durante, FiltroGuardado, Observada, Shared, MAX_EVENTOS_DURANTE,
+        RETRY_WATCH,
     };
-    use notify::{event::ModifyKind, Event, EventKind, RecursiveMode, Watcher};
-    use std::collections::HashMap;
+    use crate::filtro::Filtro;
+    use notify::{
+        event::{CreateKind, ModifyKind},
+        Event, EventKind, RecursiveMode, Watcher,
+    };
+    use std::collections::{HashMap, HashSet};
     use std::path::{Path, PathBuf};
     use std::time::Instant;
 
@@ -656,15 +1130,25 @@ mod tests {
     struct WatcherFalso {
         cheias: Vec<PathBuf>,
         watches: Vec<PathBuf>,
+        modos: Vec<RecursiveMode>,
         unwatches: Vec<PathBuf>,
+        /// Ao observar a primeira pasta do par, cria a segunda no disco: uma
+        /// subpasta que aparece depois da listagem (`cp -r`, `unzip`).
+        cria_ao_observar: Option<(PathBuf, PathBuf)>,
     }
 
     impl Watcher for WatcherFalso {
         fn new<F: notify::EventHandler>(_: F, _: notify::Config) -> notify::Result<Self> {
             Ok(Self::default())
         }
-        fn watch(&mut self, path: &Path, _: RecursiveMode) -> notify::Result<()> {
+        fn watch(&mut self, path: &Path, modo: RecursiveMode) -> notify::Result<()> {
             self.watches.push(path.to_path_buf());
+            self.modos.push(modo);
+            if let Some((gatilho, nova)) = &self.cria_ao_observar {
+                if gatilho == path {
+                    std::fs::create_dir_all(nova).unwrap();
+                }
+            }
             if self.cheias.iter().any(|cheia| cheia == path) {
                 Err(notify::Error::new(notify::ErrorKind::MaxFilesWatch))
             } else {
@@ -680,8 +1164,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn pasta_que_estoura_o_limite_nao_e_tentada_a_cada_tique() {
+    #[tokio::test]
+    async fn pasta_que_estoura_o_limite_nao_e_tentada_a_cada_tique() {
         let grande = PathBuf::from("/p/grande");
         let pequena = PathBuf::from("/p/pequena");
         let mut watcher = WatcherFalso {
@@ -689,23 +1173,25 @@ mod tests {
             ..Default::default()
         };
         let shared = Shared::default();
-        let wanted: HashMap<PathBuf, String> = [
-            (grande.clone(), "g".to_string()),
-            (pequena.clone(), "p".to_string()),
+        let wanted: HashMap<PathBuf, Alvo> = [
+            (grande.clone(), alvo("g", &[])),
+            (pequena.clone(), alvo("p", &[])),
         ]
         .into();
 
-        let falhas = sync_watches(&mut watcher, &shared, &wanted);
+        let falhas = sync_watches(&mut watcher, &shared, &wanted).await;
         assert_eq!(falhas.len(), 1);
         assert_eq!(falhas[0].profile_id, "g");
         assert!(falhas[0].limite);
-        // As subpastas registradas até o erro são liberadas.
-        assert_eq!(watcher.unwatches, vec![grande.clone()]);
+        // Sem a raiz, a pasta não conta como observada.
+        assert!(!shared.watched.lock().unwrap().contains_key(&grande));
         assert!(shared.watched.lock().unwrap().contains_key(&pequena));
 
         // Os próximos tiques não percorrem a pasta grande de novo.
         for _ in 0..5 {
-            assert!(sync_watches(&mut watcher, &shared, &wanted).is_empty());
+            assert!(sync_watches(&mut watcher, &shared, &wanted)
+                .await
+                .is_empty());
         }
         assert_eq!(watcher.watches.iter().filter(|p| **p == grande).count(), 1);
 
@@ -716,7 +1202,9 @@ mod tests {
             .lock()
             .unwrap()
             .insert(grande.clone(), antes);
-        assert!(sync_watches(&mut watcher, &shared, &wanted).is_empty());
+        assert!(sync_watches(&mut watcher, &shared, &wanted)
+            .await
+            .is_empty());
         assert_eq!(watcher.watches.iter().filter(|p| **p == grande).count(), 2);
 
         // Com o limite aumentado, a pasta passa a ser observada e sai das falhas.
@@ -726,7 +1214,9 @@ mod tests {
             .lock()
             .unwrap()
             .insert(grande.clone(), antes);
-        assert!(sync_watches(&mut watcher, &shared, &wanted).is_empty());
+        assert!(sync_watches(&mut watcher, &shared, &wanted)
+            .await
+            .is_empty());
         assert!(shared.watched.lock().unwrap().contains_key(&grande));
         assert!(shared.watch_failed.lock().unwrap().is_empty());
     }
@@ -735,14 +1225,16 @@ mod tests {
     /// `echo 200 | sudo tee /proc/sys/fs/inotify/max_user_watches`, e depois
     /// `cargo test -- --ignored inotify_real`.
     #[cfg(target_os = "linux")]
-    #[test]
+    #[tokio::test]
     #[ignore]
-    fn inotify_real_libera_o_limite_depois_da_falha() {
+    async fn inotify_real_libera_o_limite_quando_a_pasta_sai() {
         let raiz = std::env::temp_dir().join(format!("brisasync-inotify-{}", std::process::id()));
         let grande = raiz.join("grande");
         let pequena = raiz.join("pequena");
         for i in 0..2000 {
             std::fs::create_dir_all(grande.join(format!("d{i}"))).unwrap();
+            // Excluídas pelo filtro: não gastam watch.
+            std::fs::create_dir_all(pequena.join(format!("node_modules/d{i}"))).unwrap();
         }
         for i in 0..10 {
             std::fs::create_dir_all(pequena.join(format!("d{i}"))).unwrap();
@@ -750,21 +1242,65 @@ mod tests {
 
         let mut watcher = notify::recommended_watcher(|_| {}).unwrap();
         let shared = Shared::default();
-        let wanted: HashMap<PathBuf, String> = [(grande.clone(), "g".to_string())].into();
-        let falhas = sync_watches(&mut watcher, &shared, &wanted);
+        let wanted: HashMap<PathBuf, Alvo> = [(grande.clone(), alvo("g", &[]))].into();
+        let falhas = sync_watches(&mut watcher, &shared, &wanted).await;
         assert_eq!(falhas.len(), 1, "a pasta grande devia estourar o limite");
         assert!(falhas[0].limite, "erro inesperado: {}", falhas[0].erro);
+        // Continua observada no que deu.
+        assert!(shared.watched.lock().unwrap().contains_key(&grande));
 
-        // Se as subpastas da grande tivessem ficado registradas, não sobraria
-        // limite para a pequena.
-        let wanted: HashMap<PathBuf, String> = [
-            (grande.clone(), "g".to_string()),
-            (pequena.clone(), "p".to_string()),
-        ]
-        .into();
-        assert!(sync_watches(&mut watcher, &shared, &wanted).is_empty());
-        assert!(shared.watched.lock().unwrap().contains_key(&pequena));
+        // Sem a grande, o limite volta para a pequena.
+        let wanted: HashMap<PathBuf, Alvo> =
+            [(pequena.clone(), alvo("p", &["- node_modules/"]))].into();
+        assert!(sync_watches(&mut watcher, &shared, &wanted)
+            .await
+            .is_empty());
+        assert_eq!(shared.watched.lock().unwrap()[&pequena].pastas.len(), 11);
 
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    /// Com o inotify de verdade: só subpastas incluídas ganham watch, e uma
+    /// pasta criada depois passa a avisar depois do tique seguinte.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn inotify_real_acompanha_pasta_nova_e_ignora_excluida() {
+        let raiz = arvore("inotify-nova", &["node_modules/x", "a"]);
+        let shared = std::sync::Arc::new(Shared::default());
+        let mut watcher = super::criar_observador(&shared).unwrap();
+        let wanted: HashMap<PathBuf, Alvo> =
+            [(raiz.clone(), alvo("p", &["- node_modules/"]))].into();
+        assert!(sync_watches(&mut watcher, &shared, &wanted)
+            .await
+            .is_empty());
+        assert_eq!(shared.watched.lock().unwrap()[&raiz].pastas.len(), 2);
+
+        let espera_sujar = |esperado: bool| {
+            let shared = shared.clone();
+            async move {
+                for _ in 0..100 {
+                    if shared.dirty_for("p").is_some() == esperado {
+                        return true;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+                false
+            }
+        };
+
+        std::fs::write(raiz.join("node_modules/x/y.js"), "x").unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(
+            shared.dirty_for("p").is_none(),
+            "node_modules sujou a pasta"
+        );
+
+        std::fs::create_dir(raiz.join("nova")).unwrap();
+        assert!(espera_sujar(true).await);
+        shared.take_dirty("p");
+        sync_watches(&mut watcher, &shared, &wanted).await;
+        std::fs::write(raiz.join("nova/z.txt"), "z").unwrap();
+        assert!(espera_sujar(true).await, "a pasta nova não avisou");
         let _ = std::fs::remove_dir_all(&raiz);
     }
 
@@ -852,22 +1388,362 @@ mod tests {
         assert_eq!(durante["p"].caminhos.len(), MAX_EVENTOS_DURANTE);
     }
 
-    #[test]
-    fn pasta_removida_esquece_a_falha() {
+    #[tokio::test]
+    async fn pasta_removida_esquece_a_falha() {
         let grande = PathBuf::from("/p/grande");
         let mut watcher = WatcherFalso {
             cheias: vec![grande.clone()],
             ..Default::default()
         };
         let shared = Shared::default();
-        let wanted: HashMap<PathBuf, String> = [(grande.clone(), "g".to_string())].into();
-        assert_eq!(sync_watches(&mut watcher, &shared, &wanted).len(), 1);
+        let wanted: HashMap<PathBuf, Alvo> = [(grande.clone(), alvo("g", &[]))].into();
+        assert_eq!(sync_watches(&mut watcher, &shared, &wanted).await.len(), 1);
 
         // Sem a pasta (desativada ou removida), a falha some; se ela voltar, o
         // aviso volta junto.
-        assert!(sync_watches(&mut watcher, &shared, &HashMap::new()).is_empty());
+        assert!(sync_watches(&mut watcher, &shared, &HashMap::new())
+            .await
+            .is_empty());
         assert!(shared.watch_failed.lock().unwrap().is_empty());
-        assert_eq!(sync_watches(&mut watcher, &shared, &wanted).len(), 1);
+        assert_eq!(sync_watches(&mut watcher, &shared, &wanted).await.len(), 1);
+    }
+
+    fn evento(kind: EventKind, caminho: &str) -> Event {
+        Event {
+            kind,
+            paths: vec![PathBuf::from(caminho)],
+            attrs: Default::default(),
+        }
+    }
+
+    fn alvo(profile_id: &str, regras: &[&str]) -> Alvo {
+        let regras: Vec<String> = regras.iter().map(|r| r.to_string()).collect();
+        Alvo {
+            profile_id: profile_id.to_string(),
+            chave: regras.join("\n"),
+            filtro: Filtro::novo(&regras),
+        }
+    }
+
+    /// `Shared` com o perfil `p` observando `raiz` sob as `regras`.
+    fn observando(raiz: &str, regras: &[&str]) -> Shared {
+        let shared = Shared::default();
+        let alvo = alvo("p", regras);
+        shared.watched.lock().unwrap().insert(
+            PathBuf::from(raiz),
+            Observada {
+                profile_id: alvo.profile_id,
+                filtro: alvo.filtro,
+                chave: alvo.chave,
+                pastas: Default::default(),
+            },
+        );
+        shared
+    }
+
+    #[test]
+    fn evento_em_node_modules_nao_suja() {
+        let shared = observando("/r", &["- node_modules/"]);
+        handle_event(
+            &shared,
+            evento(
+                EventKind::Create(CreateKind::File),
+                "/r/node_modules/x/y.js",
+            ),
+        );
+        assert!(shared.dirty_for("p").is_none());
+        handle_event(
+            &shared,
+            evento(EventKind::Create(CreateKind::Folder), "/r/node_modules"),
+        );
+        assert!(shared.dirty_for("p").is_none());
+        handle_event(
+            &shared,
+            evento(EventKind::Modify(ModifyKind::Any), "/r/src/y.js"),
+        );
+        assert!(shared.dirty_for("p").is_some());
+    }
+
+    #[test]
+    fn evento_em_pasta_excluida_nao_suja() {
+        // As mesmas regras que `regras_de_filtro` monta para a excluída `Fotos`.
+        let shared = observando("/r", &["- *.bak", "- /Fotos/**"]);
+        for caminho in ["/r/Fotos/a.jpg", "/r/Fotos/2024/b.jpg", "/r/Docs/velho.bak"] {
+            handle_event(&shared, evento(EventKind::Modify(ModifyKind::Any), caminho));
+            assert!(shared.dirty_for("p").is_none(), "{caminho} sujou a pasta");
+        }
+        handle_event(
+            &shared,
+            evento(EventKind::Modify(ModifyKind::Any), "/r/Docs/a.txt"),
+        );
+        assert!(shared.dirty_for("p").is_some());
+    }
+
+    #[test]
+    fn evento_durante_preparacao_nao_some() {
+        let shared = Shared::default();
+        shared.mark_dirty("p", Path::new("/r/a.txt"));
+        let ocupadas: HashSet<String> = ["p".to_string()].into();
+        // Em preparação, ainda sem tarefa registrada: a marca fica.
+        assert!(ocupada(&shared, "p", &HashSet::new(), &ocupadas));
+        assert!(shared.dirty_for("p").is_some());
+        // Com a tarefa registrada, os eventos passam a ir para `durante`.
+        assert!(ocupada(&shared, "p", &ocupadas, &ocupadas));
+        assert!(shared.dirty_for("p").is_none());
+        assert!(!ocupada(&shared, "q", &HashSet::new(), &ocupadas));
+    }
+
+    fn arvore(nome: &str, pastas: &[&str]) -> PathBuf {
+        let raiz =
+            std::env::temp_dir().join(format!("brisasync-autosync-{nome}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&raiz);
+        for pasta in pastas {
+            std::fs::create_dir_all(raiz.join(pasta)).unwrap();
+        }
+        std::fs::write(raiz.join("solto.txt"), "x").unwrap();
+        raiz
+    }
+
+    #[tokio::test]
+    async fn observa_cada_subpasta_menos_as_excluidas() {
+        let raiz = arvore(
+            "subpastas",
+            &["a/b", "node_modules/x", "Fotos/2024", ".git/objects"],
+        );
+        let mut watcher = WatcherFalso::default();
+        let shared = Shared::default();
+        let wanted: HashMap<PathBuf, Alvo> =
+            [(raiz.clone(), alvo("p", &["- node_modules/", "- /Fotos/**"]))].into();
+        assert!(sync_watches(&mut watcher, &shared, &wanted)
+            .await
+            .is_empty());
+        let mut vistas = watcher.watches.clone();
+        vistas.sort();
+        assert_eq!(vistas, vec![raiz.clone(), raiz.join("a"), raiz.join("a/b")]);
+        assert!(watcher
+            .modos
+            .iter()
+            .all(|modo| *modo == RecursiveMode::NonRecursive));
+
+        // Pasta que sai da lista larga todas as subpastas.
+        assert!(sync_watches(&mut watcher, &shared, &HashMap::new())
+            .await
+            .is_empty());
+        let mut largadas = watcher.unwatches.clone();
+        largadas.sort();
+        assert_eq!(largadas, vistas);
+        assert!(shared.watched.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    #[tokio::test]
+    async fn pasta_criada_ganha_watch_e_excluida_nao() {
+        let raiz = arvore("criada", &["a"]);
+        let mut watcher = WatcherFalso::default();
+        let shared = Shared::default();
+        let wanted: HashMap<PathBuf, Alvo> =
+            [(raiz.clone(), alvo("p", &["- node_modules/"]))].into();
+        sync_watches(&mut watcher, &shared, &wanted).await;
+        assert_eq!(watcher.watches.len(), 2);
+
+        std::fs::create_dir_all(raiz.join("nova/funda")).unwrap();
+        std::fs::create_dir_all(raiz.join("node_modules/pacote")).unwrap();
+        for nome in ["nova", "node_modules"] {
+            handle_event(
+                &shared,
+                evento(
+                    EventKind::Create(CreateKind::Folder),
+                    raiz.join(nome).to_str().unwrap(),
+                ),
+            );
+        }
+        assert!(sync_watches(&mut watcher, &shared, &wanted)
+            .await
+            .is_empty());
+        let novas: Vec<PathBuf> = watcher.watches[2..].to_vec();
+        assert_eq!(novas, vec![raiz.join("nova"), raiz.join("nova/funda")]);
+
+        // Pasta apagada some da conta: se voltar, é observada de novo.
+        handle_event(
+            &shared,
+            evento(
+                EventKind::Remove(notify::event::RemoveKind::Folder),
+                raiz.join("nova").to_str().unwrap(),
+            ),
+        );
+        let pastas = shared.watched.lock().unwrap()[&raiz].pastas.clone();
+        assert!(!pastas.contains(&raiz.join("nova")));
+        assert!(!pastas.contains(&raiz.join("nova/funda")));
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    #[tokio::test]
+    async fn subpasta_que_falha_nao_derruba_a_pasta() {
+        let raiz = arvore("falha", &["a/b", "c"]);
+        let mut watcher = WatcherFalso {
+            cheias: vec![raiz.join("a/b")],
+            ..Default::default()
+        };
+        let shared = Shared::default();
+        let wanted: HashMap<PathBuf, Alvo> = [(raiz.clone(), alvo("p", &[]))].into();
+        let falhas = sync_watches(&mut watcher, &shared, &wanted).await;
+        assert_eq!(falhas.len(), 1);
+        assert_eq!(falhas[0].path, raiz);
+        assert!(falhas[0].limite);
+        // A pasta continua observada no que deu.
+        let pastas = shared.watched.lock().unwrap()[&raiz].pastas.clone();
+        assert!(pastas.contains(&raiz));
+        assert!(!pastas.contains(&raiz.join("a/b")));
+        assert!(watcher.unwatches.is_empty());
+
+        // Sem aviso repetido nem nova tentativa antes da espera.
+        let tentativas = watcher.watches.len();
+        assert!(sync_watches(&mut watcher, &shared, &wanted)
+            .await
+            .is_empty());
+        assert_eq!(watcher.watches.len(), tentativas);
+
+        // Passada a espera, só o que faltou é tentado de novo.
+        watcher.cheias.clear();
+        let antes = Instant::now().checked_sub(RETRY_WATCH).unwrap();
+        shared
+            .watch_failed
+            .lock()
+            .unwrap()
+            .insert(raiz.clone(), antes);
+        assert!(sync_watches(&mut watcher, &shared, &wanted)
+            .await
+            .is_empty());
+        let tentadas: HashSet<PathBuf> = watcher.watches[tentativas..].iter().cloned().collect();
+        assert!(tentadas.contains(&raiz.join("a/b")));
+        assert!(tentadas.is_disjoint(&pastas), "repetiu pasta já observada");
+        assert_eq!(shared.watched.lock().unwrap()[&raiz].pastas.len(), 4);
+        assert!(shared.watch_failed.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    #[tokio::test]
+    async fn raiz_apagada_e_recriada_volta_a_ser_observada() {
+        let raiz = arvore("recriada", &["a"]);
+        let mut watcher = WatcherFalso::default();
+        let shared = Shared::default();
+        let wanted: HashMap<PathBuf, Alvo> = [(raiz.clone(), alvo("p", &[]))].into();
+        sync_watches(&mut watcher, &shared, &wanted).await;
+        handle_event(
+            &shared,
+            evento(
+                EventKind::Remove(notify::event::RemoveKind::Folder),
+                raiz.to_str().unwrap(),
+            ),
+        );
+        sync_watches(&mut watcher, &shared, &wanted).await;
+        assert_eq!(
+            watcher.watches.len(),
+            4,
+            "a raiz devia ser observada de novo"
+        );
+        assert!(shared.watched.lock().unwrap()[&raiz].pastas.contains(&raiz));
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    #[tokio::test]
+    async fn raiz_levada_embora_larga_todas_as_subpastas() {
+        let raiz = arvore("levada", &["a/b", "c"]);
+        let mut watcher = WatcherFalso::default();
+        let shared = Shared::default();
+        let wanted: HashMap<PathBuf, Alvo> = [(raiz.clone(), alvo("p", &[]))].into();
+        sync_watches(&mut watcher, &shared, &wanted).await;
+        let observadas: HashSet<PathBuf> = watcher.watches.iter().cloned().collect();
+        assert_eq!(observadas.len(), 4);
+
+        // Para a Lixeira: o notify avisa só a raiz (MOVE_SELF).
+        handle_event(
+            &shared,
+            evento(
+                EventKind::Modify(ModifyKind::Name(notify::event::RenameMode::From)),
+                raiz.to_str().unwrap(),
+            ),
+        );
+        sync_watches(&mut watcher, &shared, &HashMap::new()).await;
+        let largadas: HashSet<PathBuf> = watcher.unwatches.iter().cloned().collect();
+        assert_eq!(largadas, observadas);
+        assert!(shared.largar.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    #[tokio::test]
+    async fn subpasta_criada_durante_o_percurso_ganha_watch() {
+        let raiz = arvore("tardia", &["a"]);
+        let tardia = raiz.join("a/tardia/funda");
+        let mut watcher = WatcherFalso {
+            cria_ao_observar: Some((raiz.clone(), tardia.clone())),
+            ..Default::default()
+        };
+        let shared = Shared::default();
+        let wanted: HashMap<PathBuf, Alvo> = [(raiz.clone(), alvo("p", &[]))].into();
+        assert!(sync_watches(&mut watcher, &shared, &wanted)
+            .await
+            .is_empty());
+        let pastas = shared.watched.lock().unwrap()[&raiz].pastas.clone();
+        assert!(pastas.contains(&raiz.join("a/tardia")));
+        assert!(pastas.contains(&tardia));
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    #[test]
+    fn regras_que_falharam_sao_lidas_de_novo_depois_da_espera() {
+        let mut guardado = FiltroGuardado {
+            origem: "x".to_string(),
+            alvo: alvo("p", &[]),
+            falhou_em: None,
+        };
+        assert!(guardado.vale_para("x"));
+        assert!(!guardado.vale_para("y"));
+        guardado.falhou_em = Some(Instant::now());
+        assert!(guardado.vale_para("x"));
+        guardado.falhou_em = Instant::now().checked_sub(RETRY_WATCH);
+        assert!(!guardado.vale_para("x"));
+    }
+
+    #[test]
+    fn renomear_nao_enfileira_a_pasta_duas_vezes() {
+        let raiz = arvore("renomeada", &["nova"]);
+        let shared = observando(raiz.to_str().unwrap(), &[]);
+        let nova = raiz.join("nova");
+        handle_event(
+            &shared,
+            evento(
+                EventKind::Modify(ModifyKind::Name(notify::event::RenameMode::To)),
+                nova.to_str().unwrap(),
+            ),
+        );
+        handle_event(
+            &shared,
+            Event {
+                kind: EventKind::Modify(ModifyKind::Name(notify::event::RenameMode::Both)),
+                paths: vec![raiz.join("velha"), nova.clone()],
+                attrs: Default::default(),
+            },
+        );
+        assert_eq!(shared.novas_pastas.lock().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    #[tokio::test]
+    async fn regras_novas_refazem_os_watches() {
+        let raiz = arvore("regras", &["build/x", "src"]);
+        let mut watcher = WatcherFalso::default();
+        let shared = Shared::default();
+        let antes: HashMap<PathBuf, Alvo> = [(raiz.clone(), alvo("p", &[]))].into();
+        sync_watches(&mut watcher, &shared, &antes).await;
+        assert_eq!(watcher.watches.len(), 4);
+
+        let depois: HashMap<PathBuf, Alvo> = [(raiz.clone(), alvo("p", &["- build/"]))].into();
+        sync_watches(&mut watcher, &shared, &depois).await;
+        assert_eq!(watcher.unwatches.len(), 4);
+        let pastas = shared.watched.lock().unwrap()[&raiz].pastas.clone();
+        assert_eq!(pastas, [raiz.clone(), raiz.join("src")].into());
+        let _ = std::fs::remove_dir_all(&raiz);
     }
 
     #[test]
