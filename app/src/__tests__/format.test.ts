@@ -15,6 +15,7 @@ describe("format", () => {
     expect(formatEta(45)).toBe("45 s");
     expect(formatEta(125)).toBe("2 min 5 s");
     expect(formatEta(119.6)).toBe("2 min 0 s");
+    expect(formatEta(59.6)).toBe("1 min 0 s");
   });
 
   it("computes parentPath and joinPath", () => {

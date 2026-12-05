@@ -54,7 +54,7 @@ export function traduzir(
   texto: string,
   valores?: Record<string, string | number>,
 ): string {
-  const base = lang === "en" ? Object.hasOwn(EN, texto) ? EN[texto] : texto : texto;
+  const base = lang === "en" ? (Object.hasOwn(EN, texto) ? EN[texto] : texto) : texto;
   if (!valores) return base;
   return base.replace(/\{(\w+)\}/g, (bruto, nome: string) =>
     nome in valores ? String(valores[nome]) : bruto,

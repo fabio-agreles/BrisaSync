@@ -146,6 +146,23 @@ describe("Files: toasts de envio honestos", () => {
     );
   });
 
+  it("erro no meio do lote mantém o erro e avisa quantos foram enviados", async () => {
+    open.mockResolvedValue(["/h/a.txt", "/h/b.txt"]);
+    vi.spyOn(api, "uploadFile")
+      .mockResolvedValueOnce("Docs/a.txt")
+      .mockRejectedValueOnce({ code: "pasta_sincronizando", message: "x" });
+    const notify = vi.fn();
+    montar(notify);
+    fireEvent.click(await screen.findByRole("button", { name: /^Enviar$/ }));
+    await waitFor(() =>
+      expect(notify).toHaveBeenCalledWith("1 de 2 arquivos enviados para pessoal:Docs.", "ok"),
+    );
+    expect(notify).toHaveBeenCalledWith(
+      "Essa pasta está sincronizando agora. Tente de novo quando a rodada terminar.",
+      "error",
+    );
+  });
+
   it("drop durante um envio em andamento é ignorado; baixar fica bloqueado", async () => {
     open.mockResolvedValue(["/h/a.txt"]);
     let liberar: (v: string) => void = () => {};

@@ -174,7 +174,18 @@ export function Files({
             : errorMessage(cause),
           "error",
         );
-        if (enviados > 0) await load();
+        if (enviados > 0) {
+          notify(
+            t("{enviados} de {total} arquivos enviados para {conta}:{caminho}.", {
+              enviados,
+              total: files.length,
+              conta: account,
+              caminho: path || "/",
+            }),
+            "ok",
+          );
+          await load();
+        }
       } finally {
         setUploadProgress(null);
         setBusy(null);

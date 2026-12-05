@@ -25,7 +25,7 @@ export function formatSpeed(value: number): string {
 
 export function formatEta(seconds: number | null): string {
   if (seconds === null || !Number.isFinite(seconds) || seconds <= 0) return "—";
-  if (seconds < 60) return `${Math.ceil(seconds)} s`;
+  if (seconds < 59.5) return `${Math.ceil(seconds)} s`;
   const total = Math.round(seconds);
   const minutes = Math.floor(total / 60);
   const rest = total % 60;
