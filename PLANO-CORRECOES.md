@@ -54,3 +54,12 @@ Resultado: 239 testes Rust e 39 de front; clippy, fmt, i18n e `git diff --check`
 - A6/C1: queda de conexão no meio de uma substituição com conta real (cópia no servidor do Drive/OneDrive/Dropbox/Nextcloud).
 - C2: limpeza de trava no Windows (a checagem de processo usa `tasklist`).
 - A7/A8: dois perfis da mesma conta com listagem lenta.
+
+## Auditoria 2026-12-04 (Antigravity + OpenCode)
+
+Plano, verificação item a item e decisões: `docs/superpowers/plans/2026-12-04-correcoes-auditoria.md`.
+Branch `correcoes/auditoria-2026-12` (base `80f4a36`): 13 tarefas em 4 ondas, cada uma revisada
+por um agente independente, mais uma revisão final do branch inteiro e uma rodada de correção.
+Resultado: 313 testes Rust (antes 239) com o rclone 1.75.2 real, 88 testes de front (antes 39),
+fmt e clippy limpos, i18n completo. Pendente: rodar o roteiro manual (seção "Fechamento" do plano)
+e conferir no Windows o prefixo `\\?\` e a regra de `\` em nomes da nuvem.
