@@ -68,6 +68,21 @@
   </screenshots>
 
   <releases>
+    <release version="1.2.0-rc.1" date="2026-12-04" type="development">
+      <description>
+        <p>Primeira versão candidata (Release Candidate): correções de uma auditoria completa do app.</p>
+        <ul>
+          <li>Segurança: o Nextcloud por http:// só é aceito para um servidor local de verdade, e as senhas OAuth não ficam mais expostas na interface.</li>
+          <li>Pastas sobrepostas são recusadas mesmo com atalhos (symlinks) ou subpastas que ainda não existem.</li>
+          <li>Envios e downloads pela aba Arquivos esperam a sincronização da mesma pasta terminar, e a cópia de segurança do envio fica fora da pasta sincronizada.</li>
+          <li>Fechar o app ou atualizar durante uma sincronização pergunta antes e para as tarefas com calma.</li>
+          <li>A observação de pastas ignora node_modules, as regras de ignorar e as subpastas excluídas.</li>
+          <li>Esvaziar a lixeira pede confirmação, e a lixeira de pastas removidas expira sozinha em 30 dias.</li>
+          <li>Retentativas automáticas mantêm a espera crescente, e falhas aparecem no cartão da pasta.</li>
+          <li>Arrastar e soltar estável na aba Arquivos, avisos só depois de o salvamento ser confirmado e mensagens de erro também em inglês.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.2.0-beta.6" date="2026-12-02" type="development">
       <description>
         <p>Sexta versão de teste (beta): aviso de versão nova e fim de um aviso que se repetia.</p>
