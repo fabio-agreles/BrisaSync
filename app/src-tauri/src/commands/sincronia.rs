@@ -633,6 +633,16 @@ pub(crate) async fn avisar_parada_pendente(state: &AppState, falhas: usize, past
         .await;
 }
 
+/// Código do erro de uma rodada recusada ou abandonada porque o app está pausado.
+pub(crate) const PAUSADA: &str = "pausada";
+
+pub(crate) fn erro_pausada() -> AppError {
+    AppError::com_codigo(
+        PAUSADA,
+        crate::idioma::texto("a sincronização está pausada", "sync is paused"),
+    )
+}
+
 /// Código do erro de uma preparação abandonada porque a pasta mudou no meio.
 pub(crate) const PASTA_ALTERADA: &str = "pasta_alterada";
 
@@ -729,10 +739,7 @@ pub(crate) async fn registrar_ou_parar(
         // Sem confirmação do daemon a tarefa segue pendente (e visível); o
         // monitor insiste na parada.
         parar_tarefa(state, job_id).await;
-        return Err(AppError::new(crate::idioma::texto(
-            "a sincronização está pausada",
-            "sync is paused",
-        )));
+        return Err(erro_pausada());
     }
     Ok(())
 }
@@ -792,10 +799,7 @@ pub(super) async fn start_profile_inner(
     // começaria logo depois de "Todas as tarefas foram paradas". Como ainda não
     // registramos nenhuma tarefa, basta desistir antes de disparar o bisync.
     if state.paused.load(Ordering::SeqCst) {
-        return Err(AppError::new(crate::idioma::texto(
-            "a sincronização está pausada",
-            "sync is paused",
-        )));
+        return Err(erro_pausada());
     }
     // A preparação usa uma cópia da pasta e pode esperar várias chamadas de
     // rede. Se nesse tempo ela foi desativada, removida ou trocou de conta,
@@ -870,10 +874,7 @@ pub(super) async fn start_profile_inner(
 /// A pasta existe, está ativa e o app não está pausado.
 async fn perfil_pronto_para_rodar(state: &AppState, id: &str) -> AppResult<Profile> {
     if state.paused.load(Ordering::SeqCst) {
-        return Err(AppError::new(crate::idioma::texto(
-            "a sincronização está pausada",
-            "sync is paused",
-        )));
+        return Err(erro_pausada());
     }
 
     let profile = state
@@ -1303,7 +1304,12 @@ async fn conferir_lados(
         let filtro = filtro.clone();
         tokio::task::spawn_blocking(move || contar_itens_locais(&local, &filtro))
             .await
-            .map_err(|erro| AppError::new(format!("falha ao contar a pasta local: {erro}")))?
+            .map_err(|erro| {
+                AppError::new(crate::idioma::escolhe(
+                    format!("falha ao contar a pasta local: {erro}"),
+                    format!("could not count the local folder: {erro}"),
+                ))
+            })?
     };
     if let Some(lado) = bloqueio_por_lado_vazio(resync, remotos == 0, locais == 0) {
         return Err(AppError::new(lado.mensagem()));
@@ -1855,12 +1861,18 @@ pub(crate) fn disparar_retomada(app: &AppHandle, state: &AppState) {
     });
 }
 
+/// O erro de uma rodada da retomada vira "Falha ao retomar"? Não quando a
+/// pausa voltou (agora ou durante a preparação: retomar, pausar e retomar de
+/// novo) nem quando a pasta mudou ou sumiu no meio.
+pub(crate) fn falha_de_retomada(error: &AppError, pausado_agora: bool) -> bool {
+    !pausado_agora && !matches!(error.code.as_deref(), Some(PAUSADA) | Some(PASTA_ALTERADA))
+}
+
 async fn retomar_perfil(state: &AppState, id: &str) {
     let Err(error) = start_profile_auto(state, id).await else {
         return;
     };
-    // Pausado de novo no meio, ou a pasta mudou/sumiu: não é falha.
-    if state.paused.load(Ordering::SeqCst) || error.code.as_deref() == Some(PASTA_ALTERADA) {
+    if !falha_de_retomada(&error, state.paused.load(Ordering::SeqCst)) {
         return;
     }
     state
@@ -2756,5 +2768,20 @@ mod tests {
         assert!(!super::daemon_tem_job(&state).await);
         state.rclone.stop().await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn retomada_so_avisa_falha_de_verdade() {
+        use super::{erro_pausada, falha_de_retomada, PASTA_ALTERADA};
+        use crate::error::AppError;
+        // Pausado de novo durante a retomada: não é falha da pasta.
+        assert!(!falha_de_retomada(&erro_pausada(), false));
+        assert_eq!(erro_pausada().code.as_deref(), Some(super::PAUSADA));
+        assert!(!falha_de_retomada(
+            &AppError::com_codigo(PASTA_ALTERADA, "x"),
+            false
+        ));
+        assert!(!falha_de_retomada(&AppError::new("qualquer"), true));
+        assert!(falha_de_retomada(&AppError::new("sem rede"), false));
     }
 }
