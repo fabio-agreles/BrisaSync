@@ -1,4 +1,4 @@
-import type { Profile } from "./types";
+import type { Profile, Snapshot } from "./types";
 
 /**
  * O que o selo de uma pasta deve dizer agora.
@@ -31,5 +31,21 @@ export function estadoDaPasta(
   if (profile.lastError) return "erro";
   if (!profile.enabled) return "desativada";
   if (profile.resyncNeeded) return profile.lastSync == null ? "primeira" : "ressincronizar";
+  return "emDia";
+}
+
+/**
+ * O estado geral do app, o mesmo na TopBar e na Visão geral.
+ *
+ * Pausa vale mais que tudo; depois vem "sincronizando" (rodada em andamento ou
+ * ainda em preparo, quando `running` não subiu mas `runningProfiles` já tem
+ * pasta); depois "erro" (alguma pasta ativa com falha); senão "emDia".
+ */
+export type EstadoGeral = "pausado" | "sincronizando" | "erro" | "emDia";
+
+export function estadoGeral(snapshot: Snapshot, profiles: readonly Profile[]): EstadoGeral {
+  if (snapshot.paused) return "pausado";
+  if (snapshot.running || (snapshot.runningProfiles?.length ?? 0) > 0) return "sincronizando";
+  if (profiles.some((profile) => profile.enabled && profile.lastError)) return "erro";
   return "emDia";
 }

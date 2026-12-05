@@ -86,10 +86,6 @@ export type Settings = {
   notifications: boolean;
   ignoreRules: string[];
   proxy: string;
-  /** Legado: o Rust não usa mais; fica opcional só até as telas pararem de enviá-lo. */
-  docsConversion?: boolean;
-  /** Legado, idem `docsConversion`. */
-  symlinks?: boolean;
   autoRetry: boolean;
   autoSync: boolean;
   syncIntervalMin: number;
@@ -98,12 +94,12 @@ export type Settings = {
   /** Sempre vazio ao ler: o segredo fica no Rust. Preencha só para trocá-lo. */
   driveClientSecret: string;
   /** Há um segredo do Drive gravado. Ao salvar, segredo vazio + flag ligada mantém o gravado. */
-  driveSecretSalvo?: boolean;
+  driveSecretSalvo: boolean;
   /** App próprio do Dropbox (App Console). Vazios = app do BrisaSync ou do rclone. */
   dropboxClientId: string;
   dropboxClientSecret: string;
   /** Idem `driveSecretSalvo`, para o app secret do Dropbox. */
-  dropboxSecretSalvo?: boolean;
+  dropboxSecretSalvo: boolean;
   /** Idioma da interface: "pt" (padrão) ou "en". */
   language: string;
   /** Fechar a janela encerra o app (padrão: vai para a bandeja). */

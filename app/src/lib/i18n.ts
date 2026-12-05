@@ -523,15 +523,9 @@ const EN: Record<string, string> = {
   "Manter a versão da nuvem?": "Keep the cloud version?",
   "Manter a versão deste computador?": "Keep this computer's version?",
   "Manter as duas versões?": "Keep both versions?",
-  "A cópia deste computador vai para a pasta “conflitos-resolvidos” da configuração do BrisaSync. Nada é apagado, e a versão da nuvem volta ao nome original.":
-    "This computer's copy goes to the “conflitos-resolvidos” folder in BrisaSync's configuration. Nothing is deleted, and the cloud version returns to the original name.",
-  "A cópia da nuvem vai para a pasta “conflitos-resolvidos” da configuração do BrisaSync. Nada é apagado, e a versão local volta ao nome original.":
-    "The cloud copy goes to the “conflitos-resolvidos” folder in BrisaSync's configuration. Nothing is deleted, and the local version returns to the original name.",
   "As duas cópias continuam na pasta, renomeadas com “(nuvem)” e “(local)”. O próximo bisync envia o resultado para a nuvem.":
     "Both copies stay in the folder, renamed with “(nuvem)” and “(local)”. The next bisync sends the result to the cloud.",
   "Resolver": "Resolve",
-  "A versão descartada fica guardada em “conflitos-resolvidos” dentro da configuração do BrisaSync.":
-    "The discarded version is kept in “conflitos-resolvidos” inside BrisaSync's configuration.",
 
   // ---- ajustes ----------------------------------------------------------
   "Nenhuma conta conectada.": "No account connected.",
@@ -761,6 +755,31 @@ const EN: Record<string, string> = {
   "Alterações salvas.": "Changes saved.",
   "Pastas com exclusões barradas ficaram de fora. Decida em Pastas.":
     "Folders with blocked deletions were skipped. Decide in Folders.",
+  // Tarefa 12 da auditoria
+  "Preparando a sincronização…": "Preparing to sync…",
+  "Veja o motivo em Pastas.": "See the reason in Folders.",
+  "Não foi possível ler a cota.": "Could not read the quota.",
+  "Tentar de novo": "Try again",
+  "Fecha ao sair": "Quits on close",
+  "Fechar a janela encerra o app.": "Closing the window quits the app.",
+  "Intervalo da pasta salvo.": "Folder interval saved.",
+  "Esvaziar a lixeira?": "Empty the trash?",
+  "Esvaziar": "Empty",
+  "Os arquivos da lixeira são apagados de vez e não dá para restaurá-los depois.":
+    "Files in the trash are deleted for good and cannot be restored afterwards.",
+  "Algumas pastas estão sincronizando; a lixeira delas fica para depois.":
+    "Some folders are syncing; their trash will be emptied later.",
+  "A cópia deste computador vai para “Lixeira e versões anteriores”, aqui nesta tela, e dá para restaurá-la. A versão da nuvem volta ao nome original.":
+    "This computer's copy goes to “Trash and previous versions”, on this screen, and can be restored. The cloud version returns to the original name.",
+  "A cópia da nuvem vai para a lixeira do provedor (a do próprio serviço, fora do BrisaSync). A versão local volta ao nome original.":
+    "The cloud copy goes to the provider's own trash (the service's, outside BrisaSync). The local version returns to the original name.",
+  "A cópia descartada fica em “Lixeira e versões anteriores”, nesta tela.":
+    "The discarded copy is kept in “Trash and previous versions”, on this screen.",
+  "A cópia descartada fica na lixeira do provedor, não nesta tela.":
+    "The discarded copy is kept in the provider's trash, not on this screen.",
+  "•••••••• (salvo)": "•••••••• (saved)",
+  "Apagar credenciais": "Delete credentials",
+  "Credenciais apagadas.": "Credentials deleted.",
 };
 
 export type ChaveDeTraducao = keyof typeof EN;

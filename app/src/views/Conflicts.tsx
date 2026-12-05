@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Icon } from "../components/Icons";
 import { Modal } from "../components/Modal";
-import { api, errorMessage, isDesktop } from "../lib/bridge";
+import { api, errorCode, errorMessage, isDesktop } from "../lib/bridge";
 import { formatBytes, relativeTime } from "../lib/format";
 import { useT } from "../lib/i18n";
 import type { Conflict, TrashItem } from "../lib/types";
@@ -18,13 +18,13 @@ const RESOLUTIONS: Record<
     label: "Manter da nuvem",
     title: "Manter a versão da nuvem?",
     description:
-      "A cópia deste computador vai para a pasta “conflitos-resolvidos” da configuração do BrisaSync. Nada é apagado, e a versão da nuvem volta ao nome original.",
+      "A cópia deste computador vai para “Lixeira e versões anteriores”, aqui nesta tela, e dá para restaurá-la. A versão da nuvem volta ao nome original.",
   },
   local: {
     label: "Manter a minha",
     title: "Manter a versão deste computador?",
     description:
-      "A cópia da nuvem vai para a pasta “conflitos-resolvidos” da configuração do BrisaSync. Nada é apagado, e a versão local volta ao nome original.",
+      "A cópia da nuvem vai para a lixeira do provedor (a do próprio serviço, fora do BrisaSync). A versão local volta ao nome original.",
   },
   both: {
     label: "Manter as duas",
@@ -50,6 +50,7 @@ export function Conflicts({
   const [pending, setPending] = useState<{ conflict: Conflict; action: Resolution } | null>(null);
   const [busy, setBusy] = useState(false);
   const [trash, setTrash] = useState<TrashItem[]>([]);
+  const [confirmarEsvaziar, setConfirmarEsvaziar] = useState(false);
 
   const loadTrash = useCallback(async () => {
     try {
@@ -91,9 +92,18 @@ export function Conflicts({
       setTrash([]);
       notify(t("Lixeira esvaziada."), "ok");
     } catch (cause) {
-      notify(errorMessage(cause), "error");
+      if (errorCode(cause) === "pasta_sincronizando") {
+        // Não é falha: o backend deixou de fora o que pertence a pastas em rodada.
+        notify(
+          t("Algumas pastas estão sincronizando; a lixeira delas fica para depois."),
+          "info",
+        );
+      } else {
+        notify(errorMessage(cause), "error");
+      }
+      await loadTrash();
     }
-  }, [notify, t]);
+  }, [loadTrash, notify, t]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -122,6 +132,8 @@ export function Conflicts({
       onCount?.(remaining.length);
       notify(t("Conflito resolvido: {arquivo}", { arquivo: pending.conflict.baseName }), "ok");
       setPending(null);
+      // A cópia descartada acabou de cair na lixeira: a lista precisa mostrá-la.
+      await loadTrash();
     } catch (cause) {
       notify(errorMessage(cause), "error");
     } finally {
@@ -261,7 +273,7 @@ export function Conflicts({
             </p>
           </div>
           {trash.length > 0 ? (
-            <button className="btn sm ghost" onClick={() => void clearTrash()}>
+            <button className="btn sm ghost" onClick={() => setConfirmarEsvaziar(true)}>
               <Icon name="trash" size={14} />
               {t("Esvaziar lixeira")}
             </button>
@@ -304,6 +316,35 @@ export function Conflicts({
         )}
       </section>
 
+      {confirmarEsvaziar ? (
+        <Modal
+          title={t("Esvaziar a lixeira?")}
+          onClose={() => setConfirmarEsvaziar(false)}
+          footer={
+            <>
+              <button className="btn ghost" onClick={() => setConfirmarEsvaziar(false)}>
+                {t("Cancelar")}
+              </button>
+              <button
+                className="btn danger"
+                onClick={() => {
+                  setConfirmarEsvaziar(false);
+                  void clearTrash();
+                }}
+              >
+                {t("Esvaziar")}
+              </button>
+            </>
+          }
+        >
+          <p style={{ fontSize: 13, color: "var(--text-soft)" }}>
+            {t(
+              "Os arquivos da lixeira são apagados de vez e não dá para restaurá-los depois.",
+            )}
+          </p>
+        </Modal>
+      ) : null}
+
       {pending ? (
         <Modal
           title={t(RESOLUTIONS[pending.action].title)}
@@ -327,12 +368,14 @@ export function Conflicts({
           <p style={{ fontSize: 13, color: "var(--text-soft)" }}>
             {t(RESOLUTIONS[pending.action].description)}
           </p>
-          <div className="banner info">
-            <Icon name="shield" size={16} />
-            {t(
-              "A versão descartada fica guardada em “conflitos-resolvidos” dentro da configuração do BrisaSync.",
-            )}
-          </div>
+          {pending.action !== "both" ? (
+            <div className="banner info">
+              <Icon name="shield" size={16} />
+              {pending.action === "remote"
+                ? t("A cópia descartada fica em “Lixeira e versões anteriores”, nesta tela.")
+                : t("A cópia descartada fica na lixeira do provedor, não nesta tela.")}
+            </div>
+          ) : null}
           <p className="mono" style={{ fontSize: 11.5, color: "var(--muted)" }}>
             {pending.conflict.baseName}
           </p>

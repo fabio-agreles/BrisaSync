@@ -30,15 +30,15 @@ const DEFAULT_SETTINGS: Settings = {
   notifications: true,
   ignoreRules: [],
   proxy: "",
-  docsConversion: false,
-  symlinks: false,
   autoRetry: true,
   autoSync: true,
   syncIntervalMin: 5,
   driveClientId: "",
   driveClientSecret: "",
+  driveSecretSalvo: false,
   dropboxClientId: "",
   dropboxClientSecret: "",
+  dropboxSecretSalvo: false,
   language: "pt",
   closeQuits: false,
   conflictPolicy: "ask",
@@ -117,7 +117,7 @@ export default function App() {
   }, []);
 
   const { activity, setActivity, refreshActivity, clearActivity } = useActivity(notify);
-  const { usage, setUsage, refreshUsage } = useUsage();
+  const { usage, setUsage, usageErro, refreshUsage } = useUsage();
   const [profilesState, setProfilesState] = useState<import("./lib/types").Profile[]>([]);
   const {
     engine,
@@ -564,6 +564,7 @@ export default function App() {
         conflictCount={conflictCount}
         updateAvailable={atualizacao !== null}
         engine={engine}
+        closeQuits={settings.closeQuits}
       />
 
       <div className="main">
@@ -586,6 +587,7 @@ export default function App() {
               profiles={profiles}
               activity={activity}
               usage={usage}
+              usageErro={usageErro}
               emails={emails}
               onRefreshUsage={() => void refreshUsage(true)}
               onSyncAll={() => void syncAll()}
@@ -616,7 +618,7 @@ export default function App() {
               profiles={profiles}
               accounts={accounts}
               onAddFolder={() => setAddFolderOpen(true)}
-              onUpdate={(profile) => void updateProfile(profile)}
+              onUpdate={updateProfile}
               onDelete={(id) => void deleteProfile(id)}
               onSync={(id, resync, force) => void syncProfile(id, resync, force)}
               runningProfiles={snapshot.runningProfiles}

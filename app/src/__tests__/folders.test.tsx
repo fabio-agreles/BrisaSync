@@ -1,7 +1,8 @@
 import "@testing-library/jest-dom/vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { Profile } from "../lib/types";
+import { api } from "../lib/bridge";
 import { Folders } from "../views/Folders";
 
 const base: Profile = {
@@ -25,7 +26,7 @@ function montar(profile: Profile) {
         { name: "pessoal", provider: "drive", label: "Pessoal", clientOrigem: "brisasync" },
       ]}
       onAddFolder={() => {}}
-      onUpdate={() => {}}
+      onUpdate={async () => true}
       onDelete={() => {}}
       onSync={onSync}
       notify={() => {}}
@@ -63,5 +64,62 @@ describe("Folders: botão Sincronizar", () => {
     const onSync = montar({ ...base, lastError: null, resyncNeeded: true, lastSync: 1 });
     fireEvent.click(screen.getByRole("button", { name: "Sincronizar Documentos" }));
     expect(onSync).toHaveBeenCalledWith("p1", false);
+  });
+});
+
+describe("Folders: toasts só depois do salvamento", () => {
+  function montarComUpdate(onUpdate: (p: Profile, mensagem?: string) => Promise<boolean>) {
+    const notify = vi.fn();
+    render(
+      <Folders
+        profiles={[{ ...base, lastError: null }]}
+        accounts={[
+          { name: "pessoal", provider: "drive", label: "Pessoal", clientOrigem: "brisasync" },
+        ]}
+        onAddFolder={() => {}}
+        onUpdate={onUpdate}
+        onDelete={() => {}}
+        onSync={() => {}}
+        notify={notify}
+      />,
+    );
+    return notify;
+  }
+
+  it("trocar o intervalo passa a mensagem 'Intervalo da pasta salvo.'", () => {
+    const onUpdate = vi.fn().mockResolvedValue(true);
+    montarComUpdate(onUpdate);
+    fireEvent.change(screen.getByLabelText("Intervalo desta pasta"), { target: { value: "15" } });
+    expect(onUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "p1", syncIntervalMin: 15 }),
+      "Intervalo da pasta salvo.",
+    );
+  });
+
+  it("seleção salva: a mensagem vai junto e a janela fica aberta se o salvamento falha", async () => {
+    vi.spyOn(api, "listRemote").mockResolvedValue([]);
+    const onUpdate = vi.fn().mockResolvedValue(false);
+    const notify = montarComUpdate(onUpdate);
+    fireEvent.click(screen.getByRole("button", { name: "Escolher subpastas" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Salvar seleção" }));
+    await waitFor(() =>
+      expect(onUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "p1" }),
+        expect.stringContaining("Seleção salva"),
+      ),
+    );
+    expect(notify).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Salvar seleção" })).toBeInTheDocument();
+  });
+
+  it("seleção salva: fecha a janela só depois do salvamento confirmado", async () => {
+    vi.spyOn(api, "listRemote").mockResolvedValue([]);
+    const onUpdate = vi.fn().mockResolvedValue(true);
+    montarComUpdate(onUpdate);
+    fireEvent.click(screen.getByRole("button", { name: "Escolher subpastas" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Salvar seleção" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Salvar seleção" })).toBeNull(),
+    );
   });
 });

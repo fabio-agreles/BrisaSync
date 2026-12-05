@@ -27,13 +27,16 @@ export function AbaSincronizacao({
   const erroProxy = erroDoProxy(proxy);
   const salvarProxy = () => {
     if (erroProxy) return;
-    onUpdate({ proxy: proxy.trim() });
-    notify(
-      proxy.trim()
-        ? t("Proxy salvo. Vale para as próximas sincronizações.")
-        : t("Proxy removido: o BrisaSync usa o do sistema."),
-      "ok",
-    );
+    // O aviso só vale depois que o backend aceitou o proxy.
+    void Promise.resolve(onUpdate({ proxy: proxy.trim() })).then((salvou) => {
+      if (salvou === false) return;
+      notify(
+        proxy.trim()
+          ? t("Proxy salvo. Vale para as próximas sincronizações.")
+          : t("Proxy removido: o BrisaSync usa o do sistema."),
+        "ok",
+      );
+    });
   };
 
   useEffect(() => {

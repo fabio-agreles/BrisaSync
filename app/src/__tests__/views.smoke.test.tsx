@@ -1,9 +1,13 @@
 import "@testing-library/jest-dom/vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import { Activity } from "../views/Activity";
-import type { ActivityEntry } from "../lib/types";
+import { api } from "../lib/bridge";
+import { AddFolderModal } from "../components/AddFolderModal";
+import { Conflicts } from "../views/Conflicts";
+import { Dashboard } from "../views/Dashboard";
+import type { Account, ActivityEntry, Profile, Snapshot } from "../lib/types";
 
 describe("UI smoke tests", () => {
   it("filters Activity entries by search query", () => {
@@ -54,5 +58,226 @@ describe("UI smoke tests", () => {
     expect(screen.getByText("Algo deu errado.")).toBeInTheDocument();
     expect(screen.getByText("falha simulada")).toBeInTheDocument();
     spy.mockRestore();
+  });
+});
+
+const perfil: Profile = {
+  id: "p1",
+  account: "pessoal",
+  remotePath: "Docs",
+  localPath: "/tmp/docs",
+  enabled: true,
+  resyncNeeded: false,
+  lastSync: null,
+  lastError: null,
+  lastBytes: 0,
+};
+
+const parado: Snapshot = {
+  engineReady: true,
+  paused: false,
+  running: false,
+  speed: 0,
+  bytes: 0,
+  totalBytes: 0,
+  errors: 0,
+  transfers: [],
+  jobs: 0,
+};
+
+function montarDashboard(extra: {
+  snapshot?: Partial<Snapshot>;
+  profiles?: Profile[];
+  usage?: import("../lib/types").AccountUsage[];
+  usageErro?: boolean;
+  onRefreshUsage?: () => void;
+  onPauseFor?: (m: number) => void;
+}) {
+  return render(
+    <Dashboard
+      snapshot={{ ...parado, ...extra.snapshot }}
+      accounts={[{ name: "pessoal", provider: "drive", label: "P", clientOrigem: "brisasync" }]}
+      profiles={extra.profiles ?? [perfil]}
+      activity={[]}
+      usage={extra.usage ?? []}
+      usageErro={extra.usageErro}
+      emails={{}}
+      onRefreshUsage={extra.onRefreshUsage ?? (() => {})}
+      onSyncAll={() => {}}
+      onTogglePause={() => {}}
+      onPauseFor={extra.onPauseFor ?? (() => {})}
+      onAddAccount={() => {}}
+      onOpenActivity={() => {}}
+      onOpenFolders={() => {}}
+      onSyncProfile={() => {}}
+      onDeleteAccount={async () => {}}
+    />,
+  );
+}
+
+describe("Dashboard: estado geral e armazenamento", () => {
+  it("pasta ativa com erro mostra 'Uma pasta com erro'", () => {
+    montarDashboard({ profiles: [{ ...perfil, lastError: "falhou" }] });
+    expect(screen.getByRole("heading", { name: "Uma pasta com erro" })).toBeInTheDocument();
+    expect(screen.queryByText("Tudo em dia")).toBeNull();
+  });
+
+  it("rodada em preparo (runningProfiles) mostra 'Sincronizando agora'", () => {
+    montarDashboard({ snapshot: { runningProfiles: ["p1"] } });
+    expect(screen.getByRole("heading", { name: "Sincronizando agora" })).toBeInTheDocument();
+  });
+
+  it("usageErro sem dados mostra a mensagem e 'Tentar de novo'", () => {
+    const onRefreshUsage = vi.fn();
+    montarDashboard({ usageErro: true, onRefreshUsage });
+    expect(screen.getByText("Não foi possível ler a cota.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Tentar de novo" }));
+    expect(onRefreshUsage).toHaveBeenCalled();
+    expect(screen.queryByText("Lendo a cota…")).toBeNull();
+  });
+});
+
+describe("Dashboard: menu 'Pausar por…'", () => {
+  it("fecha com Escape e com clique fora", () => {
+    montarDashboard({});
+    const abrir = () => fireEvent.click(screen.getByRole("button", { name: "Pausar por tempo" }));
+    abrir();
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    abrir();
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+});
+
+describe("Sidebar: closeQuits", () => {
+  const props = {
+    view: "dashboard" as const,
+    onNavigate: () => {},
+    folderCount: 0,
+    conflictCount: 0,
+    updateAvailable: false,
+    engine: null,
+  };
+
+  it("com closeQuits diz que fechar a janela encerra o app", async () => {
+    vi.resetModules();
+    vi.doMock("../lib/bridge", async (original) => ({
+      ...(await original<typeof import("../lib/bridge")>()),
+      isDesktop: true,
+    }));
+    const { Sidebar: SidebarDesktop } = await import("../components/Sidebar");
+    render(<SidebarDesktop {...props} closeQuits />);
+    expect(screen.getByText("Fechar a janela encerra o app.")).toBeInTheDocument();
+    expect(screen.queryByText("Fechar a janela não interrompe as pastas.")).toBeNull();
+    vi.doUnmock("../lib/bridge");
+  });
+
+  it("sem closeQuits continua dizendo que fica na bandeja", async () => {
+    vi.resetModules();
+    vi.doMock("../lib/bridge", async (original) => ({
+      ...(await original<typeof import("../lib/bridge")>()),
+      isDesktop: true,
+    }));
+    const { Sidebar: SidebarDesktop } = await import("../components/Sidebar");
+    render(<SidebarDesktop {...props} closeQuits={false} />);
+    expect(screen.getByText("Fechar a janela não interrompe as pastas.")).toBeInTheDocument();
+    vi.doUnmock("../lib/bridge");
+  });
+});
+
+describe("Conflitos: lixeira e textos", () => {
+  const conflito = {
+    id: "c1",
+    folder: "Docs",
+    localFolder: "/tmp/docs",
+    baseName: "a.txt",
+    path1: "/tmp/docs/a.txt..path1",
+    path2: "/tmp/docs/a.txt..path2",
+    path1Size: 1,
+    path2Size: 1,
+    path1Modified: null,
+    path2Modified: null,
+  };
+  const item = { id: "t1", name: "velho.txt", relativePath: "x", size: 1, deletedAt: Date.now() };
+
+  it("Esvaziar lixeira pede confirmação; cancelar não chama emptyTrash", async () => {
+    vi.spyOn(api, "scanConflicts").mockResolvedValue([]);
+    vi.spyOn(api, "listTrash").mockResolvedValue([item] as never);
+    const vazia = vi.spyOn(api, "emptyTrash").mockResolvedValue(undefined);
+    render(<Conflicts notify={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Esvaziar lixeira" }));
+    expect(vazia).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));
+    expect(vazia).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Esvaziar lixeira" }));
+    fireEvent.click(screen.getByRole("button", { name: "Esvaziar" }));
+    await waitFor(() => expect(vazia).toHaveBeenCalledTimes(1));
+  });
+
+  it("pasta_sincronizando vira aviso informativo e recarrega a lixeira", async () => {
+    vi.spyOn(api, "scanConflicts").mockResolvedValue([]);
+    const lista = vi.spyOn(api, "listTrash").mockResolvedValue([item] as never);
+    vi.spyOn(api, "emptyTrash").mockRejectedValue({ code: "pasta_sincronizando", message: "x" });
+    const notify = vi.fn();
+    render(<Conflicts notify={notify} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Esvaziar lixeira" }));
+    fireEvent.click(screen.getByRole("button", { name: "Esvaziar" }));
+    await waitFor(() =>
+      expect(notify).toHaveBeenCalledWith(
+        "Algumas pastas estão sincronizando; a lixeira delas fica para depois.",
+        "info",
+      ),
+    );
+    expect(lista.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("resolver conflito recarrega a lixeira e o texto fala da lixeira real", async () => {
+    vi.spyOn(api, "scanConflicts").mockResolvedValue([conflito]);
+    const lista = vi.spyOn(api, "listTrash").mockResolvedValue([]);
+    vi.spyOn(api, "resolveConflict").mockResolvedValue([]);
+    render(<Conflicts notify={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Manter a minha" }));
+    expect(screen.getAllByText(/lixeira do provedor/).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/conflitos-resolvidos/)).toBeNull();
+    const antes = lista.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Resolver" }));
+    await waitFor(() => expect(lista.mock.calls.length).toBeGreaterThan(antes));
+  });
+
+  it("Manter da nuvem manda a cópia local para 'Lixeira e versões anteriores'", async () => {
+    vi.spyOn(api, "scanConflicts").mockResolvedValue([conflito]);
+    vi.spyOn(api, "listTrash").mockResolvedValue([]);
+    render(<Conflicts notify={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Manter da nuvem" }));
+    expect(screen.getAllByText(/Lixeira e versões anteriores/).length).toBeGreaterThan(0);
+  });
+});
+
+describe("AddFolderModal: trocar a conta", () => {
+  it("zera a pasta da nuvem digitada", async () => {
+    vi.spyOn(api, "listRemote").mockResolvedValue([]);
+    const contas: Account[] = [
+      { name: "a", provider: "drive", label: "A", clientOrigem: "brisasync" },
+      { name: "b", provider: "drive", label: "B", clientOrigem: "brisasync" },
+    ];
+    render(
+      <AddFolderModal
+        accounts={contas}
+        onClose={() => {}}
+        onCreate={async () => {}}
+        notify={() => {}}
+      />,
+    );
+    const campo = screen.getByLabelText("Pasta na nuvem");
+    fireEvent.change(campo, { target: { value: "Projetos/X" } });
+    expect(campo).toHaveValue("Projetos/X");
+    fireEvent.change(screen.getByLabelText("Conta"), { target: { value: "b" } });
+    expect(campo).toHaveValue("");
+    await waitFor(() => expect(api.listRemote).toHaveBeenCalledWith("b", ""));
   });
 });

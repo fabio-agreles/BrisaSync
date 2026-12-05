@@ -1,26 +1,33 @@
 import { Icon } from "./Icons";
 import type { Profile, Snapshot } from "../lib/types";
+import { estadoGeral } from "../lib/estadoDaPasta";
 import { useT } from "../lib/i18n";
 
 type Tr = (texto: string, valores?: Record<string, string | number>) => string;
 
 function statusOf(snapshot: Snapshot, profiles: Profile[], tr: Tr) {
-  if (snapshot.paused) return { tone: "warn", label: tr("Pausado") };
-  if (snapshot.running) {
-    const count = snapshot.jobs;
-    return {
-      tone: "busy",
-      label:
-        count === 1
-          ? tr("Sincronizando 1 tarefa")
-          : tr("Sincronizando {n} tarefas", { n: count }),
-    };
+  switch (estadoGeral(snapshot, profiles)) {
+    case "pausado":
+      return { tone: "warn", label: tr("Pausado") };
+    case "sincronizando": {
+      // Em preparo ainda não há tarefa contada: "0 tarefas" seria um número falso.
+      const count = snapshot.jobs;
+      return {
+        tone: "busy",
+        label:
+          !snapshot.running || count === 0
+            ? tr("Sincronizando agora")
+            : count === 1
+              ? tr("Sincronizando 1 tarefa")
+              : tr("Sincronizando {n} tarefas", { n: count }),
+      };
+    }
+    case "erro":
+      // "Tudo em dia" com uma pasta falhando enganava: o selo concorda com a lista.
+      return { tone: "error", label: tr("Uma pasta com erro") };
+    default:
+      return { tone: "ok", label: tr("Tudo em dia") };
   }
-  // "Tudo em dia" com uma pasta falhando enganava: o selo concorda com a lista.
-  if (profiles.some((profile) => profile.enabled && profile.lastError)) {
-    return { tone: "error", label: tr("Uma pasta com erro") };
-  }
-  return { tone: "ok", label: tr("Tudo em dia") };
 }
 
 export function TopBar({

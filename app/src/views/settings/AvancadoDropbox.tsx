@@ -29,7 +29,7 @@ export function AvancadoDropbox({
   settings: SettingsModel;
   accounts: Account[];
   oauth: OAuthInfo | null;
-  onUpdate: (patch: Partial<SettingsModel>) => void;
+  onUpdate: (patch: Partial<SettingsModel>) => Promise<boolean> | void;
   notify: (message: string, kind?: "info" | "ok" | "error") => void;
 }) {
   const t = useT();
@@ -55,7 +55,9 @@ export function AvancadoDropbox({
   const salvar = () => {
     const chave = appKey.trim();
     const segredo = appSecret.trim();
-    if (!chave !== !segredo) {
+    // Campo vazio com segredo gravado = manter o gravado (ele nunca volta do Rust).
+    const mantem = Boolean(settings.dropboxSecretSalvo) && !segredo && Boolean(chave);
+    if (!chave !== !(segredo || mantem)) {
       notify(t("Preencha o app key e o app secret juntos — ou deixe os dois em branco."), "error");
       return;
     }
@@ -66,13 +68,21 @@ export function AvancadoDropbox({
       );
       return;
     }
-    onUpdate({ dropboxClientId: chave, dropboxClientSecret: segredo });
-    notify(
-      chave
-        ? t("App do Dropbox salvo. Contas do Dropbox já conectadas precisam ser conectadas de novo.")
-        : t("App do Dropbox apagado. Novas contas voltam a usar o app padrão."),
-      "ok",
-    );
+    void Promise.resolve(
+      onUpdate({
+        dropboxClientId: chave,
+        dropboxClientSecret: segredo,
+        dropboxSecretSalvo: Boolean(segredo) || mantem,
+      }),
+    ).then((salvou) => {
+      if (salvou === false) return;
+      notify(
+        chave
+          ? t("App do Dropbox salvo. Contas do Dropbox já conectadas precisam ser conectadas de novo.")
+          : t("App do Dropbox apagado. Novas contas voltam a usar o app padrão."),
+        "ok",
+      );
+    });
   };
 
   return (
@@ -156,7 +166,11 @@ export function AvancadoDropbox({
                   value={appSecret}
                   spellCheck={false}
                   autoComplete="off"
-                  placeholder="••••••••••••••••"
+                  placeholder={
+                    settings.dropboxSecretSalvo && !appSecret
+                      ? t("•••••••• (salvo)")
+                      : "••••••••••••••••"
+                  }
                   onChange={(event) => setAppSecret(event.target.value)}
                 />
                 <button

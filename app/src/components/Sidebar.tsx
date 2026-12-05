@@ -28,6 +28,7 @@ export function Sidebar({
   conflictCount,
   updateAvailable,
   engine,
+  closeQuits = false,
 }: {
   view: ViewId;
   onNavigate: (view: ViewId) => void;
@@ -35,6 +36,8 @@ export function Sidebar({
   conflictCount: number;
   updateAvailable: boolean;
   engine: EngineStatus | null;
+  /** Fechar a janela encerra o app (em vez de ir para a bandeja). */
+  closeQuits?: boolean;
 }) {
   const t = useT();
 
@@ -92,8 +95,10 @@ export function Sidebar({
                 : t("Instale o rclone para sincronizar de verdade.")}
             </div>
             <div className="sidebar-card">
-              <strong>{t("Sincroniza na bandeja")}</strong>
-              {t("Fechar a janela não interrompe as pastas.")}
+              <strong>{closeQuits ? t("Fecha ao sair") : t("Sincroniza na bandeja")}</strong>
+              {closeQuits
+                ? t("Fechar a janela encerra o app.")
+                : t("Fechar a janela não interrompe as pastas.")}
             </div>
           </>
         ) : (
