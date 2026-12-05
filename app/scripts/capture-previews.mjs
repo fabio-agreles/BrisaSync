@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Captura as prévias usadas no README e no metainfo do Flatpak.
 // Roda contra o build web em modo demonstração (dados simulados).
+// As imagens do site vão para site/public/assets/images/ (fonte do site) e chegam a docs/ por `npm run publish`, em site/.
 
 import { mkdir, copyFile } from "node:fs/promises";
 import path from "node:path";
@@ -9,7 +10,7 @@ import { pathToFileURL } from "node:url";
 
 const BASE = process.env.PREVIEW_URL ?? "http://localhost:4173";
 const OUT = process.env.PREVIEW_DIR ?? path.join("docs", "previews");
-const DOCS_IMAGES = path.resolve("..", "docs", "assets", "images");
+const DOCS_IMAGES = path.resolve("..", "site", "public", "assets", "images");
 
 // 1240x900 @2x = 2480x1800, o tamanho padrão do metainfo e documentação.
 const VIEWPORT = { width: 1240, height: 900 };
@@ -161,15 +162,15 @@ async function main() {
     await tema.first().click(); // restaura tema
   }
 
-  // Copiar imagens correspondentes para docs/assets/images/ do site
-  console.log("Atualizando docs/assets/images/...");
+  // Copiar imagens correspondentes para site/public/assets/images/ do site
+  console.log("Atualizando site/public/assets/images/...");
   await copyFile(path.join(OUT, "preview-dashboard.png"), path.join(DOCS_IMAGES, "visao-geral.png"));
   await copyFile(path.join(OUT, "preview-folders.png"), path.join(DOCS_IMAGES, "pastas.png"));
   await copyFile(path.join(OUT, "preview-files.png"), path.join(DOCS_IMAGES, "arquivos.png"));
   await copyFile(path.join(OUT, "preview-settings.png"), path.join(DOCS_IMAGES, "ajustes.png"));
   await copyFile(path.join(OUT, "preview-dark.png"), path.join(DOCS_IMAGES, "tema-escuro.png"));
 
-  // Capturar também as 5 telas em inglês para docs/assets/images/en/
+  // Capturar também as 5 telas em inglês para site/public/assets/images/en/
   const DOCS_IMAGES_EN = path.join(DOCS_IMAGES, "en");
   await mkdir(DOCS_IMAGES_EN, { recursive: true });
   await nav("Ajustes");
@@ -194,10 +195,10 @@ async function main() {
       await page.waitForTimeout(600);
       await page.screenshot({ path: path.join(DOCS_IMAGES_EN, "tema-escuro.png") });
     }
-    console.log("✔ Capturas em inglês salvas em docs/assets/images/en/");
+    console.log("✔ Capturas em inglês salvas em site/public/assets/images/en/");
   }
   await copyFile(path.join(OUT, "preview-dark.png"), path.join(DOCS_IMAGES, "tema-escuro.png"));
-  console.log("✔ Imagens de docs/assets/images/ atualizadas!");
+  console.log("✔ Imagens de site/public/assets/images/ atualizadas!");
 
   await context.close();
   await browser.close();
