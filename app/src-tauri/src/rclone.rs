@@ -284,9 +284,6 @@ impl Rclone {
     /// Geração do daemon atual: começa em 0 e sobe a cada daemon novo que fica
     /// pronto. Um valor diferente do guardado antes indica que o rclone foi
     /// reiniciado (e os jobs/estado do daemon anterior não existem mais).
-    // Ainda sem consumidor fora dos testes: quem acompanha jobs do daemon (T9)
-    // passa a usá-la.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn geracao(&self) -> u64 {
         self.inner.geracao.load(Ordering::SeqCst)
     }

@@ -7,7 +7,7 @@ use crate::{
     tray::Estado,
 };
 use serde_json::{json, Value};
-use std::{sync::atomic::Ordering, time::Duration};
+use std::{collections::HashSet, sync::atomic::Ordering, time::Duration};
 use tauri::{AppHandle, Emitter, Manager};
 
 pub(crate) mod texto;
@@ -26,6 +26,7 @@ pub fn spawn(app: AppHandle) {
 
 async fn tick(app: &AppHandle) {
     let state = app.state::<AppState>();
+    manutencao_diaria(app, &state).await;
     // Vale também com o app pausado: é justamente a pausa que costuma pedir
     // a parada, e uma tarefa que não parou não pode ficar esquecida.
     if state.rclone.is_running().await {
@@ -39,11 +40,16 @@ async fn tick(app: &AppHandle) {
         );
         return;
     }
+    // Um daemon novo já de pé, mas com tarefas de uma geração anterior: os ids
+    // delas não existem mais (ou, pior, foram reaproveitados por outra tarefa).
+    if state.rclone.is_running().await {
+        reconciliar_jobs_orfaos(app, &state, Some(state.rclone.geracao())).await;
+    }
     if !state.rclone.is_running().await {
         // O daemon caiu (OOM, encerrado por fora) com tarefas ainda pendentes:
         // sem isto elas nunca mais seriam lidas e o autosync manteria os perfis
         // como ocupados para sempre. Encerra os órfãos e libera os perfis.
-        reconciliar_jobs_orfaos(app, &state).await;
+        reconciliar_jobs_orfaos(app, &state, None).await;
         set_status(
             app,
             Estado::Offline,
@@ -98,6 +104,78 @@ async fn tick(app: &AppHandle) {
     }
 }
 
+/// Intervalo entre as faxinas (lixeira local e backups de envio na nuvem).
+const INTERVALO_DA_FAXINA_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// Última faxina (ms) de cada tipo. Só em memória: ao reabrir o app ela roda
+/// de novo, o que é inofensivo (as duas são idempotentes).
+static ULTIMA_FAXINA_LOCAL: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
+static ULTIMA_FAXINA_NUVEM: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
+
+/// Já passou um dia desde a última faxina?
+pub(crate) fn faxina_vencida(ultima_ms: Option<u64>, agora_ms: u64) -> bool {
+    ultima_ms.is_none_or(|ultima| agora_ms.saturating_sub(ultima) >= INTERVALO_DA_FAXINA_MS)
+}
+
+/// Marca a faxina como feita agora, se estava vencida. `true` = quem chamou
+/// deve fazê-la.
+fn reservar_faxina(trava: &std::sync::Mutex<Option<u64>>, agora_ms: u64) -> bool {
+    let Ok(mut ultima) = trava.lock() else {
+        return false;
+    };
+    if !faxina_vencida(*ultima, agora_ms) {
+        return false;
+    }
+    *ultima = Some(agora_ms);
+    true
+}
+
+/// Uma vez por dia: expira a lixeira local (sem precisar abrir a tela) e poda
+/// os backups de arquivos sobrescritos por envio na nuvem. Em tarefa própria
+/// para não atrasar o monitor.
+async fn manutencao_diaria(app: &AppHandle, state: &AppState) {
+    let agora = now_ms();
+    if reservar_faxina(&ULTIMA_FAXINA_LOCAL, agora) {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let state = app.state::<AppState>();
+            // A guarda fica com a tarefa até a varredura acabar.
+            let _guarda = state.lixeira_trava.lock().await;
+            let app_blocking = app.clone();
+            let resultado = tokio::task::spawn_blocking(move || {
+                crate::commands::purgar_lixeira_vencida(&app_blocking.state::<AppState>());
+            })
+            .await;
+            if let Err(erro) = resultado {
+                eprintln!("lixeira local: a limpeza diária falhou: {erro}");
+            }
+        });
+    }
+    // A poda da nuvem usa o daemon: não o liga só para isso.
+    if state.rclone.is_running().await && reservar_faxina(&ULTIMA_FAXINA_NUVEM, agora) {
+        let contas = contas_com_pasta(&state.profiles.lock().await);
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let state = app.state::<AppState>();
+            for conta in contas {
+                crate::commands::podar_envios_da_nuvem(&state, &conta).await;
+            }
+        });
+    }
+}
+
+/// Contas que têm ao menos uma pasta, sem repetição e em ordem.
+fn contas_com_pasta(perfis: &[Profile]) -> Vec<String> {
+    let mut contas: Vec<String> = perfis
+        .iter()
+        .filter(|perfil| !perfil.account.is_empty())
+        .map(|perfil| perfil.account.clone())
+        .collect();
+    contas.sort_unstable();
+    contas.dedup();
+    contas
+}
+
 /// Eventos que um ciclo com tarefa em andamento deve emitir. O snapshot move o
 /// cabeçalho sempre; `sync://changed` faz a janela reler perfis, atividade,
 /// contas (`rclone config dump`) e varrer conflitos, então só vale quando algo
@@ -137,15 +215,22 @@ async fn retomar_pausa_vencida(app: &AppHandle, state: &AppState) -> bool {
         .await;
     let _ = app.emit("sync://snapshot", snapshot(state).await);
     let _ = app.emit("sync://changed", ());
+    // Sem isto a pausa acabava, mas as pastas só voltavam no próximo agendamento.
+    crate::commands::disparar_retomada(app, state);
     true
+}
+
+/// A bandeja só mostra erro de pasta ativa: uma desativada não sincroniza e o
+/// aviso dela não se resolveria sozinho.
+pub(crate) fn ha_erro_visivel(perfis: &[Profile]) -> bool {
+    perfis
+        .iter()
+        .any(|perfil| perfil.enabled && perfil.last_error.is_some())
 }
 
 /// Sem tarefa rodando: a bandeja diz se alguma pasta ficou com erro.
 async fn mostrar_status_ocioso(app: &AppHandle, state: &AppState) {
-    let tem_erro = {
-        let perfis = state.profiles.lock().await;
-        perfis.iter().any(|perfil| perfil.last_error.is_some())
-    };
+    let tem_erro = ha_erro_visivel(&state.profiles.lock().await);
     if tem_erro {
         set_status(
             app,
@@ -166,8 +251,16 @@ async fn mostrar_status_ocioso(app: &AppHandle, state: &AppState) {
 /// como ocupados para sempre. Marca cada órfão como concluído (interrompido),
 /// registra o erro e libera o perfil. A recuperação é do autosync: o próximo
 /// `start` religa o daemon (`ensure`) e limpa a trava `.lck` que ficou.
-async fn reconciliar_jobs_orfaos(app: &AppHandle, state: &AppState) {
-    let pendentes = state.pending_jobs().await;
+///
+/// `geracao_atual = Some(g)` só reconcilia as tarefas de gerações diferentes de
+/// `g`; `None` reconcilia todas (o daemon não existe mais).
+async fn reconciliar_jobs_orfaos(app: &AppHandle, state: &AppState, geracao_atual: Option<u64>) {
+    let pendentes: Vec<_> = state
+        .pending_jobs()
+        .await
+        .into_iter()
+        .filter(|(_, record)| geracao_atual.is_none_or(|atual| record.geracao != atual))
+        .collect();
     if pendentes.is_empty() {
         return;
     }
@@ -295,7 +388,16 @@ async fn ler_tarefa(state: &AppState, job_id: u64) -> Option<Resultado> {
             // Falha de transporte (timeout, daemon ocupado): estado desconhecido.
             // Tenta de novo nos próximos tiques; só desiste após várias seguidas,
             // em vez de confundir uma consulta que falhou com o fim da tarefa.
-            if state.record_job_miss(job_id).await < 5 {
+            if state.record_job_miss(job_id).await < MAX_LEITURAS_FALHAS {
+                return None;
+            }
+            // Daemon vivo mas lento (disco ocupado, rodada enorme): a tarefa
+            // provavelmente segue rodando. Dar a rodada por perdida faria o
+            // próximo disparo bater na trava do bisync. Só desiste de vez se
+            // o processo morreu.
+            if state.rclone.is_running().await {
+                state.reset_job_miss(job_id).await;
+                avisar_daemon_lento(state, job_id).await;
                 return None;
             }
             Some(Resultado {
@@ -307,6 +409,43 @@ async fn ler_tarefa(state: &AppState, job_id: u64) -> Option<Resultado> {
             })
         }
     }
+}
+
+/// Leituras seguidas de `job/status` que podem falhar antes de olhar se o
+/// daemon ainda está vivo.
+const MAX_LEITURAS_FALHAS: u32 = 5;
+
+/// Tarefas `(geracao, id)` cujo atraso do daemon já foi avisado na atividade.
+static AVISOS_DE_DAEMON_LENTO: std::sync::Mutex<Option<HashSet<(u64, u64)>>> =
+    std::sync::Mutex::new(None);
+
+/// Registra uma vez por tarefa que o daemon está vivo mas não responde.
+async fn avisar_daemon_lento(state: &AppState, job_id: u64) {
+    let chave = (state.rclone.geracao(), job_id);
+    let novo = AVISOS_DE_DAEMON_LENTO
+        .lock()
+        .map(|mut avisados| avisados.get_or_insert_with(HashSet::new).insert(chave))
+        .unwrap_or(false);
+    if !novo {
+        return;
+    }
+    let perfil = state
+        .jobs
+        .lock()
+        .await
+        .get(&job_id)
+        .map(|record| record.profile_id.clone());
+    state
+        .push_activity(
+            "info",
+            crate::idioma::texto("Motor lento para responder", "Engine slow to respond"),
+            crate::idioma::texto(
+                "o motor de sincronização não respondeu ao consultar a tarefa, mas segue ativo; o app continua esperando",
+                "the sync engine did not answer a status check but is still running; the app keeps waiting",
+            ),
+            perfil.as_deref(),
+        )
+        .await;
 }
 
 /// `true` quando o erro do `job/status` indica que a tarefa não existe mais no
@@ -415,18 +554,16 @@ async fn atualizar_perfil(
     raw_error: &str,
     error: &str,
 ) -> Option<((String, String), String)> {
-    let mut caminhos = (String::new(), String::new());
-    let mut conta = String::new();
     let mut profiles = state.profiles.lock().await;
-    if let Some(profile) = profiles
+    // Pasta removida durante a rodada: não há onde gravar, e atividade, aviso
+    // ou nova tentativa seriam de uma pasta que não existe mais.
+    let profile = profiles
         .iter_mut()
-        .find(|item| item.id == record.profile_id)
-    {
-        caminhos = (profile.remote(), profile.local_path.clone());
-        conta = profile.account.clone();
-        if !aplicar_resultado(profile, record, success, raw_error, error) {
-            return None;
-        }
+        .find(|item| item.id == record.profile_id)?;
+    let caminhos = (profile.remote(), profile.local_path.clone());
+    let conta = profile.account.clone();
+    if !aplicar_resultado(profile, record, success, raw_error, error) {
+        return None;
     }
     if let Err(erro) = state.save_profiles(&profiles) {
         eprintln!("monitor: não foi possível salvar as pastas: {erro}");
@@ -634,6 +771,10 @@ async fn agendar_repeticao(
 
 /// Agenda uma nova tentativa do perfil. Revalida na hora de executar: o usuário
 /// pode ter pausado o app, desativado ou removido a pasta durante a espera.
+///
+/// É uma tentativa automática (`start_profile_auto`): se ela mesma falhar
+/// antes de a rodada começar, o erro vai para a pasta e, sendo transitório e
+/// havendo tentativas, reagenda com a espera seguinte em vez de parar aqui.
 fn schedule_retry(app: &AppHandle, profile_id: String, wait: Duration) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -652,17 +793,41 @@ fn schedule_retry(app: &AppHandle, profile_id: String, wait: Duration) {
             return;
         }
 
-        if let Err(error) = crate::commands::start_profile(&state, &profile_id, false).await {
-            state
-                .push_activity(
-                    "error",
-                    crate::idioma::texto("Não foi possível repetir", "Could not retry"),
-                    &error.to_string(),
-                    Some(&profile_id),
-                )
-                .await;
-            let _ = app.emit("sync://changed", ());
+        let Err(error) = crate::commands::start_profile_auto(&state, &profile_id).await else {
+            return;
+        };
+        // Pausa ou pasta editada no meio do preparo não é falha da pasta.
+        if !crate::commands::falha_de_retomada(&error, state.paused.load(Ordering::SeqCst)) {
+            return;
         }
+        let bruto = clean_error(&error.message);
+        let amigavel = friendly_error(&bruto);
+        let proximo = crate::retry::proximo_passo_da_retentativa(
+            &bruto,
+            state.attempts_used(&profile_id).await,
+        );
+        {
+            let mut profiles = state.profiles.lock().await;
+            if let Some(profile) = profiles.iter_mut().find(|item| item.id == profile_id) {
+                profile.last_error = Some(amigavel.clone());
+            }
+            if let Err(erro) = state.save_profiles(&profiles) {
+                eprintln!("monitor: não foi possível salvar as pastas: {erro}");
+            }
+        }
+        state
+            .push_activity(
+                "error",
+                crate::idioma::texto("Não foi possível repetir", "Could not retry"),
+                &amigavel,
+                Some(&profile_id),
+            )
+            .await;
+        if let Some(espera) = proximo {
+            state.bump_attempt(&profile_id).await;
+            schedule_retry(&app, profile_id, espera);
+        }
+        let _ = app.emit("sync://changed", ());
     });
 }
 
@@ -684,7 +849,8 @@ mod tests {
     }
 
     use super::{
-        aplicar_resultado, deve_reparar_contas_de_novo, eventos_do_ciclo, job_inexistente, AppError,
+        aplicar_resultado, atualizar_perfil, deve_reparar_contas_de_novo, eventos_do_ciclo,
+        ha_erro_visivel, job_inexistente, AppError,
     };
 
     #[test]
@@ -733,6 +899,7 @@ mod tests {
             filtros: "- x/**".to_string(),
             escritas_locais: None,
             parada_pedida: false,
+            geracao: 0,
             alvo: (alvo.0.to_string(), alvo.1.to_string()),
         }
     }
@@ -790,5 +957,46 @@ mod tests {
         assert!(!job_inexistente(&AppError::new(
             "não foi possível consultar o estado da tarefa"
         )));
+    }
+
+    #[tokio::test]
+    async fn perfil_removido_nao_conclui() {
+        let dir = std::env::temp_dir().join(format!(
+            "brisasync-teste-removido-{}-{}",
+            std::process::id(),
+            crate::models::now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = crate::state::AppState::load(dir.clone());
+        // `profile_id` ausente da lista: nada a gravar, nada a anunciar.
+        let resultado =
+            atualizar_perfil(&state, &registro(("conta:B", "/tmp/pasta")), true, "", "").await;
+        assert!(resultado.is_none());
+        assert!(!dir.join("profiles.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bandeja_ignora_desativada() {
+        let mut p = perfil("B");
+        assert!(!ha_erro_visivel(std::slice::from_ref(&p)));
+        p.last_error = Some("falhou".to_string());
+        assert!(ha_erro_visivel(std::slice::from_ref(&p)));
+        p.enabled = false;
+        assert!(!ha_erro_visivel(&[p]));
+    }
+
+    #[test]
+    fn faxina_so_uma_vez_por_dia_e_contas_sem_repeticao() {
+        use super::{contas_com_pasta, faxina_vencida};
+        let dia = 24 * 60 * 60 * 1000;
+        assert!(faxina_vencida(None, 5));
+        assert!(!faxina_vencida(Some(1000), 1000 + dia - 1));
+        assert!(faxina_vencida(Some(1000), 1000 + dia));
+        let (mut a, mut b, mut c) = (perfil("x"), perfil("y"), perfil("z"));
+        a.account = "b".to_string();
+        b.account = "a".to_string();
+        c.account = "b".to_string();
+        assert_eq!(contas_com_pasta(&[a, b, c]), vec!["a", "b"]);
     }
 }

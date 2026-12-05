@@ -38,6 +38,10 @@ pub struct JobRecord {
     /// e visível como ativa —, o monitor insiste no pedido e, quando ela
     /// terminar, o resultado é descartado em silêncio.
     pub parada_pedida: bool,
+    /// Geração do daemon (`Rclone::geracao`) que criou a tarefa. Os ids do
+    /// `job/status` recomeçam a cada daemon; poda e "última rodada" ordenam por
+    /// `(geracao, id)`.
+    pub geracao: u64,
 }
 
 pub struct AppState {
@@ -272,7 +276,7 @@ impl AppState {
         let jobs = self.jobs.lock().await;
         jobs.iter()
             .filter(|(_, record)| record.done && record.profile_id == profile_id)
-            .max_by_key(|(id, _)| **id)
+            .max_by_key(|(id, record)| (record.geracao, **id))
             .and_then(|(_, record)| record.escritas_locais.clone())
     }
 
@@ -300,17 +304,19 @@ impl AppState {
     /// Mantém apenas as `keep` tarefas concluídas mais recentes.
     pub async fn prune_jobs(&self, keep: usize) {
         let mut jobs = self.jobs.lock().await;
-        let mut done: Vec<u64> = jobs
+        // Os ids recomeçam a cada daemon: ordena por `(geracao, id)` para que
+        // um id alto de um daemon antigo não passe por mais recente.
+        let mut done: Vec<(u64, u64)> = jobs
             .iter()
             .filter(|(_, record)| record.done)
-            .map(|(id, _)| *id)
+            .map(|(id, record)| (record.geracao, *id))
             .collect();
         if done.len() <= keep {
             return;
         }
         done.sort_unstable();
         let excess = done.len() - keep;
-        for id in done.into_iter().take(excess) {
+        for (_, id) in done.into_iter().take(excess) {
             jobs.remove(&id);
         }
     }
@@ -667,6 +673,7 @@ mod tests {
             filtros: String::new(),
             escritas_locais: None,
             parada_pedida: false,
+            geracao: 0,
             alvo: ("c:".to_string(), "/x".to_string()),
         };
         assert!(state.pastas_em_andamento().await.is_empty());
@@ -766,6 +773,7 @@ mod tests {
             filtros: String::new(),
             escritas_locais: None,
             parada_pedida: false,
+            geracao: 0,
             alvo: ("c:".to_string(), "/x".to_string()),
         };
         state.jobs.lock().await.insert(1, registro("a"));
@@ -778,6 +786,41 @@ mod tests {
         // Conclusão normal do monitor continua valendo.
         assert!(state.concluir_job(2, None).await);
         assert!(!state.concluir_job(99, None).await);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn poda_respeita_geracao() {
+        let dir = pasta_temporaria("poda-geracao");
+        let state = AppState::load(dir.clone());
+        let registro = |geracao: u64, escrita: &str| JobRecord {
+            profile_id: "p".to_string(),
+            profile_name: "p".to_string(),
+            started_at: 0,
+            resync: false,
+            done: true,
+            misses: 0,
+            manual: false,
+            filtros: String::new(),
+            escritas_locais: Some(vec![escrita.to_string()]),
+            parada_pedida: false,
+            geracao,
+            alvo: ("c:".to_string(), "/x".to_string()),
+        };
+        {
+            let mut jobs = state.jobs.lock().await;
+            jobs.insert(50, registro(1, "g1-50"));
+            jobs.insert(1, registro(2, "g2-1"));
+            jobs.insert(2, registro(2, "g2-2"));
+        }
+        assert_eq!(
+            state.escritas_da_ultima_rodada("p").await,
+            Some(vec!["g2-2".to_string()])
+        );
+        state.prune_jobs(2).await;
+        let mut ids: Vec<u64> = state.jobs.lock().await.keys().copied().collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec![1, 2]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

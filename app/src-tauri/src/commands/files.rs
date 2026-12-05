@@ -1435,8 +1435,6 @@ fn varrer_lixeira(dir_do_app: &Path, agora: u64) -> Vec<TrashItem> {
 /// precisa segurar `state.lixeira_trava`** durante a chamada, por exemplo
 /// `let _g = state.lixeira_trava.lock().await;` antes do `spawn_blocking` e
 /// solto só depois do `.await` dele; a função não trava sozinha.
-// Ainda sem chamador fora dos testes: a purga diária entra na T9.
-#[allow(dead_code)]
 pub(crate) fn purgar_lixeira_vencida(state: &AppState) {
     varrer_lixeira(&state.dir, now_ms());
 }
