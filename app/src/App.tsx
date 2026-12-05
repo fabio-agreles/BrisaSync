@@ -169,117 +169,13 @@ export default function App() {
     localStorage.setItem("brisasync.theme", themePreference);
   }, [resolvedTheme, themePreference]);
 
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const [engineStatus, accountList, profileList, info] = await Promise.all([
-          api.engineStatus(),
-          api.listAccounts(),
-          api.listProfiles(),
-          api.getSettings(),
-        ]);
-        if (cancelled) return;
-        setEngine(engineStatus);
-        setAccounts(accountList);
-        // Mantém a conta escolhida em Arquivos; só cai para a primeira quando ela
-        // não existe mais (conta removida) ou na primeira abertura.
-        setFilesAccount((atual) =>
-          accountList.some((item) => item.name === atual) ? atual : accountList[0]?.name ?? "",
-        );
-        setProfiles(profileList);
-        const mergedSettings = { ...DEFAULT_SETTINGS, ...info };
-        if (
-          mergedSettings.theme === "light" ||
-          mergedSettings.theme === "dark" ||
-          mergedSettings.theme === "system"
-        ) {
-          setThemePreference(mergedSettings.theme);
-        }
-        setSettings(mergedSettings);
-        setAutostart(await api.autostartEnabled().catch(() => false));
-        setActivity(await api.recentActivity());
-        setSnapshot(await api.syncStatus());
-        setConflictCount((await api.scanConflicts().catch(() => [])).length);
-        void api.accountUsage().then(setUsage).catch(() => undefined);
-        void api.accountEmails().then(setEmails).catch(() => undefined);
-        setInitialLoaded(true);
-      } catch (cause) {
-        if (!cancelled) notify(errorMessage(cause), "error");
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [notify]);
-
-  useEffect(() => {
-    if (!isDesktop || !settings.notifications) return;
-    void (async () => {
-      try {
-        if (!(await isPermissionGranted())) await requestPermission();
-      } catch {
-        // Sem permissão: o app segue funcionando, apenas sem avisos.
-      }
-    })();
-  }, [settings.notifications]);
-
-  // Mantém a versão mais recente de syncAll acessível ao listener da bandeja sem
-  // reassinar o evento a cada mudança de estado.
-  const syncAllRef = useRef<(() => Promise<void>) | null>(null);
-
-  useEffect(() => {
-    const disposers = [
-      subscribe("sync://snapshot", (payload) => setSnapshot(payload as Snapshot)),
-      subscribe("sync://changed", () => {
-        void refreshProfiles();
-        void refreshActivity();
-        void api.listAccounts().then(setAccounts).catch(() => undefined);
-        // Uma rodada pode ter acabado de criar (ou o usuário resolvido) um
-        // conflito: o contador da barra lateral só era lido na abertura.
-        void api
-          .scanConflicts()
-          .then((lista) => setConflictCount(lista.length))
-          .catch(() => undefined);
-      }),
-      subscribe("update://available", (payload) => setAtualizacao(payload as UpdateInfo)),
-      subscribe("settings://changed", () => {
-        void api.getSettings().then((value) => setSettings({ ...DEFAULT_SETTINGS, ...value }));
-      }),
-      // “Sincronizar agora” pela bandeja: mostra a visão geral e dispara as pastas.
-      subscribe("ui://sync-all", () => {
-        setView("dashboard");
-        void syncAllRef.current?.();
-      }),
-      // “Sair” com sincronização rodando: o Rust trouxe a janela à frente e
-      // pediu a pergunta. O texto vem do estado da interface, sempre atualizado.
-      subscribe("ui://confirm-exit", (payload) => {
-        setExitRequest({ hidden: payload === true });
-      }),
-    ];
-    return () => disposers.forEach((dispose) => dispose());
-  }, [refreshActivity, refreshProfiles]);
-
-  useEffect(() => {
-    syncAllRef.current = syncAll;
-  }, [syncAll]);
-
-  // O aviso do Rust pode ter saído antes de a interface abrir (app iniciado
-  // na bandeja): pergunta uma vez o que ele já achou.
-  useEffect(() => {
-    void api
-      .pendingUpdate()
-      .then((info) => {
-        if (info) setAtualizacao(info);
-      })
-      .catch(() => undefined);
-  }, []);
-
   // Só o que o backend devolveu vira estado: se salvar falhar, a tela continua
   // com o que de fato está gravado. O save fica fora do updater do
   // `setSettings` (que o React pode repetir) e os saves entram numa fila: cada
   // um parte do resultado do anterior, senão dois toques seguidos mandariam
-  // objetos inteiros e o segundo desfaria o primeiro.
+  // objetos inteiros e o segundo desfaria o primeiro. A releitura vinda de
+  // `settings://changed` entra na mesma fila, senão uma resposta atrasada
+  // sobrescreveria um save mais novo.
   const settingsRef = useRef(settings);
   useEffect(() => {
     settingsRef.current = settings;
@@ -305,6 +201,162 @@ export default function App() {
     },
     [notify],
   );
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      // Cada parte aplica o que veio: sem o rclone (ou com ele falhando) o app
+      // ainda abre com perfis, ajustes e atividade, e avisa do motor.
+      const [engineStatus, accountList, profileList, info] = await Promise.allSettled([
+        api.engineStatus(),
+        api.listAccounts(),
+        api.listProfiles(),
+        api.getSettings(),
+      ]);
+      if (cancelled) return;
+      if (engineStatus.status === "fulfilled") {
+        setEngine(engineStatus.value);
+      } else {
+        setEngine({ available: false, version: null, binary: null, accounts: 0 });
+        notify(errorMessage(engineStatus.reason), "error");
+      }
+      if (accountList.status === "fulfilled") {
+        const lista = accountList.value;
+        setAccounts(lista);
+        // Mantém a conta escolhida em Arquivos; só cai para a primeira quando ela
+        // não existe mais (conta removida) ou na primeira abertura.
+        setFilesAccount((atual) =>
+          lista.some((item) => item.name === atual) ? atual : lista[0]?.name ?? "",
+        );
+      } else if (engineStatus.status === "fulfilled") {
+        // O motor respondeu mas não listou as contas: o aviso é este.
+        notify(errorMessage(accountList.reason), "error");
+      }
+      if (profileList.status === "fulfilled") setProfiles(profileList.value);
+      if (info.status === "fulfilled") {
+        const mergedSettings = { ...DEFAULT_SETTINGS, ...info.value };
+        if (
+          mergedSettings.theme === "light" ||
+          mergedSettings.theme === "dark" ||
+          mergedSettings.theme === "system"
+        ) {
+          setThemePreference(mergedSettings.theme);
+        }
+        settingsRef.current = mergedSettings;
+        setSettings(mergedSettings);
+      }
+      const [auto, atividade, estado, conflitos] = await Promise.allSettled([
+        api.autostartEnabled(),
+        api.recentActivity(),
+        api.syncStatus(),
+        api.scanConflicts(),
+      ]);
+      if (cancelled) return;
+      setAutostart(auto.status === "fulfilled" ? auto.value : false);
+      if (atividade.status === "fulfilled") setActivity(atividade.value);
+      if (estado.status === "fulfilled") setSnapshot(estado.value);
+      setConflictCount(conflitos.status === "fulfilled" ? conflitos.value.length : 0);
+      void api.accountUsage().then(setUsage).catch(() => undefined);
+      void api.accountEmails().then(setEmails).catch(() => undefined);
+      setInitialLoaded(true);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [notify]);
+
+  useEffect(() => {
+    if (!isDesktop || !settings.notifications) return;
+    void (async () => {
+      try {
+        if (!(await isPermissionGranted())) await requestPermission();
+      } catch {
+        // Sem permissão: o app segue funcionando, apenas sem avisos.
+      }
+    })();
+  }, [settings.notifications]);
+
+  // Mantém a versão mais recente de syncAll acessível ao listener da bandeja sem
+  // reassinar o evento a cada mudança de estado.
+  const syncAllRef = useRef<(() => Promise<void>) | null>(null);
+  const releituraTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const releituraPesada = useRef(false);
+
+  useEffect(() => {
+    const disposers = [
+      subscribe("sync://snapshot", (payload) => setSnapshot(payload as Snapshot)),
+      // Rajadas de eventos viram uma releitura só (1 s). Sem payload (perfil
+      // editado, upload...) a releitura é leve: perfis, atividade e estado. Só
+      // quando o monitor diz que uma rodada terminou (`concluidas > 0`) vêm
+      // também as contas (`rclone config dump`) e a varredura de conflitos.
+      subscribe("sync://changed", (payload) => {
+        const concluidas =
+          payload && typeof payload === "object" && "concluidas" in payload
+            ? Number((payload as { concluidas: unknown }).concluidas)
+            : 0;
+        if (concluidas > 0) releituraPesada.current = true;
+        if (releituraTimer.current !== null) return;
+        releituraTimer.current = setTimeout(() => {
+          releituraTimer.current = null;
+          const pesada = releituraPesada.current;
+          releituraPesada.current = false;
+          void refreshProfiles().catch(() => undefined);
+          void refreshActivity().catch(() => undefined);
+          void api.syncStatus().then(setSnapshot).catch(() => undefined);
+          if (!pesada) return;
+          void api.listAccounts().then(setAccounts).catch(() => undefined);
+          // Uma rodada pode ter acabado de criar (ou o usuário resolvido) um
+          // conflito: o contador da barra lateral só era lido na abertura.
+          void api
+            .scanConflicts()
+            .then((lista) => setConflictCount(lista.length))
+            .catch(() => undefined);
+        }, 1000);
+      }),
+      subscribe("update://available", (payload) => setAtualizacao(payload as UpdateInfo)),
+      subscribe("settings://changed", () => {
+        filaSalvar.current = filaSalvar.current.then(async () => {
+          try {
+            const merged = { ...DEFAULT_SETTINGS, ...(await api.getSettings()) };
+            settingsRef.current = merged;
+            setSettings(merged);
+          } catch {
+            // Fica com o que já está na tela.
+          }
+        });
+      }),
+      // “Sincronizar agora” pela bandeja: mostra a visão geral e dispara as pastas.
+      subscribe("ui://sync-all", () => {
+        setView("dashboard");
+        void syncAllRef.current?.();
+      }),
+      // “Sair” com sincronização rodando: o Rust trouxe a janela à frente e
+      // pediu a pergunta. O texto vem do estado da interface, sempre atualizado.
+      subscribe("ui://confirm-exit", (payload) => {
+        setExitRequest({ hidden: payload === true });
+      }),
+    ];
+    return () => {
+      disposers.forEach((dispose) => dispose());
+      if (releituraTimer.current !== null) clearTimeout(releituraTimer.current);
+      releituraTimer.current = null;
+    };
+  }, [refreshActivity, refreshProfiles, setSnapshot]);
+
+  useEffect(() => {
+    syncAllRef.current = syncAll;
+  }, [syncAll]);
+
+  // O aviso do Rust pode ter saído antes de a interface abrir (app iniciado
+  // na bandeja): pergunta uma vez o que ele já achou.
+  useEffect(() => {
+    void api
+      .pendingUpdate()
+      .then((info) => {
+        if (info) setAtualizacao(info);
+      })
+      .catch(() => undefined);
+  }, []);
 
   const changeTheme = useCallback(
     (next: ThemePreference) => {
@@ -391,6 +443,9 @@ export default function App() {
         return;
       }
       if (typing || event.ctrlKey || event.metaKey || event.altKey) return;
+      // Com uma janela modal aberta (inclusive a paleta) o atalho não vale: a
+      // tela de trás não pode mudar nem a paleta abrir por cima.
+      if (document.querySelector('[role="dialog"]')) return;
       const views: ViewId[] = [
         "dashboard",
         "files",

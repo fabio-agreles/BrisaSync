@@ -747,6 +747,10 @@ const EN: Record<string, string> = {
   "Escolher a primeira pasta": "Choose the first folder",
   "Defina a pasta local e a pasta remota que ficarão iguais nos dois lados.":
     "Pick the local folder and remote folder to keep identical on both sides.",
+  // Tarefa 11 da auditoria
+  "Alterações salvas.": "Changes saved.",
+  "Pastas com exclusões barradas ficaram de fora. Decida em Pastas.":
+    "Folders with blocked deletions were skipped. Decide in Folders.",
 };
 
 export type ChaveDeTraducao = keyof typeof EN;

@@ -22,15 +22,25 @@ export function useEngineStatus(profiles: Profile[], notify: NotifyFn) {
   const [engine, setEngine] = useState<EngineStatus | null>(null);
   const [snapshot, setSnapshot] = useState<Snapshot>(EMPTY_SNAPSHOT);
 
+  // Só consulta enquanto há rodada em andamento e a janela está visível; os
+  // eventos `sync://snapshot` e `sync://changed` cobrem o resto.
+  const rodando = snapshot.running;
   useEffect(() => {
-    const timer = setInterval(() => {
+    if (!rodando) return;
+    const consultar = () => {
+      if (document.visibilityState !== "visible") return;
       void api
         .syncStatus()
         .then(setSnapshot)
         .catch(() => undefined);
-    }, 2000);
-    return () => clearInterval(timer);
-  }, []);
+    };
+    const timer = setInterval(consultar, 2000);
+    document.addEventListener("visibilitychange", consultar);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", consultar);
+    };
+  }, [rodando]);
 
   const syncAll = useCallback(async () => {
     if (snapshot.paused) {
@@ -42,9 +52,18 @@ export function useEngineStatus(profiles: Profile[], notify: NotifyFn) {
       }
       return;
     }
-    const targets = profiles.filter((profile) => profile.enabled);
+    const ativas = profiles.filter((profile) => profile.enabled);
+    // Pasta com exclusões barradas espera a decisão do usuário: rodar de novo
+    // só repetiria o bloqueio.
+    const targets = ativas.filter((profile) => !profile.deletesBlocked);
+    const barradas = ativas.length - targets.length;
     if (targets.length === 0) {
-      notify(tr("Adicione uma pasta antes de sincronizar."), "info");
+      notify(
+        barradas > 0
+          ? tr("Pastas com exclusões barradas ficaram de fora. Decida em Pastas.")
+          : tr("Adicione uma pasta antes de sincronizar."),
+        "info",
+      );
       return;
     }
     const results = await Promise.allSettled(
@@ -57,6 +76,9 @@ export function useEngineStatus(profiles: Profile[], notify: NotifyFn) {
       notify(errorMessage(failure.reason), "error");
     } else {
       notify(tr("Sincronização iniciada."), "ok");
+    }
+    if (barradas > 0) {
+      notify(tr("Pastas com exclusões barradas ficaram de fora. Decida em Pastas."), "info");
     }
   }, [notify, profiles, snapshot.paused]);
 

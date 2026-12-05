@@ -10,12 +10,16 @@ const INTERVALO_MS = 5 * 60_000;
 
 export function useUsage() {
   const [usage, setUsage] = useState<AccountUsage[]>([]);
+  // A última leitura falhou: a tela distingue "sem dados" de "não deu para ler".
+  const [usageErro, setUsageErro] = useState(false);
 
   const refreshUsage = useCallback(async (forcar = false) => {
     try {
       setUsage(await api.accountUsage(forcar));
+      setUsageErro(false);
     } catch {
-      // Silencioso: o cartão de armazenamento segue com o que já foi lido.
+      // O cartão de armazenamento segue com o que já foi lido.
+      setUsageErro(true);
     }
   }, []);
 
@@ -38,5 +42,5 @@ export function useUsage() {
     };
   }, [refreshUsage]);
 
-  return { usage, setUsage, refreshUsage };
+  return { usage, setUsage, usageErro, refreshUsage };
 }

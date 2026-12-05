@@ -27,22 +27,32 @@ export function useProfiles(
     [notify, setSnapshot],
   );
 
+  // Devolve se o backend aceitou a alteração, para a tela só fechar o que
+  // editava quando deu certo. `mensagem` troca o aviso de sucesso.
   const updateProfile = useCallback(
-    async (profile: Profile) => {
+    async (profile: Profile, mensagem?: string): Promise<boolean> => {
       try {
         const updated = await api.updateProfile(profile);
+        const antes = profiles.find((item) => item.id === updated.id);
         setProfiles((items) =>
           items.map((item) => (item.id === updated.id ? updated : item)),
         );
         notify(
-          updated.enabled ? tr("Pasta ativada.") : tr("Pasta desativada."),
+          mensagem ??
+            (antes && antes.enabled === updated.enabled
+              ? tr("Alterações salvas.")
+              : updated.enabled
+                ? tr("Pasta ativada.")
+                : tr("Pasta desativada.")),
           "ok",
         );
+        return true;
       } catch (cause) {
         notify(errorMessage(cause), "error");
+        return false;
       }
     },
-    [notify],
+    [notify, profiles],
   );
 
   const deleteProfile = useCallback(
