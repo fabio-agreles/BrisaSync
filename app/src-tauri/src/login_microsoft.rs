@@ -41,14 +41,19 @@ const RETORNO: &str = "http://localhost:53682/";
 
 const URL_AUTORIZACAO: &str = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize";
 
-/// Troca o `refresh_token` do OneDrive por um `access_token` novo.
-pub async fn renovar_token(token: &Value, client_id: Option<&str>) -> Option<String> {
+/// Troca o `refresh_token` do OneDrive por um token novo, inteiro (o
+/// `refresh_token` pode ter sido trocado e precisa ser gravado por quem chama).
+pub async fn renovar_token(token: &Value, client_id: Option<&str>) -> Option<Value> {
+    renovar_token_com(URL_TOKEN, token, client_id).await
+}
+
+async fn renovar_token_com(
+    endereco: &str,
+    token: &Value,
+    client_id: Option<&str>,
+) -> Option<Value> {
     let cliente = client_id.filter(|s| !s.is_empty()).unwrap_or(CLIENTE);
-    renovar_token_json(token, cliente)
-        .await?
-        .get("access_token")
-        .and_then(Value::as_str)
-        .map(str::to_string)
+    renovar_token_em(endereco, token, cliente).await
 }
 
 /// O mesmo pedido de `renovar_token`, mas devolvendo o token inteiro no formato
@@ -596,5 +601,22 @@ mod testes {
         let agora = rfc3339(agora_em_segundos());
         // RFC 3339 em UTC compara certo como texto.
         assert!(validade > agora.as_str(), "{validade} <= {agora}");
+    }
+
+    #[tokio::test]
+    async fn renovacao_onedrive_devolve_json_completo() {
+        let _trava = crate::idioma::TRAVA
+            .lock()
+            .unwrap_or_else(|erro| erro.into_inner());
+        let endereco = microsoft_de_mentira_para(
+            "refresh_token",
+            200,
+            r#"{"access_token":"EwB.novo","token_type":"Bearer","expires_in":3599,"refresh_token":"M.R3_BAY.novo"}"#,
+        )
+        .await;
+        let antigo = json!({"access_token": "velho", "refresh_token": "M.R3_BAY.velho"});
+        let token = renovar_token_com(&endereco, &antigo, None).await.unwrap();
+        assert_eq!(token["refresh_token"], "M.R3_BAY.novo");
+        assert_eq!(token["access_token"], "EwB.novo");
     }
 }
