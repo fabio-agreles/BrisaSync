@@ -157,8 +157,8 @@ impl Rclone {
     }
 
     /// Verifica se o candidato é um executável válido e seguro (arquivo regular,
-    /// não vazio e, no Unix, executável e sem permissão de escrita para o grupo
-    /// nem para outros — quem pudesse trocar o binário receberia os tokens OAuth).
+    /// não vazio e, no Unix, executável e não gravável por estranhos — ver
+    /// `permissoes_seguras`).
     fn is_valid_binary(candidate: &Path) -> bool {
         let Ok(meta) = std::fs::metadata(candidate) else {
             return false;
@@ -168,9 +168,18 @@ impl Rclone {
         }
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt as _;
-            let mode = meta.permissions().mode();
-            if mode & 0o111 == 0 || mode & 0o022 != 0 {
+            use std::os::unix::fs::MetadataExt as _;
+            // Sem `libc` como dependência direta não há `getegid()`; o grupo da
+            // pasta pessoal faz as vezes do grupo do usuário (no esquema de grupo
+            // privado é o mesmo). Sem `HOME` legível, nenhum grupo é "o seu".
+            let gid_usuario = std::env::var_os("HOME")
+                .and_then(|home| std::fs::metadata(home).ok())
+                .map(|home| home.gid());
+            let seguro = match gid_usuario {
+                Some(gid) => permissoes_seguras(meta.mode(), meta.gid(), gid),
+                None => meta.mode() & 0o020 == 0 && permissoes_seguras(meta.mode(), 0, 0),
+            };
+            if !seguro {
                 return false;
             }
         }
@@ -587,6 +596,18 @@ async fn drenar_stderr(stderr: ChildStderr, aviso_porta: oneshot::Sender<u16>) {
     }
 }
 
+/// Permissões aceitáveis para o binário do rclone (que recebe os tokens OAuth):
+/// executável, nunca gravável por outros, e gravável pelo grupo só quando o
+/// grupo do arquivo é o do usuário — o caso normal do Ubuntu (grupo privado,
+/// umask 002) e não um grupo compartilhado cujos membros poderiam trocá-lo.
+#[cfg(unix)]
+fn permissoes_seguras(mode: u32, gid_arquivo: u32, gid_usuario: u32) -> bool {
+    if mode & 0o111 == 0 || mode & 0o002 != 0 {
+        return false;
+    }
+    mode & 0o020 == 0 || gid_arquivo == gid_usuario
+}
+
 /// Porta do painel RC na linha `Serving remote control on http://127.0.0.1:<porta>/`
 /// que o `rclone rcd` imprime no stderr ao começar a escutar. Porta 0 não serve.
 fn porta_do_log(linha: &str) -> Option<u16> {
@@ -697,11 +718,10 @@ mod tests {
         );
     }
 
-    /// Binário gravável pelo grupo é tão arriscado quanto gravável por todos: um
-    /// membro do grupo trocaria o rclone que recebe os tokens OAuth.
+    /// Binário gravável por todos é recusado no disco de verdade; 755 passa.
     #[cfg(unix)]
     #[test]
-    fn binario_gravavel_pelo_grupo_recusado() {
+    fn binario_gravavel_por_outros_recusado() {
         use std::os::unix::fs::PermissionsExt as _;
         let pasta = std::env::temp_dir().join(format!(
             "brisasync-binario-{}-{}",
@@ -712,15 +732,31 @@ mod tests {
         let arquivo = pasta.join("rclone");
         std::fs::write(&arquivo, b"#!/bin/sh\n").expect("arquivo");
 
-        std::fs::set_permissions(&arquivo, std::fs::Permissions::from_mode(0o775))
-            .expect("chmod 775");
-        assert!(!Rclone::is_valid_binary(&arquivo), "0o775 foi aceito");
+        std::fs::set_permissions(&arquivo, std::fs::Permissions::from_mode(0o757))
+            .expect("chmod 757");
+        assert!(!Rclone::is_valid_binary(&arquivo), "0o757 foi aceito");
 
         std::fs::set_permissions(&arquivo, std::fs::Permissions::from_mode(0o755))
             .expect("chmod 755");
         assert!(Rclone::is_valid_binary(&arquivo), "0o755 foi recusado");
 
         let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    /// Gravável pelo grupo só é aceito quando o grupo é o do próprio usuário
+    /// (grupo privado do Ubuntu, umask 002); de outro grupo, um membro dele
+    /// trocaria o rclone que recebe os tokens OAuth. Gravável por todos e sem
+    /// permissão de execução nunca passam.
+    #[cfg(unix)]
+    #[test]
+    fn permissoes_do_binario() {
+        assert!(permissoes_seguras(0o755, 1000, 1000));
+        assert!(permissoes_seguras(0o755, 0, 1000));
+        assert!(permissoes_seguras(0o775, 1000, 1000));
+        assert!(!permissoes_seguras(0o775, 27, 1000));
+        assert!(!permissoes_seguras(0o757, 1000, 1000));
+        assert!(!permissoes_seguras(0o777, 1000, 1000));
+        assert!(!permissoes_seguras(0o644, 1000, 1000));
     }
 
     /// Prontidão só conta com uma resposta de `core/version` que tenha versão:
