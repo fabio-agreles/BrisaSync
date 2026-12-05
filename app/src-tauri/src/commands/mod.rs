@@ -53,14 +53,48 @@ pub(super) async fn require_account(state: &AppState, account: &str) -> AppResul
     }
 }
 
-/// Separa "Pasta/Sub/arquivo.zip" em ("Pasta/Sub", "arquivo.zip").
+/// Separa "Pasta/Sub/arquivo.zip" em ("Pasta/Sub", "arquivo.zip"); ver
+/// `separar_remoto`.
 pub(super) fn split_remote(remote_path: &str) -> AppResult<(String, String)> {
+    separar_remoto(remote_path, cfg!(windows))
+}
+
+/// O trabalho de `split_remote`, com a plataforma como parâmetro para os dois
+/// casos serem testados em qualquer sistema. Em todo sistema recusa nome vazio
+/// e componentes `.`/`..`. No Windows recusa também `\` (ele vira separador ao
+/// chegar ao disco: `a/..\x` sairia da pasta) e nome com letra de unidade
+/// (`C:x`, `C:\x`, absoluto ou relativo à unidade). Fora do Windows `\` é um
+/// caractere comum de nome de arquivo (Drive e S3 aceitam), e o download
+/// precisa funcionar.
+pub(super) fn separar_remoto(remote_path: &str, eh_windows: bool) -> AppResult<(String, String)> {
+    let invalido = || {
+        AppError::new(crate::idioma::texto(
+            "caminho na nuvem inválido",
+            "invalid cloud path",
+        ))
+    };
+    let letra_de_unidade = |parte: &str| {
+        let mut letras = parte.chars();
+        matches!(
+            (letras.next(), letras.next()),
+            (Some(letra), Some(':')) if letra.is_ascii_alphabetic()
+        )
+    };
+    if eh_windows && (remote_path.contains('\\') || remote_path.split('/').any(letra_de_unidade)) {
+        return Err(invalido());
+    }
+    if remote_path
+        .split('/')
+        .any(|parte| parte == ".." || parte == ".")
+    {
+        return Err(invalido());
+    }
     let trimmed = remote_path.trim_end_matches('/');
     let name = trimmed
         .rsplit('/')
         .next()
-        .filter(|name| !name.is_empty() && *name != ".." && *name != ".")
-        .ok_or_else(|| AppError::new("caminho na nuvem inválido"))?;
+        .filter(|name| !name.is_empty())
+        .ok_or_else(invalido)?;
     let parent = trimmed
         .rsplit_once('/')
         .map(|(dir, _)| dir.to_string())

@@ -78,6 +78,11 @@ pub struct AppState {
     pub usage_lido_em: Mutex<HashMap<String, u64>>,
     /// Uma conexão de conta por vez (`connect_account`).
     pub conexao: Mutex<()>,
+    /// Serializa quem mexe na lixeira local (`lixeira/`) e no seu índice
+    /// (`lixeira-indice.json`): listar/purgar, restaurar, esvaziar e o
+    /// descarte da resolução de conflitos. Sem ela, duas leituras-e-escritas
+    /// do índice ao mesmo tempo perdiam entradas.
+    pub lixeira_trava: Mutex<()>,
 }
 
 impl AppState {
@@ -123,6 +128,7 @@ impl AppState {
             provedores: Mutex::new(HashMap::new()),
             usage_lido_em: Mutex::new(HashMap::new()),
             conexao: Mutex::new(()),
+            lixeira_trava: Mutex::new(()),
         }
     }
 
