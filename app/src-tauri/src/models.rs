@@ -244,10 +244,6 @@ pub struct Settings {
     pub ignore_rules: Vec<String>,
     #[serde(default)]
     pub proxy: String,
-    #[serde(default)]
-    pub docs_conversion: bool,
-    #[serde(default)]
-    pub symlinks: bool,
     #[serde(default = "default_true")]
     pub auto_retry: bool,
     /// Sincroniza sozinho: por intervalo e ao detectar mudanças na pasta local.
@@ -262,12 +258,20 @@ pub struct Settings {
     pub drive_client_id: String,
     #[serde(default)]
     pub drive_client_secret: String,
+    /// Só para a interface: há um segredo do Drive gravado. O segredo em si não
+    /// vai ao webview (`get_settings` o devolve vazio); ao salvar, segredo vazio
+    /// com esta flag ligada mantém o que está gravado.
+    #[serde(default)]
+    pub drive_secret_salvo: bool,
     /// App próprio do Dropbox (App Console): `app key` e `app secret`.
     /// Vazios = usa o app do BrisaSync embutido no build ou, sem ele, o do rclone.
     #[serde(default)]
     pub dropbox_client_id: String,
     #[serde(default)]
     pub dropbox_client_secret: String,
+    /// Mesma ideia de `drive_secret_salvo`, para o app secret do Dropbox.
+    #[serde(default)]
+    pub dropbox_secret_salvo: bool,
     /// Idioma da interface: "pt" (padrão) ou "en".
     #[serde(default = "default_language")]
     pub language: String,
@@ -313,15 +317,15 @@ impl Default for Settings {
                 "node_modules/".to_string(),
             ],
             proxy: String::new(),
-            docs_conversion: false,
-            symlinks: false,
             auto_retry: true,
             auto_sync: true,
             sync_interval_min: default_interval(),
             drive_client_id: String::new(),
             drive_client_secret: String::new(),
+            drive_secret_salvo: false,
             dropbox_client_id: String::new(),
             dropbox_client_secret: String::new(),
+            dropbox_secret_salvo: false,
             language: default_language(),
             close_quits: false,
             conflict_policy: default_conflict_policy(),

@@ -58,6 +58,10 @@ pub struct AppState {
     /// `Mutex` dos ajustes — e um `try_lock` que falhasse esconderia a janela
     /// justamente de quem pediu para encerrar.
     pub close_quits: AtomicBool,
+    /// `profiles.json` ou `settings.json` existe mas não pôde ser lido (permissão,
+    /// disco). Enquanto estiver ligado, o app não grava esses arquivos: gravar
+    /// com os valores padrão apagaria o que a pessoa tinha. Vale até reiniciar.
+    pub somente_leitura: AtomicBool,
     /// Quantas novas tentativas cada perfil já consumiu desde a última falha.
     pub attempts: Mutex<HashMap<String, u32>>,
     /// Pastas com um pedido de sincronização em preparação. Evita que dois
@@ -94,14 +98,27 @@ impl AppState {
             }
         };
 
-        let (profiles, texto) = read_json::<Vec<Profile>>(&dir.join("profiles.json"));
+        let mut somente_leitura = false;
+        // Ilegível sem ter sido movido para `.corrompido`: o arquivo continua lá
+        // e a próxima gravação o sobrescreveria.
+        let mut travado = |caminho: &Path, falhou: bool, texto: &Aviso| {
+            if falhou && texto.is_some() && caminho.exists() {
+                somente_leitura = true;
+            }
+        };
+
+        let caminho = dir.join("profiles.json");
+        let (profiles, texto) = read_json::<Vec<Profile>>(&caminho);
+        travado(&caminho, profiles.is_none(), &texto);
         aviso(texto);
         let profiles = profiles.unwrap_or_default();
         let (activity, texto) = read_json::<Vec<ActivityEntry>>(&dir.join("activity.json"));
         aviso(texto);
         let mut activity = activity.unwrap_or_default();
         activity.sort_by_key(|entry| std::cmp::Reverse(entry.at));
-        let (settings, texto) = read_json::<Settings>(&dir.join("settings.json"));
+        let caminho = dir.join("settings.json");
+        let (settings, texto) = read_json::<Settings>(&caminho);
+        travado(&caminho, settings.is_none(), &texto);
         aviso(texto);
         let settings = settings.unwrap_or_default();
         // Lido antes de o `settings` ir para o `Mutex`: o fechamento da janela
@@ -121,6 +138,7 @@ impl AppState {
             paused: AtomicBool::new(false),
             pause_until: AtomicU64::new(0),
             close_quits: AtomicBool::new(close_quits),
+            somente_leitura: AtomicBool::new(somente_leitura),
             attempts: Mutex::new(HashMap::new()),
             starting: Mutex::new(HashSet::new()),
             recuperacao,
@@ -315,11 +333,28 @@ impl AppState {
         }
     }
 
+    /// Recusa a gravação quando o arquivo existente não pôde ser lido na
+    /// abertura: o app começou com valores padrão e sobrescreveria o original.
+    fn checar_gravavel(&self) -> std::io::Result<()> {
+        if self.somente_leitura.load(Ordering::SeqCst) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                crate::idioma::texto(
+                    "não foi possível ler os ajustes ou as pastas salvos; para não apagá-los, o BrisaSync não grava nada até reiniciar. Confira as permissões da pasta de dados.",
+                    "the saved settings or folders could not be read; to avoid erasing them, BrisaSync will not save anything until it restarts. Check the permissions of the data folder.",
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     pub fn save_profiles(&self, profiles: &[Profile]) -> std::io::Result<()> {
+        self.checar_gravavel()?;
         write_json(&self.dir.join("profiles.json"), profiles)
     }
 
     pub fn save_settings(&self, settings: &Settings) -> std::io::Result<()> {
+        self.checar_gravavel()?;
         write_json(&self.dir.join("settings.json"), settings)
     }
 
@@ -366,7 +401,16 @@ impl AppState {
         // gravação mais antiga terminar depois e desfazer a limpeza no disco.
         let mut activity = self.activity.lock().await;
         activity.clear();
-        let _ = write_json(&self.dir.join("activity.json"), &*activity);
+        self.gravar_atividade(&activity).await;
+    }
+
+    /// Grava `activity.json` fora das threads do runtime (o `fsync` pode demorar
+    /// em disco lento), mas ainda sob a trava de quem chama: espera terminar, e
+    /// a ordem no disco continua sendo a da memória.
+    async fn gravar_atividade(&self, activity: &[ActivityEntry]) {
+        let caminho = self.dir.join("activity.json");
+        let copia = activity.to_vec();
+        let _ = tokio::task::spawn_blocking(move || write_json(&caminho, &copia)).await;
     }
 
     /// Mesma atividade de `push_activity`, com a lista de arquivos que mudaram.
@@ -409,7 +453,7 @@ impl AppState {
             }
             activity.insert(0, entry);
             activity.truncate(200);
-            let _ = write_json(&self.dir.join("activity.json"), &*activity);
+            self.gravar_atividade(&activity).await;
         }
     }
 }
@@ -471,7 +515,22 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> (Option<T>, Aviso) {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         // Não existe: primeira execução, não há nada a avisar.
-        Err(_) => return (None, None),
+        Err(erro) if erro.kind() == std::io::ErrorKind::NotFound => return (None, None),
+        // Existe mas não abre (permissão, disco): não é primeira execução.
+        Err(erro) => {
+            let nome = path.display();
+            return (
+                None,
+                Some(crate::idioma::escolhe(
+                    format!(
+                        "não consegui ler {nome} ({erro}); usei os valores padrão e não vou gravar por cima até reiniciar."
+                    ),
+                    format!(
+                        "could not read {nome} ({erro}); using defaults and will not overwrite it until restart."
+                    ),
+                )),
+            );
+        }
     };
 
     let nome = path
@@ -832,6 +891,69 @@ mod tests {
         let (de_novo, _) = read_json::<Settings>(&path);
         assert_eq!(de_novo.map(|s| s.sync_interval_min), Some(15));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Arquivo que existe mas não pode ser lido (permissão) não é "primeira
+    /// execução": avisa, e o app não grava por cima.
+    #[cfg(unix)]
+    #[test]
+    fn read_json_permissao_negada_avisa() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = pasta_temporaria("json-sem-permissao");
+        let path = dir.join("settings.json");
+        write_json(&path, &Settings::default()).expect("gravar");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+        // Como root a leitura passa; não há o que testar.
+        if std::fs::read(&path).is_ok() {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+
+        let (lido, aviso) = read_json::<Settings>(&path);
+        assert!(lido.is_none());
+        assert!(aviso.is_some(), "o erro de leitura precisa avisar");
+
+        // E o estado fica protegido contra gravação por cima.
+        let state = AppState::load(dir.clone());
+        assert!(state
+            .somente_leitura
+            .load(std::sync::atomic::Ordering::SeqCst));
+        assert!(state.save_settings(&Settings::default()).is_err());
+        assert!(state.save_profiles(&[]).is_err());
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Vale também como root (onde o `chmod 000` não impede a leitura): um
+    /// caminho que existe mas não pode ser lido como arquivo.
+    #[test]
+    fn read_json_erro_de_leitura_trava_gravacao() {
+        let dir = pasta_temporaria("json-erro-leitura");
+        std::fs::create_dir(dir.join("settings.json")).expect("diretório no lugar do arquivo");
+        let (lido, aviso) = read_json::<Settings>(&dir.join("settings.json"));
+        assert!(lido.is_none());
+        assert!(aviso.is_some());
+        let state = AppState::load(dir.clone());
+        assert!(state
+            .somente_leitura
+            .load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!state.recuperacao.is_empty());
+        assert!(state.save_settings(&Settings::default()).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn arquivo_ausente_nao_avisa_nem_trava() {
+        let dir = pasta_temporaria("json-ausente");
+        let (lido, aviso) = read_json::<Settings>(&dir.join("settings.json"));
+        assert!(lido.is_none() && aviso.is_none());
+        let state = AppState::load(dir.clone());
+        assert!(!state
+            .somente_leitura
+            .load(std::sync::atomic::Ordering::SeqCst));
+        assert!(state.save_settings(&Settings::default()).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
