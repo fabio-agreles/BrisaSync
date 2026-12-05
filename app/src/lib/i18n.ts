@@ -783,6 +783,11 @@ const EN: Record<string, string> = {
   // Revisão final da auditoria
   "A cópia da nuvem vai para a lixeira do provedor (a do próprio serviço, fora do BrisaSync). A cópia local dessa versão fica em “Lixeira e versões anteriores”, aqui nesta tela, e dá para restaurá-la. A versão local volta ao nome original.":
     "The cloud copy goes to the provider's own trash (the service's, outside BrisaSync). The local copy of that version is kept in “Trash and previous versions”, on this screen, and can be restored. The local version returns to the original name.",
+  // Versão candidata (RC)
+  "Versão candidata: pronta para uso, salvo problemas de última hora.":
+    "Release candidate: ready to use, barring last-minute issues.",
+  "Versão candidata: pronta para uso, salvo problemas de última hora. Se algo der errado, conte em github.com/fabio-agreles/BrisaSync/issues.":
+    "Release candidate: ready to use, barring last-minute issues. If something goes wrong, tell us at github.com/fabio-agreles/BrisaSync/issues.",
 };
 
 export type ChaveDeTraducao = keyof typeof EN;

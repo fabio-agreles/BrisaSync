@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { BETA, NOME, VERSAO } from "../../lib/marca";
+import { NOME, SELO, VERSAO } from "../../lib/marca";
 import { Doacoes } from "../../components/Doacoes";
 import { Icon } from "../../components/Icons";
 import { api, errorCode, errorMessage, isDesktop } from "../../lib/bridge";
@@ -65,12 +65,14 @@ export function AbaSobre({
             <div className="row-text">
               <div className="row-title">
                 {NOME} {VERSAO}
-                {BETA ? <span className="badge-beta">Beta</span> : null}
+                {SELO ? <span className="badge-beta">{SELO}</span> : null}
               </div>
               <div className="row-desc">
-                {BETA
-                  ? t("Versão de teste: pode ter falhas. Se algo der errado, conte em github.com/fabio-agreles/BrisaSync/issues.")
-                  : "Tauri · React · rclone"}
+                {SELO === "RC"
+                  ? t("Versão candidata: pronta para uso, salvo problemas de última hora. Se algo der errado, conte em github.com/fabio-agreles/BrisaSync/issues.")
+                  : SELO
+                    ? t("Versão de teste: pode ter falhas. Se algo der errado, conte em github.com/fabio-agreles/BrisaSync/issues.")
+                    : "Tauri · React · rclone"}
               </div>
             </div>
             <div className="row-control">

@@ -1,7 +1,7 @@
 import { Icon, type IconName } from "./Icons";
 import type { EngineStatus, ViewId } from "../lib/types";
 import { isDesktop } from "../lib/bridge";
-import { BETA, NOME } from "../lib/marca";
+import { NOME, SELO } from "../lib/marca";
 import { useT } from "../lib/i18n";
 import logo from "../assets/logo.png";
 
@@ -48,9 +48,16 @@ export function Sidebar({
         <div className="brand-text">
           <div className="brand-name">
             {NOME}
-            {BETA ? (
-              <span className="badge-beta" title={t("Versão de teste: pode ter falhas.")}>
-                Beta
+            {SELO ? (
+              <span
+                className="badge-beta"
+                title={
+                  SELO === "RC"
+                    ? t("Versão candidata: pronta para uso, salvo problemas de última hora.")
+                    : t("Versão de teste: pode ter falhas.")
+                }
+              >
+                {SELO}
               </span>
             ) : null}
           </div>

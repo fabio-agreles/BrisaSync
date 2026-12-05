@@ -13,7 +13,13 @@ export const NOME = "BrisaSync";
 export const VERSAO: string = pacote.version;
 
 /**
- * Pré-release (`1.2.0-beta.1`, `-rc.1`…): mostra o selo "Beta" na barra lateral
- * e na aba Sobre. Na versão final o selo some sozinho.
+ * Selo da pré-release, na barra lateral e na aba Sobre: "RC" para versão
+ * candidata (`-rc.1`), "Beta" para as de teste. Na versão final some sozinho.
  */
-export const BETA: boolean = /-(alpha|beta|rc)\b/i.test(VERSAO);
+export function seloDaVersao(versao: string): "RC" | "Beta" | null {
+  if (/-rc\b/i.test(versao)) return "RC";
+  if (/-(alpha|beta)\b/i.test(versao)) return "Beta";
+  return null;
+}
+
+export const SELO = seloDaVersao(VERSAO);
