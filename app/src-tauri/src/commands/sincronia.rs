@@ -33,6 +33,23 @@ impl LadoVazio {
             }
         }
     }
+
+    pub(crate) fn mensagem_en(self) -> &'static str {
+        match self {
+            Self::Nuvem => {
+                "the cloud folder is empty and the local one has files: syncing now would delete \
+                 everything on the computer. Nothing was deleted. Check the cloud folder (the \
+                 Drive trash keeps what left it); if the empty folder is intentional, click this \
+                 error and choose Resync."
+            }
+            Self::Local => {
+                "the local folder is empty and the cloud one has files: syncing now would delete \
+                 everything in the cloud. Nothing was deleted. Recreate the local folder if it \
+                 vanished by accident; if the empty folder is intentional, click this error and \
+                 choose Resync."
+            }
+        }
+    }
 }
 
 /// Decide se a rodada precisa ser barrada.
@@ -1339,7 +1356,10 @@ async fn conferir_lados(
             })?
     };
     if let Some(lado) = bloqueio_por_lado_vazio(resync, remotos == 0, locais == 0) {
-        return Err(AppError::new(lado.mensagem()));
+        return Err(AppError::new(crate::idioma::texto(
+            lado.mensagem(),
+            lado.mensagem_en(),
+        )));
     }
     if resync && remotos == 0 && locais > 0 {
         state

@@ -443,9 +443,9 @@ impl Rclone {
             // Nunca repetir o corpo cru: numa falha de `config/create` o rclone
             // ecoa em `input` os parâmetros recebidos (senha, `client_secret`,
             // tokens). `mensagem_de_erro_rc` extrai só o campo `error`.
-            return Err(AppError::new(crate::idioma::escolhe(
-                format!("rclone {method}: {}", mensagem_de_erro_rc(&body)),
-                format!("rclone {method}: {}", mensagem_de_erro_rc(&body)),
+            return Err(AppError::new(format!(
+                "rclone {method}: {}",
+                mensagem_de_erro_rc(&body)
             )));
         }
         if body.trim().is_empty() {
@@ -457,10 +457,7 @@ impl Rclone {
             value.get("error").and_then(Value::as_str),
             value.get("path").and_then(Value::as_str),
         ) {
-            return Err(AppError::new(crate::idioma::escolhe(
-                format!("rclone {method}: {error}"),
-                format!("rclone {method}: {error}"),
-            )));
+            return Err(AppError::new(format!("rclone {method}: {error}")));
         }
         Ok(value)
     }

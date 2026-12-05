@@ -80,8 +80,23 @@ mod tests {
 mod guarda_mensagens {
     use std::path::{Path, PathBuf};
 
-    /// Trechos que não são texto ao usuário (arquivo:trecho). Vazia de propósito.
-    const EXCECOES: &[&str] = &[];
+    /// Começos de mensagem aceitos sem `idioma::` (repasse de texto que não é
+    /// nosso ou que já foi montado com `idioma::` antes). Cada um com o motivo.
+    const EXCECOES: &[&str] = &[
+        // Erro de biblioteca/sistema repassado como veio (`AppError::new(e.to_string())`).
+        "error.to_string()",
+        "erro.to_string()",
+        // `friendly_error` traduz o erro externo pelo próprio idioma do app.
+        "crate::monitor::texto::friendly_error(",
+        // `mensagem` foi montada com `idioma::escolhe` logo acima (files.rs).
+        "mensagem)",
+        // Os dois ramos usam `idioma::texto` (system.rs, atualização com sync viva).
+        "if ja_instalada {",
+        // Idem (files.rs, colisão de tipo).
+        "if e_pasta {",
+        // Texto do próprio rclone, igual nos dois idiomas (rclone.rs).
+        "format!(\"rclone {method}:",
+    ];
 
     fn fontes(dir: &Path, saida: &mut Vec<PathBuf>) {
         for entrada in std::fs::read_dir(dir).unwrap().flatten() {
@@ -131,10 +146,35 @@ mod guarda_mensagens {
     }
 
     fn mensagem_fixa(msg: &str) -> bool {
-        msg.starts_with('"')
-            || msg.starts_with("format!(")
-            || msg.starts_with("&format!(")
-            || msg.starts_with("String::from(\"")
+        // Sem espaços, para o rustfmt quebrar a chamada onde quiser.
+        let compacta: String = msg
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .take(120)
+            .collect();
+        let sem_espaco = |e: &str| e.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+        !(compacta.starts_with("crate::idioma::")
+            || compacta.starts_with("idioma::")
+            || EXCECOES
+                .iter()
+                .any(|e| compacta.starts_with(&sem_espaco(e))))
+    }
+
+    /// Corta no `#[cfg(test)]` que abre o módulo de testes (o seguinte é `mod `),
+    /// não nos `#[cfg(test)]` de itens soltos.
+    fn sem_testes(texto: &str) -> &str {
+        let mut deslocamento = 0;
+        for linha in texto.split_inclusive('\n') {
+            if linha.trim() == "#[cfg(test)]" {
+                let resto = &texto[deslocamento + linha.len()..];
+                let proxima = resto.lines().map(str::trim).find(|l| !l.is_empty());
+                if proxima.is_some_and(|l| l.starts_with("mod ")) {
+                    return &texto[..deslocamento];
+                }
+            }
+            deslocamento += linha.len();
+        }
+        texto
     }
 
     #[test]
@@ -145,8 +185,7 @@ mod guarda_mensagens {
         let mut achados = Vec::new();
         for arquivo in arquivos {
             let texto = std::fs::read_to_string(&arquivo).unwrap();
-            let corte = texto.find("#[cfg(test)]").unwrap_or(texto.len());
-            let codigo = &texto[..corte];
+            let codigo = sem_testes(&texto);
             for (padrao, tem_codigo) in [("AppError::new(", false), ("com_codigo(", true)] {
                 for (pos, _) in codigo.match_indices(padrao) {
                     if codigo[..pos].ends_with("fn ") {
@@ -169,9 +208,7 @@ mod guarda_mensagens {
                             .to_string_lossy()
                             .replace('\\', "/");
                         let marca = format!("{nome}:{linha}");
-                        if !EXCECOES.iter().any(|e| marca.starts_with(e)) {
-                            achados.push(marca);
-                        }
+                        achados.push(marca);
                     }
                 }
             }
