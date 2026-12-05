@@ -1,9 +1,9 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Icon } from "../components/Icons";
 import { Modal } from "../components/Modal";
 import { resumoTexto } from "../lib/files";
 import { clock, formatBytes, formatEta, formatSpeed, relativeTime } from "../lib/format";
-import { estadoDaPasta } from "../lib/estadoDaPasta";
+import { estadoDaPasta, estadoGeral } from "../lib/estadoDaPasta";
 import { useT } from "../lib/i18n";
 import type { Account, AccountUsage, ActivityEntry, Profile, Snapshot } from "../lib/types";
 
@@ -32,6 +32,7 @@ export function Dashboard({
   profiles,
   activity,
   usage,
+  usageErro = false,
   emails,
   onRefreshUsage,
   onSyncAll,
@@ -48,6 +49,8 @@ export function Dashboard({
   profiles: Profile[];
   activity: ActivityEntry[];
   usage: AccountUsage[];
+  /** A leitura da cota falhou e não há número anterior para mostrar. */
+  usageErro?: boolean;
   emails: Record<string, string>;
   onRefreshUsage: () => void;
   onSyncAll: () => void;
@@ -63,6 +66,24 @@ export function Dashboard({
   const enabled = profiles.filter((profile) => profile.enabled);
   const [removendo, setRemovendo] = useState<Account | null>(null);
   const [pauseMenuOpen, setPauseMenuOpen] = useState(false);
+  const menuPausa = useRef<HTMLDivElement>(null);
+  // O menu fecha com Escape e com clique fora, como qualquer menu.
+  useEffect(() => {
+    if (!pauseMenuOpen) return;
+    const teclado = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setPauseMenuOpen(false);
+    };
+    const clique = (event: MouseEvent) => {
+      if (!menuPausa.current?.contains(event.target as Node)) setPauseMenuOpen(false);
+    };
+    document.addEventListener("keydown", teclado);
+    document.addEventListener("mousedown", clique);
+    return () => {
+      document.removeEventListener("keydown", teclado);
+      document.removeEventListener("mousedown", clique);
+    };
+  }, [pauseMenuOpen]);
+  const geral = estadoGeral(snapshot, profiles);
   const pending = snapshot.transfers.filter((transfer) => transfer.percent < 100);
   const lastSync = profiles
     .map((profile) => profile.lastSync ?? 0)
@@ -72,12 +93,16 @@ export function Dashboard({
       ? Math.min(100, Math.round((snapshot.bytes / snapshot.totalBytes) * 100))
       : 0;
 
-  const heroClass = snapshot.paused ? "paused" : snapshot.running ? "" : "idle";
-  const title = snapshot.paused
-    ? t("Sincronização pausada")
-    : snapshot.running
-      ? t("Sincronizando agora")
-      : t("Tudo em dia");
+  const sincronizando = geral === "sincronizando";
+  const heroClass = snapshot.paused ? "paused" : sincronizando ? "" : "idle";
+  const title =
+    geral === "pausado"
+      ? t("Sincronização pausada")
+      : sincronizando
+        ? t("Sincronizando agora")
+        : geral === "erro"
+          ? t("Uma pasta com erro")
+          : t("Tudo em dia");
   const subtitle = snapshot.paused
     ? snapshot.pauseUntil
       ? t("Retoma automaticamente às {hora}.", { hora: clock(snapshot.pauseUntil) })
@@ -87,9 +112,13 @@ export function Dashboard({
           snapshot.jobs === 1 ? "{n} tarefa em andamento" : "{n} tarefas em andamento",
           { n: snapshot.jobs },
         )} · ${formatSpeed(snapshot.speed)}`
-      : lastSync > 0
-        ? t("Última verificação {tempo}", { tempo: relativeTime(lastSync) })
-        : t("Adicione uma pasta para começar.");
+      : sincronizando
+        ? t("Preparando a sincronização…")
+        : geral === "erro"
+          ? t("Veja o motivo em Pastas.")
+          : lastSync > 0
+            ? t("Última verificação {tempo}", { tempo: relativeTime(lastSync) })
+            : t("Adicione uma pasta para começar.");
 
   return (
     <div>
@@ -97,9 +126,17 @@ export function Dashboard({
         <div className="hero-top">
           <div className="hero-icon">
             <Icon
-              name={snapshot.paused ? "pause" : snapshot.running ? "refresh" : "check"}
+              name={
+                snapshot.paused
+                  ? "pause"
+                  : sincronizando
+                    ? "refresh"
+                    : geral === "erro"
+                      ? "alert"
+                      : "check"
+              }
               size={22}
-              className={snapshot.running && !snapshot.paused ? "spin" : undefined}
+              className={sincronizando ? "spin" : undefined}
             />
           </div>
           <div>
@@ -107,7 +144,7 @@ export function Dashboard({
             <div className="hero-sub">{subtitle}</div>
           </div>
           <div className="hero-actions">
-            {!snapshot.running && !snapshot.paused ? (
+            {!sincronizando && !snapshot.paused ? (
               <button className="btn light" onClick={onSyncAll} disabled={enabled.length === 0}>
                 <Icon name="refresh" size={16} />
                 {t("Sincronizar agora")}
@@ -118,7 +155,7 @@ export function Dashboard({
               {snapshot.paused ? t("Retomar") : t("Pausar tudo")}
             </button>
             {!snapshot.paused && onPauseFor ? (
-              <div style={{ position: "relative" }}>
+              <div style={{ position: "relative" }} ref={menuPausa}>
                 <button
                   type="button"
                   className="btn on-hero"
@@ -409,7 +446,17 @@ export function Dashboard({
                 <p className="muted" style={{ fontSize: 12.5, padding: "6px 0" }}>
                   {accounts.length === 0
                     ? t("Conecte uma conta para ver a cota.")
-                    : t("Lendo a cota…")}
+                    : usageErro
+                      ? t("Não foi possível ler a cota.")
+                      : t("Lendo a cota…")}
+                  {accounts.length > 0 && usageErro ? (
+                    <>
+                      {" "}
+                      <button className="link" onClick={onRefreshUsage}>
+                        {t("Tentar de novo")}
+                      </button>
+                    </>
+                  ) : null}
                 </p>
               ) : (
                 usage.map((item) => {

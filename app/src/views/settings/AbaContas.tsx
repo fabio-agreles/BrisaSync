@@ -17,7 +17,7 @@ export function AbaContas({
   settings: SettingsModel;
   engine: EngineStatus | null;
   accounts: Account[];
-  onUpdate: (patch: Partial<SettingsModel>) => void;
+  onUpdate: (patch: Partial<SettingsModel>) => Promise<boolean>;
   onAddAccount: () => void;
   notify: (message: string, kind?: "info" | "ok" | "error") => void;
 }) {
@@ -64,10 +64,57 @@ export function AbaContas({
   }[fonteOauth]; // chave em português; traduzida em `t(rotuloOauth)`
   const driveConectado = accounts.some((account) => account.provider === "drive");
 
+  const segredoSalvo = settings.driveSecretSalvo && !clientSecret;
+
+  // Só dá o aviso depois que o backend confirmou. Como o segredo nunca volta do
+  // Rust, "campo vazio + flag ligada" significa "manter o gravado".
+  const gravar = async (id: string, segredo: string, mantem: boolean) => {
+    const salvou = await onUpdate({
+      driveClientId: id,
+      driveClientSecret: segredo,
+      driveSecretSalvo: Boolean(segredo) || mantem,
+    });
+    if (salvou !== true) return false;
+    // O segredo digitado não fica no estado: o campo volta a mostrar "(salvo)".
+    setClientSecret("");
+    if (id) {
+      notify(
+        t("Credenciais salvas. As contas conectadas agora precisam ser autorizadas de novo."),
+        "ok",
+      );
+      return true;
+    }
+    // Apagou: a mensagem diz o projeto que de fato vale agora, lido do backend.
+    let fonte: "usuario" | "brisasync" | "rclone" | null = null;
+    try {
+      fonte = (await api.oauthInfo()).fonte;
+    } catch {
+      fonte = null;
+    }
+    notify(
+      fonte === "brisasync"
+        ? t("Credenciais apagadas. O Google Drive volta a usar o projeto do BrisaSync.")
+        : fonte === "rclone"
+          ? t("Credenciais apagadas. O Google Drive volta a usar o projeto do rclone.")
+          : t("Credenciais apagadas."),
+      "ok",
+    );
+    return true;
+  };
+
   const salvarCredenciais = () => {
     const id = clientId.trim();
     const segredo = clientSecret.trim();
-    if (!id !== !segredo) {
+    const mantem = Boolean(settings.driveSecretSalvo) && !segredo && Boolean(id);
+    if (!id && !segredo) {
+      // Apagar é um gesto próprio: campo em branco + Salvar não tira nada do lugar.
+      if (settings.driveClientId || settings.driveSecretSalvo) {
+        notify(t("Para apagar as credenciais, use \"Apagar credenciais\"."), "error");
+      }
+      return;
+    }
+    // Segredo vazio só é aceito quando já há um gravado para manter.
+    if (!id !== !(segredo || mantem)) {
       notify(
         t("Preencha o client_id e o client_secret juntos — ou deixe os dois em branco."),
         "error",
@@ -78,15 +125,13 @@ export function AbaContas({
       notify(t("O client_id do Google termina em .apps.googleusercontent.com."), "error");
       return;
     }
-    onUpdate({ driveClientId: id, driveClientSecret: segredo });
-    notify(
-      id
-        ? t("Credenciais salvas. As contas conectadas agora precisam ser autorizadas de novo.")
-        : fonteOauth === "brisasync"
-          ? t("Credenciais apagadas. O Google Drive volta a usar o projeto do BrisaSync.")
-          : t("Credenciais apagadas. O Google Drive volta a usar o projeto do rclone."),
-      "ok",
-    );
+    void gravar(id, segredo, mantem);
+  };
+
+  const apagarCredenciais = () => {
+    void gravar("", "", false).then((apagou) => {
+      if (apagou) setClientId("");
+    });
   };
 
   return (
@@ -287,7 +332,7 @@ export function AbaContas({
                     value={clientSecret}
                     spellCheck={false}
                     autoComplete="off"
-                    placeholder="GOCSPX-…"
+                    placeholder={segredoSalvo ? t("•••••••• (salvo)") : "GOCSPX-…"}
                     onChange={(event) => setClientSecret(event.target.value)}
                   />
                   <button
@@ -301,7 +346,14 @@ export function AbaContas({
                 </div>
               </div>
 
-              <div style={{ display: "flex", justifyContent: "flex-end", paddingTop: 12 }}>
+              <div
+                style={{ display: "flex", justifyContent: "flex-end", gap: 8, paddingTop: 12 }}
+              >
+                {settings.driveClientId || settings.driveSecretSalvo ? (
+                  <button className="btn sm ghost" onClick={apagarCredenciais}>
+                    {t("Apagar credenciais")}
+                  </button>
+                ) : null}
                 <button className="btn sm ghost" onClick={salvarCredenciais}>
                   {t("Salvar credenciais")}
                 </button>

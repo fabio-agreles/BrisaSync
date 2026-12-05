@@ -45,7 +45,7 @@ export function Settings({
   requestedTab?: { tab: SettingsTab; nonce: number } | null;
   atualizacao: UpdateInfo | null;
   onAtualizacao: (info: UpdateInfo | null) => void;
-  onUpdate: (patch: Partial<SettingsModel>) => Promise<boolean> | void;
+  onUpdate: (patch: Partial<SettingsModel>) => Promise<boolean>;
   onTheme: (theme: "light" | "dark" | "system") => void;
   onAutostart: (enabled: boolean) => void;
   onAddAccount: () => void;

@@ -29,7 +29,7 @@ export function AvancadoDropbox({
   settings: SettingsModel;
   accounts: Account[];
   oauth: OAuthInfo | null;
-  onUpdate: (patch: Partial<SettingsModel>) => void;
+  onUpdate: (patch: Partial<SettingsModel>) => Promise<boolean>;
   notify: (message: string, kind?: "info" | "ok" | "error") => void;
 }) {
   const t = useT();
@@ -52,10 +52,37 @@ export function AvancadoDropbox({
   }[fonte]; // chave em português; traduzida em `t(rotulo)`
   const dropboxConectado = accounts.some((account) => account.provider === "dropbox");
 
+  const gravar = async (chave: string, segredo: string, mantem: boolean) => {
+    const salvou = await onUpdate({
+      dropboxClientId: chave,
+      dropboxClientSecret: segredo,
+      dropboxSecretSalvo: Boolean(segredo) || mantem,
+    });
+    if (salvou !== true) return false;
+    // O segredo digitado não fica no estado: o campo volta a mostrar "(salvo)".
+    setAppSecret("");
+    notify(
+      chave
+        ? t("App do Dropbox salvo. Contas do Dropbox já conectadas precisam ser conectadas de novo.")
+        : t("App do Dropbox apagado. Novas contas voltam a usar o app padrão."),
+      "ok",
+    );
+    return true;
+  };
+
   const salvar = () => {
     const chave = appKey.trim();
     const segredo = appSecret.trim();
-    if (!chave !== !segredo) {
+    // Campo vazio com segredo gravado = manter o gravado (ele nunca volta do Rust).
+    const mantem = Boolean(settings.dropboxSecretSalvo) && !segredo && Boolean(chave);
+    if (!chave && !segredo) {
+      // Apagar é um gesto próprio: campo em branco + Salvar não tira nada do lugar.
+      if (settings.dropboxClientId || settings.dropboxSecretSalvo) {
+        notify(t("Para apagar as credenciais, use \"Apagar credenciais\"."), "error");
+      }
+      return;
+    }
+    if (!chave !== !(segredo || mantem)) {
       notify(t("Preencha o app key e o app secret juntos — ou deixe os dois em branco."), "error");
       return;
     }
@@ -66,13 +93,13 @@ export function AvancadoDropbox({
       );
       return;
     }
-    onUpdate({ dropboxClientId: chave, dropboxClientSecret: segredo });
-    notify(
-      chave
-        ? t("App do Dropbox salvo. Contas do Dropbox já conectadas precisam ser conectadas de novo.")
-        : t("App do Dropbox apagado. Novas contas voltam a usar o app padrão."),
-      "ok",
-    );
+    void gravar(chave, segredo, mantem);
+  };
+
+  const apagar = () => {
+    void gravar("", "", false).then((apagou) => {
+      if (apagou) setAppKey("");
+    });
   };
 
   return (
@@ -156,7 +183,11 @@ export function AvancadoDropbox({
                   value={appSecret}
                   spellCheck={false}
                   autoComplete="off"
-                  placeholder="••••••••••••••••"
+                  placeholder={
+                    settings.dropboxSecretSalvo && !appSecret
+                      ? t("•••••••• (salvo)")
+                      : "••••••••••••••••"
+                  }
                   onChange={(event) => setAppSecret(event.target.value)}
                 />
                 <button
@@ -170,7 +201,12 @@ export function AvancadoDropbox({
               </div>
             </div>
 
-            <div style={{ display: "flex", justifyContent: "flex-end", paddingTop: 12 }}>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, paddingTop: 12 }}>
+              {settings.dropboxClientId || settings.dropboxSecretSalvo ? (
+                <button className="btn sm ghost" onClick={apagar}>
+                  {t("Apagar credenciais")}
+                </button>
+              ) : null}
               <button className="btn sm ghost" onClick={salvar}>
                 {t("Salvar app do Dropbox")}
               </button>

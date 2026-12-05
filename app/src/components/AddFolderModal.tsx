@@ -134,6 +134,8 @@ export function AddFolderModal({
           value={account}
           onChange={(event) => {
             setAccount(event.target.value);
+            // O caminho digitado era da conta anterior: não vale na nova.
+            setRemotePath("");
             setBrowse("");
             setFolders([]);
           }}
