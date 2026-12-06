@@ -367,6 +367,8 @@ pub(super) struct ContextoRelatorio<'a> {
     pub(super) settings: &'a Settings,
     pub(super) atividade: &'a [ActivityEntry],
     pub(super) recuperacao: &'a [String],
+    /// Pasta pessoal, para aparecer como `~` no relatório.
+    pub(super) home: Option<&'a str>,
 }
 
 pub(super) fn montar_relatorio(ctx: &ContextoRelatorio<'_>) -> String {
@@ -379,7 +381,9 @@ pub(super) fn montar_relatorio(ctx: &ContextoRelatorio<'_>) -> String {
         settings,
         atividade,
         recuperacao,
+        home,
     } = *ctx;
+    let red = |t: &str| crate::redacao::redigir(t, home);
     let mut texto = String::new();
     texto.push_str(&format!("BrisaSync {versao_app}\n"));
     texto.push_str(&format!("Sistema: {sistema}\n"));
@@ -407,10 +411,12 @@ pub(super) fn montar_relatorio(ctx: &ContextoRelatorio<'_>) -> String {
         };
         texto.push_str(&format!(
             "- {}:{} -> {} [{estado}]\n",
-            perfil.account, perfil.remote_path, perfil.local_path
+            perfil.account,
+            perfil.remote_path,
+            red(&perfil.local_path)
         ));
         if let Some(erro) = &perfil.last_error {
-            texto.push_str(&format!("  último erro: {}\n", resumir(erro, 200)));
+            texto.push_str(&format!("  último erro: {}\n", resumir(&red(erro), 200)));
         }
     }
     texto.push_str("\nAjustes\n");
@@ -479,7 +485,7 @@ pub(super) fn montar_relatorio(ctx: &ContextoRelatorio<'_>) -> String {
     if !recuperacao.is_empty() {
         texto.push_str("\nRecuperação na inicialização\n");
         for aviso in recuperacao {
-            texto.push_str(&format!("- {}\n", resumir(aviso, 200)));
+            texto.push_str(&format!("- {}\n", resumir(&red(aviso), 200)));
         }
     }
 
@@ -489,8 +495,8 @@ pub(super) fn montar_relatorio(ctx: &ContextoRelatorio<'_>) -> String {
         texto.push_str(&format!(
             "- [{}] {} — {} ({quando})\n",
             entrada.kind,
-            entrada.title,
-            resumir(&entrada.detail, 200)
+            red(&entrada.title),
+            resumir(&red(&entrada.detail), 200)
         ));
     }
     texto
@@ -526,6 +532,7 @@ pub async fn save_diagnostics(app: AppHandle, state: State<'_, AppState>) -> App
         sistema_legivel()
     );
 
+    let home = std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).ok();
     let rclone = binary
         .as_ref()
         .zip(versao_rclone.as_ref())
@@ -541,6 +548,7 @@ pub async fn save_diagnostics(app: AppHandle, state: State<'_, AppState>) -> App
         settings: &settings,
         atividade: &atividade,
         recuperacao: &state.recuperacao,
+        home: home.as_deref(),
     });
 
     let quando = crate::state::agora_legivel();

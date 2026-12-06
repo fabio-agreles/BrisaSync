@@ -84,8 +84,8 @@ em nenhuma função.
 
 O relatório (Ajustes → Sobre → Salvar) é gerado **localmente** e só é enviado
 se você mesmo enviar. Ele contém versão do app, sistema, versão do rclone,
-nomes das contas e das pastas, ajustes e os últimos erros — nunca senhas,
-tokens ou o `client_secret` do OAuth.
+nomes das contas e das pastas, ajustes e os últimos erros. O app remove dos erros
+as credenciais conhecidas (tokens, senhas, `client_secret`) e mostra a pasta pessoal como `~`; confira o arquivo antes de publicar.
 
 ## Por quanto tempo os dados ficam e como apagá-los
 
