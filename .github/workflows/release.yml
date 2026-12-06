@@ -138,21 +138,9 @@ jobs:
           BRISASYNC_DROPBOX_CLIENT_ID: ${{ secrets.BRISASYNC_DROPBOX_CLIENT_ID }}
           BRISASYNC_DROPBOX_CLIENT_SECRET: ${{ secrets.BRISASYNC_DROPBOX_CLIENT_SECRET }}
         run: |
-          # flatpak-builder não tem --env: as credenciais entram pelo
-          # build-options.env de uma cópia do manifesto (como no build-flatpak.sh).
-          python3 - <<'PY'
-          import json, os
-          origem = "app/flatpak/app.brisasync.BrisaSync.json"
-          manifesto = json.load(open(origem))
-          for modulo in manifesto["modules"]:
-              if isinstance(modulo, dict) and modulo.get("name") == "brisasync":
-                  env = modulo["build-options"].setdefault("env", {})
-                  for par in (("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"), ("DROPBOX_CLIENT_ID", "DROPBOX_CLIENT_SECRET")):
-                      chaves = ["BRISASYNC_" + nome for nome in par]
-                      if all(os.environ.get(chave) for chave in chaves):
-                          env.update({chave: os.environ[chave] for chave in chaves})
-          json.dump(manifesto, open("app/flatpak/app.brisasync.BrisaSync.build.json", "w"), indent=2)
-          PY
+          # As credenciais vão para app/flatpak/oauth.env (0600), fora do manifesto
+          # publicado dentro do Flatpak.
+          python3 app/scripts/manifesto-flatpak-oauth.py app/flatpak/app.brisasync.BrisaSync.json app/flatpak/app.brisasync.BrisaSync.build.json app/flatpak
           flatpak-builder --user --disable-rofiles-fuse --force-clean --repo=flatpak-repo builddir app/flatpak/app.brisasync.BrisaSync.build.json
           # A bandeja carrega a libayatana com dlopen em tempo de execução, e o
           # Flatpak só procura em /app/lib. A 1.2.0-beta.3 e a beta.4 saíram com
