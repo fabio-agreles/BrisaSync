@@ -972,6 +972,19 @@ async fn sincronizar_depois_do_envio(state: &AppState, cobertos: &[String]) {
     }
 }
 
+/// Pasta de destino do download: tem de ser absoluta, senão `gdrive:x` ou
+/// `relativa/x` viram pastas criadas dentro do diretório do app.
+pub(crate) fn pasta_de_destino(local_dir: &str) -> AppResult<PathBuf> {
+    let pasta = PathBuf::from(local_dir);
+    if !pasta.is_absolute() {
+        return Err(AppError::new(crate::idioma::escolhe(
+            format!("pasta de destino inválida: {local_dir}"),
+            format!("invalid destination folder: {local_dir}"),
+        )));
+    }
+    Ok(pasta)
+}
+
 /// Baixa um arquivo da nuvem para a pasta local escolhida.
 #[tauri::command]
 pub async fn download_file(
@@ -985,7 +998,7 @@ pub async fn download_file(
     require_account(&state, &account).await?;
     let (parent, name) = split_remote(&remote_path)?;
 
-    let target_dir = PathBuf::from(&local_dir);
+    let target_dir = pasta_de_destino(&local_dir)?;
     std::fs::create_dir_all(&target_dir).map_err(|error| {
         AppError::new(crate::idioma::escolhe(
             format!("não foi possível criar a pasta {local_dir}: {error}"),
@@ -3110,5 +3123,17 @@ mod testes_da_finalizacao_do_download {
         assert!(dest.is_dir());
         assert!(!tmp.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod testes_da_pasta_de_destino {
+    use super::pasta_de_destino;
+
+    #[test]
+    fn destino_do_download_precisa_ser_absoluto() {
+        assert!(pasta_de_destino("gdrive:pasta").is_err());
+        assert!(pasta_de_destino("relativa/x").is_err());
+        assert!(pasta_de_destino(std::env::temp_dir().to_str().unwrap()).is_ok());
     }
 }

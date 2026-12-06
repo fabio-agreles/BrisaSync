@@ -267,18 +267,23 @@ mod shell_do_windows {
     }
 }
 
-#[tauri::command]
-pub fn reveal_path(path: String) -> AppResult<()> {
-    // Só pastas/arquivos que existem, por caminho absoluto: o `xdg-open` (e o
-    // `explorer`) também abririam um endereço ou entenderiam `-algo` como opção.
-    let alvo = std::path::Path::new(&path);
-    if !alvo.is_absolute() || !alvo.exists() {
+/// Alvo de "revelar": só pasta existente, por caminho absoluto. O `xdg-open`
+/// (e o `explorer`) abririam um endereço ou entenderiam `-algo` como opção.
+pub(crate) fn alvo_de_revelar(path: &str) -> AppResult<PathBuf> {
+    let alvo = PathBuf::from(path);
+    if !alvo.is_absolute() || !alvo.is_dir() {
         return Err(AppError::new(crate::idioma::escolhe(
             format!("caminho local inválido: {path}"),
             format!("invalid local path: {path}"),
         )));
     }
-    abrir_no_sistema(alvo).map_err(|error| {
+    Ok(alvo)
+}
+
+#[tauri::command]
+pub fn reveal_path(path: String) -> AppResult<()> {
+    let alvo = alvo_de_revelar(&path)?;
+    abrir_no_sistema(&alvo).map_err(|error| {
         AppError::new(crate::idioma::escolhe(
             format!("não foi possível abrir {path}: {error}"),
             format!("could not open {path}: {error}"),
@@ -1576,5 +1581,20 @@ mod tests {
         assert_eq!(state.pause_until.load(Ordering::SeqCst), 0);
         assert!(!state.em_manutencao.load(Ordering::SeqCst));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod testes_de_revelar {
+    use super::alvo_de_revelar;
+
+    #[test]
+    fn revelar_so_aceita_pasta() {
+        let arquivo = std::env::temp_dir().join("brisasync-revelar.txt");
+        std::fs::write(&arquivo, b"x").unwrap();
+        assert!(alvo_de_revelar(arquivo.to_str().unwrap()).is_err());
+        assert!(alvo_de_revelar(std::env::temp_dir().to_str().unwrap()).is_ok());
+        assert!(alvo_de_revelar("tmp").is_err());
+        let _ = std::fs::remove_file(&arquivo);
     }
 }
