@@ -28,6 +28,10 @@ graphify-out/
 # Bundle de arquivo único gerado por `flatpak build-bundle`
 /*.flatpak
 
+# Credenciais e manifesto temporários do build do Flatpak
+/app/flatpak/oauth.env
+/app/flatpak/*.build.json
+
 # Vídeos promocionais locais
 *.mp4
 

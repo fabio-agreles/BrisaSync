@@ -614,6 +614,12 @@ export function Dashboard({
               )}
             </p>
           )}
+          <p style={{ fontSize: 12.5, color: "var(--warn)", marginTop: 10 }}>
+            {t(
+              "Esta conexão fica na configuração do rclone deste computador e é compartilhada com ele: programas, scripts ou montagens que usem “{nome}” também deixam de funcionar.",
+              { nome: removendo.name },
+            )}
+          </p>
         </Modal>
       ) : null}
     </div>

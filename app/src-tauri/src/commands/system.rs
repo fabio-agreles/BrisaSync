@@ -52,7 +52,29 @@ fn mascarar(ajustes: &Settings) -> Settings {
 /// Inverso de `mascarar` ao salvar: segredo vazio com a flag ligada significa
 /// "não mexi" e mantém o gravado; com a flag desligada, a pessoa o apagou.
 /// Um segredo digitado vale sempre. As flags guardadas refletem o resultado.
-fn mesclar_segredos(novo: &mut Settings, gravado: &Settings) {
+/// Trocar o client_id sem informar o secret recusa: o secret antigo era de
+/// outro app e não pode ir junto com o id novo.
+fn mesclar_segredos(novo: &mut Settings, gravado: &Settings) -> AppResult<()> {
+    let drive_trocado = novo.drive_client_id.trim() != gravado.drive_client_id.trim();
+    if drive_trocado && novo.drive_client_secret.is_empty() && novo.drive_secret_salvo {
+        return Err(AppError::com_codigo(
+            "secret_obrigatorio",
+            crate::idioma::texto(
+                "o client_id mudou: informe o client_secret correspondente",
+                "the client_id changed: enter the matching client_secret",
+            ),
+        ));
+    }
+    let dropbox_trocado = novo.dropbox_client_id.trim() != gravado.dropbox_client_id.trim();
+    if dropbox_trocado && novo.dropbox_client_secret.is_empty() && novo.dropbox_secret_salvo {
+        return Err(AppError::com_codigo(
+            "secret_obrigatorio",
+            crate::idioma::texto(
+                "o app key do Dropbox mudou: informe o app secret correspondente",
+                "the Dropbox app key changed: enter the matching app secret",
+            ),
+        ));
+    }
     if novo.drive_client_secret.is_empty() && novo.drive_secret_salvo {
         novo.drive_client_secret = gravado.drive_client_secret.clone();
     }
@@ -61,6 +83,7 @@ fn mesclar_segredos(novo: &mut Settings, gravado: &Settings) {
     }
     novo.drive_secret_salvo = !novo.drive_client_secret.is_empty();
     novo.dropbox_secret_salvo = !novo.dropbox_client_secret.is_empty();
+    Ok(())
 }
 
 /// Recusa regras de ignorar que o rclone rejeitaria (e aí nenhuma pasta
@@ -124,7 +147,7 @@ pub async fn save_settings(
         if stored.proxy.trim() != settings.proxy.trim() {
             crate::rede::validar_proxy(&settings.proxy).map_err(AppError::new)?;
         }
-        mesclar_segredos(&mut settings, &stored);
+        mesclar_segredos(&mut settings, &stored)?;
         // Grava antes de trocar a memória: se o disco recusar, o agendador
         // continua com os ajustes que de fato estão salvos.
         state.save_settings(&settings)?;
@@ -372,6 +395,8 @@ pub(super) struct ContextoRelatorio<'a> {
     pub(super) settings: &'a Settings,
     pub(super) atividade: &'a [ActivityEntry],
     pub(super) recuperacao: &'a [String],
+    /// Pasta pessoal, para aparecer como `~` no relatório.
+    pub(super) home: Option<&'a str>,
 }
 
 pub(super) fn montar_relatorio(ctx: &ContextoRelatorio<'_>) -> String {
@@ -384,14 +409,16 @@ pub(super) fn montar_relatorio(ctx: &ContextoRelatorio<'_>) -> String {
         settings,
         atividade,
         recuperacao,
+        home,
     } = *ctx;
+    let red = |t: &str| crate::redacao::redigir(t, home);
     let mut texto = String::new();
     texto.push_str(&format!("BrisaSync {versao_app}\n"));
     texto.push_str(&format!("Sistema: {sistema}\n"));
     match rclone {
         Some((versao, caminho)) => {
             texto.push_str(&format!("rclone: {versao}\n"));
-            texto.push_str(&format!("Binário do rclone: {caminho}\n"));
+            texto.push_str(&format!("Binário do rclone: {}\n", red(caminho)));
         }
         None => texto.push_str("rclone: não encontrado\n"),
     }
@@ -412,10 +439,12 @@ pub(super) fn montar_relatorio(ctx: &ContextoRelatorio<'_>) -> String {
         };
         texto.push_str(&format!(
             "- {}:{} -> {} [{estado}]\n",
-            perfil.account, perfil.remote_path, perfil.local_path
+            perfil.account,
+            perfil.remote_path,
+            red(&perfil.local_path)
         ));
         if let Some(erro) = &perfil.last_error {
-            texto.push_str(&format!("  último erro: {}\n", resumir(erro, 200)));
+            texto.push_str(&format!("  último erro: {}\n", resumir(&red(erro), 200)));
         }
     }
     texto.push_str("\nAjustes\n");
@@ -484,7 +513,7 @@ pub(super) fn montar_relatorio(ctx: &ContextoRelatorio<'_>) -> String {
     if !recuperacao.is_empty() {
         texto.push_str("\nRecuperação na inicialização\n");
         for aviso in recuperacao {
-            texto.push_str(&format!("- {}\n", resumir(aviso, 200)));
+            texto.push_str(&format!("- {}\n", resumir(&red(aviso), 200)));
         }
     }
 
@@ -494,8 +523,8 @@ pub(super) fn montar_relatorio(ctx: &ContextoRelatorio<'_>) -> String {
         texto.push_str(&format!(
             "- [{}] {} — {} ({quando})\n",
             entrada.kind,
-            entrada.title,
-            resumir(&entrada.detail, 200)
+            red(&entrada.title),
+            resumir(&red(&entrada.detail), 200)
         ));
     }
     texto
@@ -531,6 +560,7 @@ pub async fn save_diagnostics(app: AppHandle, state: State<'_, AppState>) -> App
         sistema_legivel()
     );
 
+    let home = std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).ok();
     let rclone = binary
         .as_ref()
         .zip(versao_rclone.as_ref())
@@ -546,6 +576,7 @@ pub async fn save_diagnostics(app: AppHandle, state: State<'_, AppState>) -> App
         settings: &settings,
         atividade: &atividade,
         recuperacao: &state.recuperacao,
+        home: home.as_deref(),
     });
 
     let quando = crate::state::agora_legivel();
@@ -1437,7 +1468,7 @@ mod tests {
 
         // Vazio com a flag ligada: mantém o gravado.
         let mut novo = visto.clone();
-        mesclar_segredos(&mut novo, &ajustes);
+        mesclar_segredos(&mut novo, &ajustes).unwrap();
         assert_eq!(novo.drive_client_secret, "gs");
         assert_eq!(novo.dropbox_client_secret, "ds");
 
@@ -1445,15 +1476,45 @@ mod tests {
         let mut novo = visto.clone();
         novo.drive_secret_salvo = false;
         novo.dropbox_secret_salvo = false;
-        mesclar_segredos(&mut novo, &ajustes);
+        mesclar_segredos(&mut novo, &ajustes).unwrap();
         assert!(novo.drive_client_secret.is_empty());
         assert!(novo.dropbox_client_secret.is_empty());
 
         // Segredo novo digitado vale, com ou sem flag.
         let mut novo = visto.clone();
         novo.drive_client_secret = "outro".into();
-        mesclar_segredos(&mut novo, &ajustes);
+        mesclar_segredos(&mut novo, &ajustes).unwrap();
         assert_eq!(novo.drive_client_secret, "outro");
+    }
+
+    #[test]
+    fn trocar_client_id_sem_secret_recusa() {
+        let gravado = Settings {
+            drive_client_id: "a.apps.googleusercontent.com".into(),
+            drive_client_secret: "s".into(),
+            dropbox_client_id: "ka".into(),
+            dropbox_client_secret: "ks".into(),
+            ..Settings::default()
+        };
+        // Drive: id trocado sem o secret novo não herda o secret antigo.
+        let mut novo = mascarar(&gravado);
+        novo.drive_client_id = "b.apps.googleusercontent.com".into();
+        let erro = mesclar_segredos(&mut novo, &gravado).unwrap_err();
+        assert_eq!(erro.code.as_deref(), Some("secret_obrigatorio"));
+        // Mesmo id (com espaços à volta): mantém o secret gravado.
+        let mut igual = mascarar(&gravado);
+        igual.drive_client_id = " a.apps.googleusercontent.com ".into();
+        mesclar_segredos(&mut igual, &gravado).unwrap();
+        assert_eq!(igual.drive_client_secret, "s");
+
+        // Dropbox: mesma regra para o app key.
+        let mut novo = mascarar(&gravado);
+        novo.dropbox_client_id = "outra".into();
+        let erro = mesclar_segredos(&mut novo, &gravado).unwrap_err();
+        assert_eq!(erro.code.as_deref(), Some("secret_obrigatorio"));
+        let mut igual = mascarar(&gravado);
+        mesclar_segredos(&mut igual, &gravado).unwrap();
+        assert_eq!(igual.dropbox_client_secret, "ks");
     }
 
     #[test]

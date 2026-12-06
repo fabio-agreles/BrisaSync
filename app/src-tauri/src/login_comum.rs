@@ -89,8 +89,9 @@ async fn ler_pedido_sem_prazo(fluxo: &mut tokio::net::TcpStream) -> Option<Strin
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Retorno {
     Codigo(String),
-    /// O provedor (ou a pessoa) recusou; o texto é o `error` recebido.
-    Recusa(String),
+    /// O provedor (ou a pessoa) recusou: o `error` recebido e o
+    /// `error_description` (vazio quando não veio).
+    Recusa(String, String),
     /// Não é desta tentativa: responde 400 e continua esperando.
     Ignorar,
 }
@@ -103,12 +104,83 @@ pub(crate) fn classificar_retorno(campos: &[(String, String)], estado: &str) -> 
         return Retorno::Ignorar;
     }
     if let Some(erro) = campo(campos, "error") {
-        return Retorno::Recusa(erro);
+        let descricao = campo(campos, "error_description").unwrap_or_default();
+        return Retorno::Recusa(erro, descricao);
     }
     match campo(campos, "code") {
         Some(codigo) => Retorno::Codigo(codigo),
-        None => Retorno::Recusa("missing_code".to_string()),
+        None => Retorno::Recusa("missing_code".to_string(), String::new()),
     }
+}
+
+/// Atende uma conexão do laço local, sozinha, para que uma conexão muda do
+/// navegador não segure as demais. Responde a página e, para `Codigo`/`Recusa`,
+/// avisa o laço. O prazo da conexão é o `PRAZO_DO_PEDIDO` de `ler_pedido`.
+pub(crate) async fn atender_conexao(
+    mut fluxo: tokio::net::TcpStream,
+    estado: std::sync::Arc<str>,
+    aviso: tokio::sync::mpsc::Sender<Retorno>,
+    provedor: &'static str,
+) {
+    let pedido = ler_pedido(&mut fluxo).await;
+    let Some(consulta) = pedido.as_deref().and_then(consulta_do_pedido) else {
+        // favicon.ico e outros pedidos do navegador não interessam.
+        responder(
+            &mut fluxo,
+            404,
+            &pagina_de_erro("Nada aqui.", "Nothing here."),
+        )
+        .await;
+        return;
+    };
+    let campos = campos_da_consulta(consulta);
+
+    // O `state` vem antes de tudo: pedido que não é desta tentativa (outra
+    // aba, um script local, o `error=` forjado) não derruba a autorização.
+    let retorno = classificar_retorno(&campos, &estado);
+    match &retorno {
+        Retorno::Ignorar => {
+            responder(
+                &mut fluxo,
+                400,
+                &pagina_de_erro("Tentativa antiga", "Outdated attempt"),
+            )
+            .await;
+            return;
+        }
+        Retorno::Codigo(_) => responder(&mut fluxo, 200, &pagina_de_sucesso()).await,
+        Retorno::Recusa(erro, _) if erro == "missing_code" => {
+            responder(
+                &mut fluxo,
+                400,
+                &pagina_de_erro("Faltou o código", "The code is missing"),
+            )
+            .await;
+        }
+        Retorno::Recusa(erro, _) => {
+            let recusou = erro == "access_denied";
+            let artigo = if provedor == "Microsoft" { "A" } else { "O" };
+            responder(
+                &mut fluxo,
+                200,
+                &pagina_de_erro(
+                    &if recusou {
+                        "Autorização cancelada".to_string()
+                    } else {
+                        format!("{artigo} {provedor} recusou a autorização")
+                    },
+                    &if recusou {
+                        "Authorization cancelled".to_string()
+                    } else {
+                        format!("{provedor} refused the authorization")
+                    },
+                ),
+            )
+            .await;
+        }
+    }
+    // Se o laço já terminou, o receptor não existe mais e não há a quem avisar.
+    let _ = aviso.send(retorno).await;
 }
 
 /// Devolve a consulta (`?code=…&state=…`) da primeira linha do pedido.
@@ -403,7 +475,7 @@ mod testes {
         );
         assert_eq!(
             classificar_retorno(&[par("state", "ok"), par("error", "access_denied")], "ok"),
-            Retorno::Recusa("access_denied".into())
+            Retorno::Recusa("access_denied".into(), String::new())
         );
         assert_eq!(
             classificar_retorno(&[par("state", "errado"), par("code", "1")], "ok"),
@@ -415,7 +487,7 @@ mod testes {
         );
         assert_eq!(
             classificar_retorno(&[par("state", "ok")], "ok"),
-            Retorno::Recusa("missing_code".into())
+            Retorno::Recusa("missing_code".into(), String::new())
         );
     }
 

@@ -215,7 +215,7 @@ pub async fn snapshot(state: &AppState) -> Snapshot {
     } else {
         None
     };
-    if !state.rclone.is_running().await {
+    if !state.rclone.provavelmente_rodando() {
         return Snapshot {
             pause_until,
             ..Snapshot::stopped(paused)
@@ -416,6 +416,7 @@ mod tests {
             settings: &settings,
             atividade: &[],
             recuperacao: &[],
+            home: None,
         });
 
         assert!(
@@ -535,12 +536,56 @@ mod tests {
             settings: &Settings::default(),
             atividade: &[entrada],
             recuperacao: &["profiles.json estava ilegível".to_string()],
+            home: None,
         });
 
         assert!(texto.contains("rclone: não encontrado"));
         assert!(texto.contains("Recuperação na inicialização"));
         // Nada de linha de 500 caracteres: cada detalhe é resumido.
         assert!(texto.lines().all(|linha| linha.chars().count() < 260));
+    }
+
+    #[test]
+    fn relatorio_nao_leva_token_de_erro() {
+        let perfil = Profile {
+            id: "p1".to_string(),
+            account: "a".to_string(),
+            remote_path: "d".to_string(),
+            local_path: "/home/ana/Docs".to_string(),
+            enabled: true,
+            resync_needed: false,
+            last_sync: None,
+            last_error: Some("token expired: {\"access_token\":\"seg\"}".to_string()),
+            last_bytes: 0,
+            excluded_folders: Vec::new(),
+            sync_interval_min: None,
+            filters_applied: None,
+            deletes_blocked: false,
+        };
+        let entrada = ActivityEntry {
+            id: "1".to_string(),
+            kind: "error".to_string(),
+            title: "Falha".to_string(),
+            detail: "Authorization: Bearer seg".to_string(),
+            at: 1_700_000_000_000,
+            profile: None,
+            files: Vec::new(),
+        };
+        let texto = montar_relatorio(&ContextoRelatorio {
+            versao_app: "1.0.0",
+            sistema: "linux",
+            rclone: Some(("v1", "/home/ana/.local/bin/rclone")),
+            contas: &[],
+            profiles: &[perfil],
+            settings: &Settings::default(),
+            atividade: &[entrada],
+            recuperacao: &[],
+            home: Some("/home/ana"),
+        });
+        assert!(!texto.contains("seg"), "{texto}");
+        assert!(!texto.contains("/home/ana"), "{texto}");
+        assert!(texto.contains("~/Docs"));
+        assert!(texto.contains("Binário do rclone: ~/.local/bin/rclone"));
     }
 
     #[test]

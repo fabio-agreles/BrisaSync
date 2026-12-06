@@ -20,6 +20,7 @@ mod models;
 mod monitor;
 mod oauth;
 mod rclone;
+mod redacao;
 mod rede;
 mod remote_changes;
 mod retry;
