@@ -6,6 +6,7 @@ import { Activity } from "../views/Activity";
 import { api } from "../lib/bridge";
 import { AddFolderModal } from "../components/AddFolderModal";
 import { Conflicts } from "../views/Conflicts";
+import { Trash } from "../views/Trash";
 import { Dashboard } from "../views/Dashboard";
 import type { Account, ActivityEntry, Profile, Snapshot } from "../lib/types";
 
@@ -171,6 +172,7 @@ describe("Sidebar: closeQuits", () => {
     onNavigate: () => {},
     folderCount: 0,
     conflictCount: 0,
+    trashCount: 0,
     updateAvailable: false,
     engine: null,
   };
@@ -217,10 +219,9 @@ describe("Conflitos: lixeira e textos", () => {
   const item = { id: "t1", name: "velho.txt", relativePath: "x", size: 1, deletedAt: Date.now() };
 
   it("Esvaziar lixeira pede confirmação; cancelar não chama emptyTrash", async () => {
-    vi.spyOn(api, "scanConflicts").mockResolvedValue([]);
     vi.spyOn(api, "listTrash").mockResolvedValue([item] as never);
     const vazia = vi.spyOn(api, "emptyTrash").mockResolvedValue(undefined);
-    render(<Conflicts notify={vi.fn()} />);
+    render(<Trash notify={vi.fn()} onCountChange={vi.fn()} />);
     fireEvent.click(await screen.findByRole("button", { name: "Esvaziar lixeira" }));
     expect(vazia).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));
@@ -232,11 +233,10 @@ describe("Conflitos: lixeira e textos", () => {
   });
 
   it("pasta_sincronizando vira aviso informativo e recarrega a lixeira", async () => {
-    vi.spyOn(api, "scanConflicts").mockResolvedValue([]);
     const lista = vi.spyOn(api, "listTrash").mockResolvedValue([item] as never);
     vi.spyOn(api, "emptyTrash").mockRejectedValue({ code: "pasta_sincronizando", message: "x" });
     const notify = vi.fn();
-    render(<Conflicts notify={notify} />);
+    render(<Trash notify={notify} onCountChange={vi.fn()} />);
     fireEvent.click(await screen.findByRole("button", { name: "Esvaziar lixeira" }));
     fireEvent.click(screen.getByRole("button", { name: "Esvaziar" }));
     await waitFor(() =>
@@ -248,17 +248,35 @@ describe("Conflitos: lixeira e textos", () => {
     expect(lista.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 
-  it("resolver conflito recarrega a lixeira e o texto fala da lixeira real", async () => {
+  it("resolver conflito avisa a lixeira e o texto fala da lixeira real", async () => {
     vi.spyOn(api, "scanConflicts").mockResolvedValue([conflito]);
-    const lista = vi.spyOn(api, "listTrash").mockResolvedValue([]);
     vi.spyOn(api, "resolveConflict").mockResolvedValue([]);
-    render(<Conflicts notify={vi.fn()} />);
+    const aviso = vi.fn();
+    render(<Conflicts notify={vi.fn()} onTrashChanged={aviso} />);
     fireEvent.click(await screen.findByRole("button", { name: "Manter a minha" }));
     expect(screen.getAllByText(/lixeira do provedor/).length).toBeGreaterThan(0);
     expect(screen.queryByText(/conflitos-resolvidos/)).toBeNull();
-    const antes = lista.mock.calls.length;
     fireEvent.click(screen.getByRole("button", { name: "Resolver" }));
-    await waitFor(() => expect(lista.mock.calls.length).toBeGreaterThan(antes));
+    await waitFor(() => expect(aviso).toHaveBeenCalledTimes(1));
+  });
+
+  it("Conflitos não mostra mais a seção da lixeira", async () => {
+    vi.spyOn(api, "scanConflicts").mockResolvedValue([]);
+    const lista = vi.spyOn(api, "listTrash").mockResolvedValue([item] as never);
+    render(<Conflicts notify={vi.fn()} />);
+    await screen.findByText("Nenhum conflito");
+    expect(screen.queryByText("Lixeira e versões anteriores")).toBeNull();
+    expect(lista).not.toHaveBeenCalled();
+  });
+
+  it("restaurar na tela Lixeira atualiza a contagem", async () => {
+    vi.spyOn(api, "listTrash").mockResolvedValueOnce([item] as never).mockResolvedValue([]);
+    vi.spyOn(api, "restoreTrashItem").mockResolvedValue("/tmp/demonstracao/velho.txt");
+    const conta = vi.fn();
+    render(<Trash notify={vi.fn()} onCountChange={conta} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Restaurar" }));
+    await waitFor(() => expect(conta).toHaveBeenLastCalledWith(0));
+    expect(conta).toHaveBeenCalledWith(1);
   });
 
   it("Manter da nuvem manda a cópia local para 'Lixeira e versões anteriores'", async () => {

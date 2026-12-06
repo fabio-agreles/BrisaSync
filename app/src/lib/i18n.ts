@@ -113,6 +113,8 @@ const EN: Record<string, string> = {
   Atividade: "Activity",
   Conflitos: "Conflicts",
   Ajustes: "Settings",
+  Lixeira: "Trash",
+  "Restaure ou apague de vez o que foi descartado": "Restore or permanently delete what was discarded",
   "Visão geral": "Overview",
   Navegação: "Navigation",
   Buscar: "Search",
@@ -773,20 +775,20 @@ const EN: Record<string, string> = {
     "Files in the trash are deleted for good and cannot be restored afterwards.",
   "Algumas pastas estão sincronizando; a lixeira delas fica para depois.":
     "Some folders are syncing; their trash will be emptied later.",
-  "A cópia deste computador vai para “Lixeira e versões anteriores”, aqui nesta tela, e dá para restaurá-la. A versão da nuvem volta ao nome original.":
-    "This computer's copy goes to “Trash and previous versions”, on this screen, and can be restored. The cloud version returns to the original name.",
-  "A cópia descartada fica em “Lixeira e versões anteriores”, nesta tela.":
-    "The discarded copy is kept in “Trash and previous versions”, on this screen.",
-  "A cópia descartada fica na lixeira do provedor, não nesta tela.":
-    "The discarded copy is kept in the provider's trash, not on this screen.",
+  "A cópia deste computador vai para “Lixeira e versões anteriores”, na tela Lixeira, e dá para restaurá-la. A versão da nuvem volta ao nome original.":
+    "This computer's copy goes to “Trash and previous versions”, on the Trash screen, and can be restored. The cloud version returns to the original name.",
+  "A cópia descartada fica em “Lixeira e versões anteriores”, na tela Lixeira.":
+    "The discarded copy is kept in “Trash and previous versions”, on the Trash screen.",
+  "A cópia descartada fica na lixeira do provedor, não na tela Lixeira.":
+    "The discarded copy is kept in the provider's trash, not on the Trash screen.",
   "•••••••• (salvo)": "•••••••• (saved)",
   "Apagar credenciais": "Remove credentials",
   "Para apagar as credenciais, use \"Apagar credenciais\".":
     "To remove the credentials, use \"Remove credentials\".",
   "Credenciais apagadas.": "Credentials deleted.",
   // Revisão final da auditoria
-  "A cópia da nuvem vai para a lixeira do provedor (a do próprio serviço, fora do BrisaSync). A cópia local dessa versão fica em “Lixeira e versões anteriores”, aqui nesta tela, e dá para restaurá-la. A versão local volta ao nome original.":
-    "The cloud copy goes to the provider's own trash (the service's, outside BrisaSync). The local copy of that version is kept in “Trash and previous versions”, on this screen, and can be restored. The local version returns to the original name.",
+  "A cópia da nuvem vai para a lixeira do provedor (a do próprio serviço, fora do BrisaSync). A cópia local dessa versão fica em “Lixeira e versões anteriores”, na tela Lixeira, e dá para restaurá-la. A versão local volta ao nome original.":
+    "The cloud copy goes to the provider's own trash (the service's, outside BrisaSync). The local copy of that version is kept in “Trash and previous versions”, on the Trash screen, and can be restored. The local version returns to the original name.",
   // Versão candidata (RC)
   "Versão candidata: pronta para uso, salvo problemas de última hora.":
     "Release candidate: ready to use, barring last-minute issues.",

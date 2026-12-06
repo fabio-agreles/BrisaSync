@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Profile, Settings, Snapshot } from "../lib/types";
 
@@ -87,6 +87,7 @@ function configurar(profiles: Profile[] = [perfil("p1")], snapshot: Snapshot = S
     recentActivity: vi.fn().mockResolvedValue([]),
     syncStatus: vi.fn().mockResolvedValue(snapshot),
     scanConflicts: vi.fn().mockResolvedValue([]),
+    listTrash: vi.fn().mockResolvedValue([]),
     accountUsage: vi.fn().mockResolvedValue([]),
     accountEmails: vi.fn().mockResolvedValue({}),
     pendingUpdate: vi.fn().mockResolvedValue(null),
@@ -265,13 +266,69 @@ describe("App: atalhos e sincronizar tudo", () => {
     dialogo.setAttribute("role", "dialog");
     dialogo.setAttribute("data-teste-dialogo", "1");
     document.body.appendChild(dialogo);
-    fireEvent.keyDown(window, { key: "6" });
+    fireEvent.keyDown(window, { key: "7" });
     expect(document.querySelector(".topbar-titles h1")).toHaveTextContent("Visão geral");
     fireEvent.keyDown(window, { key: "/" });
     expect(screen.queryByRole("dialog", { name: "Paleta de comandos" })).toBeNull();
     dialogo.remove();
-    fireEvent.keyDown(window, { key: "6" });
+    fireEvent.keyDown(window, { key: "7" });
     expect(document.querySelector(".topbar-titles h1")).toHaveTextContent("Ajustes");
+  });
+
+  it("tecla 6 abre a Lixeira e 7 abre Ajustes", async () => {
+    await abrir();
+    fireEvent.keyDown(window, { key: "6" });
+    expect(document.querySelector(".topbar-titles h1")).toHaveTextContent("Lixeira");
+    fireEvent.keyDown(window, { key: "7" });
+    expect(document.querySelector(".topbar-titles h1")).toHaveTextContent("Ajustes");
+  });
+
+  it("barra lateral e paleta abrem a mesma tela que o número", async () => {
+    await abrir();
+    const titulos = ["Visão geral", "Arquivos", "Pastas", "Atividade", "Conflitos", "Lixeira", "Ajustes"];
+    for (const [i, titulo] of titulos.entries()) {
+      fireEvent.click(screen.getByTitle(`${titulo} (${i + 1})`));
+      expect(document.querySelector(".topbar-titles h1")).toHaveTextContent(titulo);
+    }
+    fireEvent.keyDown(window, { key: "1" });
+    fireEvent.keyDown(window, { key: "/" });
+    const paleta = await screen.findByRole("dialog", { name: "Paleta de comandos" });
+    expect(paleta).toHaveTextContent("Lixeira");
+    fireEvent.click(within(paleta).getByText("Lixeira"));
+    expect(document.querySelector(".topbar-titles h1")).toHaveTextContent("Lixeira");
+  });
+
+  it("barra lateral mostra a contagem da lixeira e some com zero", async () => {
+    const item = { id: "t1", name: "a.txt", relativePath: "x", size: 1, deletedAt: Date.now() };
+    api.listTrash.mockResolvedValue([item, { ...item, id: "t2" }]);
+    api.emptyTrash = vi.fn().mockResolvedValue(undefined);
+    await abrir();
+    const botao = screen.getByTitle("Lixeira (6)");
+    await waitFor(() => expect(botao.querySelector(".nav-count")).toHaveTextContent("2"));
+    fireEvent.click(botao);
+    fireEvent.click(await screen.findByRole("button", { name: "Esvaziar lixeira" }));
+    fireEvent.click(screen.getByRole("button", { name: "Esvaziar" }));
+    await waitFor(() => expect(botao.querySelector(".nav-count")).toBeNull());
+  });
+
+  it("resolver um conflito faz a contagem da lixeira subir", async () => {
+    const conflito = {
+      id: "c1", baseName: "a.txt", folder: "docs", localFolder: "/tmp/docs",
+      path1: "/tmp/docs/a.txt..path1", path2: "/tmp/docs/a.txt..path2",
+      path1Size: 1, path2Size: 1, path1Modified: null, path2Modified: null,
+    };
+    api.scanConflicts.mockResolvedValue([conflito]);
+    api.resolveConflict = vi.fn().mockImplementation(async () => {
+      api.listTrash.mockResolvedValue([{ id: "t1", name: "a.txt", relativePath: "x", size: 1, deletedAt: 1 }]);
+      return [];
+    });
+    await abrir();
+    const botao = screen.getByTitle("Lixeira (6)");
+    expect(botao.querySelector(".nav-count")).toBeNull();
+    fireEvent.click(screen.getByTitle("Conflitos (5)"));
+    fireEvent.click(await screen.findByRole("button", { name: "Manter a minha" }));
+    fireEvent.click(screen.getByRole("button", { name: "Resolver" }));
+    await waitFor(() => expect(botao.querySelector(".nav-count")).toHaveTextContent("1"));
   });
 
   it("syncAll_pula_pasta_barrada", async () => {

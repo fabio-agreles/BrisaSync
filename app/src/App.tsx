@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isPermissionGranted, requestPermission } from "@tauri-apps/plugin-notification";
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette";
-import { type IconName } from "./components/Icons";
 import { AddAccountModal } from "./components/AddAccountModal";
 import { AddFolderModal } from "./components/AddFolderModal";
 import { Modal } from "./components/Modal";
@@ -18,6 +17,8 @@ import { definirIdioma, t as tr, useIdioma } from "./lib/i18n";
 import type { Account, Settings, Snapshot, UpdateInfo, ViewId } from "./lib/types";
 import { Activity } from "./views/Activity";
 import { Conflicts } from "./views/Conflicts";
+import { Trash } from "./views/Trash";
+import { TELAS } from "./lib/navegacao";
 import { Dashboard } from "./views/Dashboard";
 import { Files } from "./views/Files";
 import { Folders } from "./views/Folders";
@@ -51,6 +52,7 @@ const TITLES: Record<ViewId, { title: string; subtitle: string }> = {
   folders: { title: "Pastas", subtitle: "Escolha o que fica igual nos dois lados" },
   activity: { title: "Atividade", subtitle: "Envios, conflitos e erros em ordem" },
   conflicts: { title: "Conflitos", subtitle: "Nada é sobrescrito sem você ver" },
+  trash: { title: "Lixeira", subtitle: "Restaure ou apague de vez o que foi descartado" },
   settings: { title: "Ajustes", subtitle: "Contas, banda e comportamento do app" },
 };
 
@@ -77,6 +79,7 @@ export default function App() {
   const [autostart, setAutostart] = useState(false);
   const [autostartBusy, setAutostartBusy] = useState(false);
   const [conflictCount, setConflictCount] = useState(0);
+  const [trashCount, setTrashCount] = useState(0);
   // Versão nova achada pela procura automática (Rust): selo em Ajustes e o
   // botão de atualizar já pronto em Ajustes → Sobre.
   const [atualizacao, setAtualizacao] = useState<UpdateInfo | null>(null);
@@ -181,6 +184,13 @@ export default function App() {
     settingsRef.current = settings;
   }, [settings]);
   const filaSalvar = useRef<Promise<unknown>>(Promise.resolve());
+  // Contador da lixeira na barra lateral (a tela Lixeira o mantém em dia quando aberta).
+  const lerLixeira = useCallback(() => {
+    void api
+      .listTrash()
+      .then((lista) => setTrashCount(lista.length))
+      .catch(() => undefined);
+  }, []);
   const updateSettings = useCallback(
     (patch: Partial<Settings>): Promise<boolean> => {
       const tarefa = filaSalvar.current.then(async () => {
@@ -257,6 +267,7 @@ export default function App() {
       void api.accountUsage().then(setUsage).catch(() => undefined);
       void api.accountEmails().then(setEmails).catch(() => undefined);
       setInitialLoaded(true);
+      lerLixeira();
       // Varredura recursiva das pastas: fora da abertura, a tela não espera por ela.
       void api
         .scanConflicts()
@@ -270,7 +281,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [notify]);
+  }, [notify, lerLixeira]);
 
   useEffect(() => {
     if (!isDesktop || !settings.notifications) return;
@@ -339,6 +350,7 @@ export default function App() {
           // Uma rodada pode ter acabado de criar (ou o usuário resolvido) um
           // conflito: o contador da barra lateral só era lido na abertura.
           varrerConflitos();
+          lerLixeira();
         }, 1000);
       }),
       subscribe("update://available", (payload) => setAtualizacao(payload as UpdateInfo)),
@@ -371,7 +383,7 @@ export default function App() {
       if (releituraTimer.current !== null) clearTimeout(releituraTimer.current);
       releituraTimer.current = null;
     };
-  }, [refreshActivity, refreshProfiles, setSnapshot]);
+  }, [refreshActivity, refreshProfiles, setSnapshot, lerLixeira]);
 
   useEffect(() => {
     syncAllRef.current = syncAll;
@@ -476,18 +488,10 @@ export default function App() {
       // Com uma janela modal aberta (inclusive a paleta) o atalho não vale: a
       // tela de trás não pode mudar nem a paleta abrir por cima.
       if (document.querySelector('[role="dialog"]')) return;
-      const views: ViewId[] = [
-        "dashboard",
-        "files",
-        "folders",
-        "activity",
-        "conflicts",
-        "settings",
-      ];
       const index = Number(event.key) - 1;
-      if (index >= 0 && index < views.length) {
+      if (index >= 0 && index < TELAS.length) {
         event.preventDefault();
-        setView(views[index]);
+        setView(TELAS[index].id);
       }
       if (event.key === "/") {
         event.preventDefault();
@@ -499,16 +503,7 @@ export default function App() {
   }, []);
 
   const paletteActions = useMemo<PaletteAction[]>(() => {
-    const nav: PaletteAction[] = (
-      [
-        ["dashboard", "Visão geral", "dashboard", "1"],
-        ["files", "Arquivos", "folder", "2"],
-        ["folders", "Pastas", "layers", "3"],
-        ["activity", "Atividade", "activity", "4"],
-        ["conflicts", "Conflitos", "conflict", "5"],
-        ["settings", "Ajustes", "settings", "6"],
-      ] as [ViewId, string, IconName, string][]
-    ).map(([id, label, icon, shortcut]) => ({
+    const nav: PaletteAction[] = TELAS.map(({ id, label, icon, shortcut }) => ({
       id: `go-${id}`,
       label: tr(label),
       group: tr("Ir para"),
@@ -592,6 +587,7 @@ export default function App() {
         onNavigate={setView}
         folderCount={profiles.length}
         conflictCount={conflictCount}
+        trashCount={trashCount}
         updateAvailable={atualizacao !== null}
         engine={engine}
         closeQuits={settings.closeQuits}
@@ -659,8 +655,14 @@ export default function App() {
           {view === "activity" ? <Activity entries={activity} onClear={clearActivity} /> : null}
 
           {view === "conflicts" ? (
-            <Conflicts notify={notify} onCount={setConflictCount} />
+            <Conflicts
+              notify={notify}
+              onCount={setConflictCount}
+              onTrashChanged={lerLixeira}
+            />
           ) : null}
+
+          {view === "trash" ? <Trash notify={notify} onCountChange={setTrashCount} /> : null}
 
           {view === "settings" ? (
             <SettingsView
