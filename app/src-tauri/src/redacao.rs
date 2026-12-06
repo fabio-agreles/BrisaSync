@@ -1,7 +1,7 @@
 //! Tira de um texto o que não pode ir para um relatório colado em público:
 //! segredos (tokens, senhas, `Bearer`, senha de proxy) e a pasta pessoal.
 
-const CHAVES: [&str; 10] = [
+const CHAVES: [&str; 13] = [
     "access_token",
     "refresh_token",
     "id_token",
@@ -12,6 +12,10 @@ const CHAVES: [&str; 10] = [
     "pass",
     "api_key",
     "key",
+    // credenciais na query de URLs pré-assinadas (OneDrive, S3)
+    "tempauth",
+    "signature",
+    "sig",
 ];
 
 fn letra_de_palavra(c: char) -> bool {
@@ -144,6 +148,12 @@ mod tests {
             ("Authorization: Bearer abc123", "abc123"),
             ("proxyconnect tcp: http://ana:abc123@proxy:8080", "abc123"),
             ("password=abc123", "abc123"),
+            (
+                "Get \"https://x/d.aspx?UniqueId=1&tempauth=abc123\": timeout",
+                "abc123",
+            ),
+            ("https://b.s3/x?X-Amz-Signature=abc123&a=b", "abc123"),
+            ("https://x/y?sig=abc123", "abc123"),
         ] {
             let saida = redigir(entrada, None);
             assert!(!saida.contains(proibido), "{entrada} -> {saida}");
