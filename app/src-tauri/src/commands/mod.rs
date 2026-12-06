@@ -574,7 +574,7 @@ mod tests {
         let texto = montar_relatorio(&ContextoRelatorio {
             versao_app: "1.0.0",
             sistema: "linux",
-            rclone: None,
+            rclone: Some(("v1", "/home/ana/.local/bin/rclone")),
             contas: &[],
             profiles: &[perfil],
             settings: &Settings::default(),
@@ -585,6 +585,7 @@ mod tests {
         assert!(!texto.contains("seg"), "{texto}");
         assert!(!texto.contains("/home/ana"), "{texto}");
         assert!(texto.contains("~/Docs"));
+        assert!(texto.contains("Binário do rclone: ~/.local/bin/rclone"));
     }
 
     #[test]

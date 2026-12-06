@@ -390,7 +390,7 @@ pub(super) fn montar_relatorio(ctx: &ContextoRelatorio<'_>) -> String {
     match rclone {
         Some((versao, caminho)) => {
             texto.push_str(&format!("rclone: {versao}\n"));
-            texto.push_str(&format!("Binário do rclone: {caminho}\n"));
+            texto.push_str(&format!("Binário do rclone: {}\n", red(caminho)));
         }
         None => texto.push_str("rclone: não encontrado\n"),
     }
