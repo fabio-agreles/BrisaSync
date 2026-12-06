@@ -867,9 +867,18 @@ enum SemId {
     Desistir,
     /// Não dá para saber: reinicia o daemon que recebeu o pedido.
     Reiniciar,
+    /// Não dá para saber, mas há outras tarefas no mesmo daemon: não reinicia.
+    Incerta,
 }
 
-fn desfecho_sem_id(respondeu: bool, busca: &AppResult<Option<u64>>) -> SemId {
+/// Código do erro de uma rodada que talvez tenha começado (motor não reiniciado).
+pub(crate) const RODADA_INCERTA: &str = "rodada_incerta";
+
+fn desfecho_sem_id(
+    respondeu: bool,
+    busca: &AppResult<Option<u64>>,
+    outros_trabalhando: bool,
+) -> SemId {
     match busca {
         Ok(Some(id)) => SemId::Registrar(*id),
         // Vazia só prova algo se o pedido já terminou lá dentro; sem resposta,
@@ -877,6 +886,7 @@ fn desfecho_sem_id(respondeu: bool, busca: &AppResult<Option<u64>>) -> SemId {
         Ok(None) if respondeu => SemId::Desistir,
         // O daemon que recebeu o pedido já não existe: a rodada morreu com ele.
         Err(e) if e.code.as_deref() == Some(crate::rclone::OUTRA_GERACAO) => SemId::Desistir,
+        _ if outros_trabalhando => SemId::Incerta,
         _ => SemId::Reiniciar,
     }
 }
@@ -1226,6 +1236,11 @@ pub(super) async fn start_profile_inner(
             // Uma falha passageira não basta para reiniciar o motor (o que
             // interrompe as outras pastas): consulta de novo antes. Teto para
             // as duas juntas: a admissão (pausa, ajustes, envios) espera isto.
+            let outros_trabalhando = !state.pending_jobs().await.is_empty()
+                || state
+                    .transferencias
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                    > 0;
             let busca = async {
                 match procurar_rodada_do_grupo(state, &grupo, geracao).await {
                     Err(_) => procurar_rodada_do_grupo(state, &grupo, geracao).await,
@@ -1240,9 +1255,20 @@ pub(super) async fn start_profile_inner(
                         "the engine did not answer the run lookup",
                     )))
                 });
-            match desfecho_sem_id(respondeu, &busca) {
+            match desfecho_sem_id(respondeu, &busca, outros_trabalhando) {
                 SemId::Registrar(id) => id,
                 SemId::Desistir => return Err(erro),
+                SemId::Incerta => {
+                    // Reiniciar interromperia as outras tarefas; a trava `.lck` do
+                    // bisync protege a pasta e a próxima rodada a confere.
+                    return Err(AppError::com_codigo(
+                        RODADA_INCERTA,
+                        crate::idioma::escolhe(
+                            format!("o motor não confirmou se a rodada começou; para não interromper outras tarefas ele não foi reiniciado — a pasta será conferida na próxima rodada: {erro}"),
+                            format!("the engine did not confirm whether the run started; to avoid interrupting other tasks it was not restarted — the folder will be checked on the next run: {erro}"),
+                        ),
+                    ));
+                }
                 SemId::Reiniciar => {
                     // Não dá para saber se a rodada começou: reiniciar o daemon
                     // (o mesmo que recebeu o pedido) a encerra, se existir. Sem
@@ -3705,15 +3731,30 @@ mod tests {
         use crate::error::AppError;
         let outra = || Err(AppError::com_codigo(crate::rclone::OUTRA_GERACAO, "x"));
         let falha = || Err(AppError::new("timeout"));
-        assert_eq!(desfecho_sem_id(false, &Ok(Some(7))), SemId::Registrar(7));
-        assert_eq!(desfecho_sem_id(true, &Ok(Some(7))), SemId::Registrar(7));
+        assert_eq!(
+            desfecho_sem_id(false, &Ok(Some(7)), false),
+            SemId::Registrar(7)
+        );
+        assert_eq!(
+            desfecho_sem_id(true, &Ok(Some(7)), false),
+            SemId::Registrar(7)
+        );
         // O rclone respondeu: busca vazia prova que não há rodada.
-        assert_eq!(desfecho_sem_id(true, &Ok(None)), SemId::Desistir);
+        assert_eq!(desfecho_sem_id(true, &Ok(None), false), SemId::Desistir);
         // Pedido sem resposta: o rclone pode criar a tarefa depois da busca.
-        assert_eq!(desfecho_sem_id(false, &Ok(None)), SemId::Reiniciar);
-        assert_eq!(desfecho_sem_id(false, &outra()), SemId::Desistir);
-        assert_eq!(desfecho_sem_id(true, &falha()), SemId::Reiniciar);
-        assert_eq!(desfecho_sem_id(false, &falha()), SemId::Reiniciar);
+        assert_eq!(desfecho_sem_id(false, &Ok(None), false), SemId::Reiniciar);
+        assert_eq!(desfecho_sem_id(false, &outra(), false), SemId::Desistir);
+        assert_eq!(desfecho_sem_id(true, &falha(), false), SemId::Reiniciar);
+        assert_eq!(desfecho_sem_id(false, &falha(), false), SemId::Reiniciar);
+        // Com outra rodada ou transferência no mesmo daemon, não reinicia: fica incerta.
+        assert_eq!(desfecho_sem_id(false, &Ok(None), true), SemId::Incerta);
+        assert_eq!(desfecho_sem_id(true, &falha(), true), SemId::Incerta);
+        // Prova continua valendo com outros trabalhando.
+        assert_eq!(desfecho_sem_id(true, &Ok(None), true), SemId::Desistir);
+        assert_eq!(
+            desfecho_sem_id(false, &Ok(Some(3)), true),
+            SemId::Registrar(3)
+        );
     }
 
     #[tokio::test]
