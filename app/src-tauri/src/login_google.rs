@@ -104,92 +104,42 @@ async fn abrir_porta() -> AppResult<(TcpListener, u16)> {
 /// Espera o navegador bater no laço com o código (ou com a recusa).
 async fn esperar_codigo(ouvinte: TcpListener, estado: &str) -> AppResult<String> {
     let espera = async {
+        let estado: std::sync::Arc<str> = estado.into();
+        let (aviso, mut avisos) = tokio::sync::mpsc::channel(8);
         loop {
-            let (mut fluxo, _) = ouvinte.accept().await.map_err(|erro| {
-                falha(
-                    &format!("falha ao esperar o retorno da autorização: {erro}"),
-                    &format!("failed while waiting for the authorization return: {erro}"),
-                )
-            })?;
-
-            let pedido = ler_pedido(&mut fluxo).await;
-            let Some(consulta) = pedido
-                .as_deref()
-                .and_then(consulta_do_pedido)
-                .map(|consulta| consulta.to_string())
-            else {
-                // favicon.ico e outros pedidos do navegador não interessam.
-                responder(
-                    &mut fluxo,
-                    404,
-                    &pagina_de_erro("Nada aqui.", "Nothing here."),
-                )
-                .await;
-                continue;
-            };
-
-            let campos = campos_da_consulta(&consulta);
-
-            // O `state` vem antes de tudo: pedido que não é desta tentativa (outra
-            // aba, um script local, o `error=` forjado) não derruba a autorização.
-            let codigo = match classificar_retorno(&campos, estado) {
-                Retorno::Ignorar => {
-                    responder(
-                        &mut fluxo,
-                        400,
-                        &pagina_de_erro("Tentativa antiga", "Outdated attempt"),
-                    )
-                    .await;
-                    continue;
-                }
-                Retorno::Codigo(codigo) => codigo,
-                Retorno::Recusa(erro) if erro == "missing_code" => {
-                    responder(
-                        &mut fluxo,
-                        400,
-                        &pagina_de_erro("Faltou o código", "The code is missing"),
-                    )
-                    .await;
-                    return Err(falha(
-                        "o Google respondeu sem o código de autorização — tente de novo.",
-                        "Google answered without the authorization code — try again.",
-                    ));
-                }
-                Retorno::Recusa(erro) => {
-                    let recusou = erro == "access_denied";
-                    responder(
-                        &mut fluxo,
-                        200,
-                        &pagina_de_erro(
-                            if recusou {
-                                "Autorização cancelada"
-                            } else {
-                                "O Google recusou a autorização"
-                            },
-                            if recusou {
-                                "Authorization cancelled"
-                            } else {
-                                "Google refused the authorization"
-                            },
-                        ),
-                    )
-                    .await;
-                    return Err(if recusou {
+            tokio::select! {
+                aceito = ouvinte.accept() => {
+                    let (fluxo, _) = aceito.map_err(|erro| {
                         falha(
+                            &format!("falha ao esperar o retorno da autorização: {erro}"),
+                            &format!("failed while waiting for the authorization return: {erro}"),
+                        )
+                    })?;
+                    tokio::spawn(atender_conexao(fluxo, estado.clone(), aviso.clone(), "Google"));
+                }
+                Some(retorno) = avisos.recv() => match retorno {
+                    Retorno::Codigo(codigo) => return Ok(codigo),
+                    Retorno::Ignorar => {}
+                    Retorno::Recusa(erro, _) if erro == "missing_code" => {
+                        return Err(falha(
+                            "o Google respondeu sem o código de autorização — tente de novo.",
+                            "Google answered without the authorization code — try again.",
+                        ))
+                    }
+                    Retorno::Recusa(erro, _) if erro == "access_denied" => {
+                        return Err(falha(
                             "a autorização foi cancelada no navegador — nada foi alterado.",
                             "the authorization was cancelled in the browser — nothing was changed.",
-                        )
-                    } else {
-                        falha(
+                        ))
+                    }
+                    Retorno::Recusa(erro, _) => {
+                        return Err(falha(
                             &format!("o Google recusou a autorização ({erro})."),
                             &format!("Google refused the authorization ({erro})."),
-                        )
-                    });
+                        ))
+                    }
                 }
-            };
-
-            responder(&mut fluxo, 200, &pagina_de_sucesso()).await;
-            return Ok(codigo);
+            }
         }
     };
 
@@ -654,6 +604,35 @@ mod testes {
             .unwrap()
             .unwrap();
         assert_eq!(codigo, "x");
+    }
+
+    /// A conexão calada não pode atrasar o retorno nem pelo prazo de 5 s do
+    /// pedido: cada conexão é atendida em paralelo.
+    #[tokio::test]
+    async fn conexao_muda_nao_atrasa_o_retorno() {
+        let _trava = TRAVA.lock().unwrap_or_else(|erro| erro.into_inner());
+        crate::idioma::definir("pt");
+        let ouvinte = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let porta = ouvinte.local_addr().unwrap().port();
+        let espera = tokio::spawn(async move { esperar_codigo(ouvinte, "estado-1").await });
+
+        let _muda = tokio::net::TcpStream::connect(("127.0.0.1", porta))
+            .await
+            .unwrap();
+        let mut navegador = tokio::net::TcpStream::connect(("127.0.0.1", porta))
+            .await
+            .unwrap();
+        navegador
+            .write_all(b"GET /?state=estado-1&code=abc HTTP/1.1\r\nHost: local\r\n\r\n")
+            .await
+            .unwrap();
+
+        let codigo = tokio::time::timeout(Duration::from_secs(1), espera)
+            .await
+            .expect("a conexão muda atrasou o retorno")
+            .unwrap()
+            .unwrap();
+        assert_eq!(codigo, "abc");
     }
 
     /// Servidor de mentira no lugar do Google: responde ao POST do token com o
