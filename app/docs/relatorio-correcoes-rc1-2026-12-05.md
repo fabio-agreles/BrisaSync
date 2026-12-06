@@ -259,3 +259,175 @@ Ficam para depois da publicação (dependem dos arquivos do release, como na rc.
 Passos que só o usuário autoriza: commit (`release: 1.2.0-rc.2`), tag `v1.2.0-rc.2`, push (o workflow publica como pré-lançamento) e, depois, PKGBUILD e site.
 
 Ressalva: as correções da seção 9 não passaram por revisão independente antes desta preparação.
+
+## 11. Revisão do Codex sobre a rc.2 e correções para a rc.3 (2026-12-06)
+
+A rc.2 foi publicada (tag `v1.2.0-rc.2`, `main` em `365045f`) com um aviso de "problemas conhecidos" nas notas do release. O Codex revisou o commit `7b134d5`. CORRIGIDO: itens 1–3 (geração de ponta a ponta, código `OUTRA_GERACAO`, limite da reconciliação). PARCIAL: A2, M2, M4, M5, B2. Novos: 1 ALTO, 4 MÉDIO, 1 BAIXO. Os pontos centrais foram conferidos no código.
+
+| Achado | Correção (não commitada) |
+|---|---|
+| ALTO: rodada sem registro concorre com envio pela aba Arquivos; invisível para pausa e atualização | `AppState::incertas`: a rodada fica guardada com grupo, geração e registro, e a pasta segue reservada (`starting`), o que bloqueia envio, download e outra rodada nela. `stop_running_jobs` a conta como não parada: a pausa não diz "tudo parado" e a atualização recusa. O monitor (`resolver_rodadas_incertas`, a cada tique) a acha pelo grupo e a registra (e a para, se suspenso), ou libera a pasta se ela não existe ou o daemon dela morreu. Código `RODADA_INCERTA`. Testes: `rodada_incerta_sem_daemon_libera_a_pasta` e `rodada_incerta_real_e_achada_registrada_e_parada` (rclone real) |
+| MÉDIO: `.lck` ilegível ou sem PID apagada com o daemon trabalhando | Trava ilegível fica; trava sem PID só sai com o daemon ocioso (`remover_travas_antigas(.., com_tarefa, ..)`). Teste `trava_sem_pid_fica_enquanto_o_daemon_trabalha` |
+| MÉDIO: recuperação de uma geração parava o daemon seguinte | Busca com `OUTRA_GERACAO` desiste (a rodada morreu com o daemon); o reinício usa `Rclone::stop_na_geracao` |
+| MÉDIO: cópia de fallback com sucesso apontando para arquivo de outro programa | Depois da cópia, `ainda_e_nosso` precisa valer (Unix); senão, erro sem substituir. No erro de cópia fora do Unix, a mensagem diz que pode ter ficado um arquivo incompleto |
+
+**Avaliados e mantidos:**
+- A2: a janela entre restaurar e reconferir só deixa passar uma rodada que se registra sob a admissão, e a saída a para logo depois (ela espera a admissão e chama `stop_running_jobs`).
+- B2: um filho publicado depois do `encerrar` é recolhido pelo `stop_gracioso` da saída, que vem em seguida.
+- M4: a janela entre conferir e apagar continua mínima.
+
+**Residuais:**
+- MÉDIO: a espera da admissão pode chegar a ~80 s quando o rclone trava no início de uma rodada.
+- MÉDIO: a interseção de `job/list` em `daemon_tem_job` ignora uma tarefa que só aparece na segunda listagem. A trava dela é nova e a idade mínima a protege.
+- BAIXO: o desfecho de um órfão pode sair duas vezes.
+- BAIXO: uma rodada incerta resolvida não confere se a pasta foi editada no meio.
+- A publicação atômica em FAT/exFAT segue pendente.
+
+Verificação: `cargo fmt --check` e `clippy -D warnings` limpos; `cargo test` 353 ok / 0 falhas / 3 ignorados; os testes da rodada incerta e do encerramento da subida passaram nas 3 repetições; `tsc`, vitest 95/95, `i18n:check` e o build ok. Sem commit; estas correções não passaram por revisão independente.
+
+## 12. Revisão do Codex sobre as correções da seção 11 (2026-12-06)
+
+Parecer: "a 1.2.0-rc.3 ainda não está pronta". CORRIGIDO: travas `.lck`, reinício por geração, cópia de fallback. PARCIAL: rodada incerta, A2, B2, M4. Novos: 4 ALTO, 2 MÉDIO, 1 BAIXO, todos conferidos no código.
+
+| Achado | Correção (não commitada) |
+|---|---|
+| ALTO: a pausa ou a atualização podia não ver uma rodada que passava de incerta para registrada | O monitor registra a tarefa **antes** de tirá-la das incertas, e `stop_running_jobs` lê as incertas **antes** das tarefas: ela aparece em pelo menos uma das leituras |
+| ALTO: o retorno do início podia liberar a reserva de uma operação posterior | A reserva é do monitor quando o resultado tem o código `RODADA_INCERTA` (`reserva_passou_ao_monitor`), sem consultar o mapa. Teste `so_a_rodada_incerta_deixa_a_reserva_com_o_monitor` |
+| ALTO: uma id da geração antiga podia sobrescrever o registro de uma tarefa viva | Sob a admissão, o monitor reconfere a geração antes de registrar; se o daemon mudou, não registra |
+| ALTO: pasta editada ou removida com a rodada incerta: a rodada antiga seguia escrevendo | `stop_profile_jobs` marca a incerta (`parada_pedida`) e a conta como não parada; o monitor a para ao achá-la. Testes `edicao_marca_a_rodada_incerta_para_parar` e `rodada_incerta_real_de_pasta_editada_e_parada_ao_ser_achada` (rclone real) |
+| MÉDIO: busca falhando para sempre prendia a pasta e a atualização | Depois de 10 min (`PRAZO_DA_INCERTA`), o daemon dela é reiniciado se não atende mais ninguém; no tique seguinte a pasta é liberada |
+| MÉDIO: reinícios ignoravam outras rodadas incertas | O reinício por proxy (Ajustes e início de rodada) e o da busca pelo grupo contam também as incertas |
+
+**Residuais:**
+- BAIXO: se a rodada incerta nunca começou, o autosync perde o gatilho imediato e a pasta roda no próximo intervalo.
+- MÉDIO: a resolução faz consultas em série dentro do tique do monitor (até 10 s por id desconhecida).
+- A2: se a saída esperar mais de 5 s pela admissão, ela segue para o encerramento do daemon, que derruba o que estiver rodando.
+- B2 (suspeita, não confirmada): o rclone pode sobreviver ao app se a parada da saída expirar esperando a trava. Uma garantia exigiria `PR_SET_PDEATHSIG` (dependência nova).
+- M4: a janela entre conferir e apagar segue mínima.
+
+Verificação: `cargo fmt --check` e `clippy -D warnings` limpos; `cargo test` 356 ok / 0 falhas / 3 ignorados; os testes da rodada incerta (5) e do encerramento da subida passaram nas 3 repetições; `tsc`, vitest 95/95, `i18n:check` e o build ok. Sem commit; estas correções não passaram por revisão independente.
+
+## 13. Nova revisão do Codex sobre a seção 12 (2026-12-06)
+
+Parecer: "a 1.2.0-rc.3 ainda não está pronta". CORRIGIDO: ordem de leitura em `stop_running_jobs`, dono da reserva pelo código `RODADA_INCERTA`, reinícios contando as incertas. PARCIAL: o resolvedor e a marca de parada por edição. Novos: 2 ALTO, 3 MÉDIO, 1 BAIXO. Os residuais B2, A2 e M4 tinham sido subestimados.
+
+| Achado | Correção (não commitada) |
+|---|---|
+| ALTO: pedido de parada perdido entre a cópia do registro e a publicação da tarefa | O resolvedor segura `incertas` da cópia do registro até a retirada: o pedido entra antes (na cópia) ou depois (já acha a tarefa registrada) |
+| ALTO: remover ou editar a pasta liberava os caminhos da rodada incerta para envio, download ou outra pasta | `editar_perfis` recusa (código `PASTA_SINCRONIZANDO`) qualquer mudança ou remoção de uma pasta com rodada incerta, sob a admissão. Teste `pasta_com_rodada_incerta_nao_muda_nem_sai` |
+| MÉDIO: duas incertas bloqueavam o prazo de recuperação para sempre | O reinício por prazo vale quando **todas** as incertas daquele daemon venceram (e não há tarefa nem transferência) |
+| MÉDIO: o reinício por prazo podia cortar a resolução de um conflito | `resolve_conflict` conta como transferência (`Transferencia::comecar`) |
+| MÉDIO: "parar tudo" contava a incerta, mas não deixava pedido de parada | `stop_running_jobs` marca `parada_pedida` em todas as incertas; o monitor as para ao achá-las. Teste `parar_tudo_marca_as_rodadas_incertas` |
+| M4 (subestimado): apagar pelo nome podia atingir o arquivo de outro programa | Na falha da cópia de fallback, o app não apaga mais pelo nome. Esvazia o próprio arquivo pelo descritor e pede para a pessoa apagá-lo |
+
+**Residuais:**
+- BAIXO: uma rodada que muda de incerta para registrada entre as leituras pode contar duas vezes nas paradas não confirmadas (o aviso exagera, sem risco).
+- BAIXO: o autosync perde o gatilho imediato quando a rodada incerta nunca começou.
+- MÉDIO: a resolução faz consultas em série dentro do tique do monitor: até 10 s do `job/list` mais 10 s por id desconhecida, por incerta, além da espera pela admissão e da confirmação de parada.
+- A2: os dois tetos de 5 s da saída podem expirar antes de a rotina obter a trava do daemon.
+- B2 (suspeita): o rclone pode sobreviver à saída se a parada expirar; isso depende do descarte do `Child` (`kill_on_drop`) no encerramento.
+- Uma pasta com rodada incerta fica sem edição até a rodada se resolver (no máximo ~10 min, se o daemon não responder).
+
+Verificação: `cargo fmt --check` e `clippy -D warnings` limpos; `cargo test` 358 ok / 0 falhas / 3 ignorados; os 7 testes da rodada incerta passaram nas 3 repetições; `tsc`, vitest 95/95, `i18n:check` e o build ok. Sem commit; estas correções não passaram por revisão independente.
+
+## 14. Decisão: caminho simples para a rodada sem confirmação (2026-12-06)
+
+Quatro revisões seguidas do Codex acharam novas disputas de tempo no mecanismo da "rodada incerta" (seções 11 a 13). A pedido do usuário, o mecanismo saiu inteiro: `AppState::incertas`, `RodadaIncerta`, `resolver_rodadas_incertas`, o código `RODADA_INCERTA`, o prazo de 10 min, a recusa de edição em `editar_perfis` e as contagens e marcas em `stop_running_jobs`/`stop_profile_jobs`.
+
+**Regra atual:** se o `sync/bisync` não devolve id e a busca pelo grupo falha duas vezes, o app reinicia o daemon que recebeu o pedido (`Rclone::stop_na_geracao`) e devolve o erro. Uma busca que acusa daemon já trocado (`OUTRA_GERACAO`) só devolve o erro: a rodada morreu com ele.
+- **Garante:** nenhuma rodada fica rodando sem registro, ou seja, invisível para a pausa, a atualização e a aba Arquivos.
+- **Custo:** as tarefas e transferências das outras pastas nesse daemon são interrompidas. O monitor dá as tarefas como interrompidas (geração trocada), a próxima rodada as retoma, e envios e downloads cortados falham com erro.
+- **Não derruba um daemon que subiu depois:** reinício preso à geração (teste em `parada_graciosa_e_geracao`).
+
+**Mantido das seções 11–13:**
+- trava `.lck` ilegível, ou sem PID com o daemon trabalhando, não é apagada;
+- `OUTRA_GERACAO`;
+- download de fallback: conferência da identidade depois da cópia, e na falha o arquivo é esvaziado pelo descritor em vez de apagado pelo nome;
+- `resolve_conflict` conta como transferência.
+
+Verificação: `cargo fmt --check` e `clippy -D warnings` limpos; `cargo test` 351 ok / 0 falhas / 3 ignorados; `tsc`, vitest 95/95, `i18n:check` e o build ok. Sem commit.
+
+## 15. Espera da admissão reduzida (2026-12-06)
+
+Com a regra simples da seção 14, o motivo para manter 60 s no `sync/bisync` (seção 5) deixou de valer. Se o rclone não responde, a rodada é achada pelo grupo ou o daemon é reiniciado; nada fica escondido.
+
+- `PRAZO_DO_PEDIDO_DA_RODADA` = 15 s (era 60 s). Com `_async`, o rclone responde assim que cria a tarefa.
+- `PRAZO_DA_CONSULTA_DO_GRUPO` = 5 s por `job/list`/`job/status` (era 10 s).
+- `PRAZO_DA_BUSCA_DO_GRUPO` = 10 s de teto para as duas tentativas juntas. Ao vencer, a busca conta como falha e o daemon é reiniciado.
+
+A pior espera da admissão (pausa, ajustes, edição de pastas, início de envio ou download) cai de ~80 s ou mais para ~25 s.
+**Troca:** um rclone muito lento, mas vivo, que demore mais de 15 s para aceitar o pedido e mais de 10 s para listar as tarefas, agora é reiniciado.
+
+Verificação: fmt/clippy limpos; `cargo test` 351 ok (inclui `rodada_real_comeca_registrada_e_com_o_grupo_da_rodada` com o rclone real); `tsc`, vitest 95/95 e `i18n:check` ok. Sem commit.
+
+## 16. Revisão do Codex da versão simplificada (2026-12-06)
+
+O Codex considerou correta a ordem de travas e a remoção do mecanismo da rodada incerta (sem resto de código nem contagens erradas). Confirmou no código do rclone 1.75.2 que, com `_async`, o `jobid` volta antes de o bisync começar a trabalhar. Achados, todos conferidos no código:
+
+| Achado | Correção (não commitada) |
+|---|---|
+| ALTO: depois de um prazo estourado, a busca vazia não prova nada: o pedido ainda pode criar a tarefa depois do `job/list` | Erro de resposta do rclone ganhou código (`RECUSADO_PELO_RC`). A decisão saiu para `desfecho_sem_id`: busca vazia só encerra quando o rclone **respondeu** (2xx sem id ou recusa). Pedido sem resposta, ou busca que falhou, reinicia o daemon daquela geração. Teste `rodada_sem_id_so_desiste_com_prova` cobre todas as combinações |
+| MÉDIO: a mensagem da falha de cópia mandava apagar um nome que podia ser de outro programa | Só pede para apagar se o nome ainda é o arquivo do app (`ainda_e_nosso`); senão, pede para conferir |
+| MÉDIO: o reinício no meio de um download deixava o `.partial` do rclone | Na falha do download saem também os `<tmp>.<hash>.partial` do temporário sorteado (`apagar_parciais_do_temporario`). Teste `so_os_parciais_do_nosso_temporario_saem` |
+
+**Residuais:**
+- MÉDIO: a resolução de conflito interrompida por um reinício entre duas operações remotas fica aplicada no disco e só em parte na nuvem, com aviso na atividade.
+- MÉDIO: envios de pasta interrompidos pelo reinício ficam parciais na nuvem e retornam erro.
+- BAIXO: a conferência de identidade no fim da cópia de fallback só existe no Unix.
+- BAIXO: o desfecho de um órfão pode sair duas vezes.
+- A espera da admissão tem mais até ~3 s da parada graciosa no reinício.
+- A2 e B2 (suspeita) seguem como na seção 15.
+
+Verificação: `cargo fmt --check` e `clippy -D warnings` limpos; `cargo test` 353 ok / 0 falhas / 3 ignorados; `tsc`, vitest 95/95, `i18n:check` e o build ok. Sem commit; estas três correções ainda não foram revisadas pelo Codex.
+
+## 17. Revisão do Codex da seção 16 (2026-12-06)
+
+O Codex deu o bloqueador da seção 16 como **CORRIGIDO**: com `_async`, os erros do rclone vêm antes da inserção do job, e um 2xx (com ou sem id) só sai depois dela. Não achou ALTO novo. Itens 2 e 3 ficaram PARCIAIS; há 1 MÉDIO (regressão) e 1 BAIXO novos, todos conferidos no código.
+
+| Achado | Correção (não commitada) |
+|---|---|
+| MÉDIO, regressão: a busca seguia consultando depois de achar a rodada, e uma falha ou o teto numa consulta seguinte a perdia e reiniciava o daemon | `procurar_rodada_do_grupo` devolve assim que acha o grupo |
+| Item 2 parcial: sem identidade confirmada, a mensagem ainda mandava apagar | Sem confirmação, a mensagem pede para conferir antes de apagar e diz que pode ser um arquivo de outro programa |
+| Item 3 parcial: `RCLONE_PARTIAL_SUFFIX` herdado mudaria o nome do parcial | O daemon sobe com `--partial-suffix .partial` (a opção prevalece sobre a variável) |
+| BAIXO: a limpeza aceitava nomes que o rclone não gera | Só apaga `<tmp>.<8 hex>.partial`; o teste ganhou um caso que precisa ficar |
+| Comentário de `RECUSADO_PELO_RC` amplo demais | Reescrito: prova que o pedido terminou, não que nada mudou (um `sync/copy` síncrono pode falhar no meio) |
+
+**Residuais** (como na seção 16, confirmados pelo Codex):
+- MÉDIO: resolução de conflito e envio de pasta interrompidos pelo reinício ficam parciais na nuvem, com erro ou aviso.
+- BAIXO: a identidade depois do sucesso da cópia de fallback não é conferida fora do Unix.
+- BAIXO: o desfecho de um órfão pode sair duas vezes.
+- A pior espera da admissão é ~28 s, mais a espera pela trava do daemon.
+- A2 confirmado; B2 segue como suspeita.
+
+Verificação: `cargo fmt`/`clippy -D warnings` limpos; `cargo test` 353 ok / 0 falhas / 3 ignorados (os testes com rclone real sobem o daemon com a opção nova); `tsc`, vitest 95/95, `i18n:check` e o build ok. Sem commit.
+
+## 18. Residuais da seção 17 corrigidos (2026-12-06)
+
+| Residual | Correção (não commitada) |
+|---|---|
+| BAIXO: o desfecho de um órfão podia sair duas vezes | A reconciliação só dá o desfecho se foi ela que concluiu o registro (`AppState::concluir_se_pendente`). Se um daemon novo reaproveitou a id, o desfecho já saiu pelo `registrar_job`. Teste em `id_reaproveitado_devolve_o_orfao_pendente` |
+| A2/B2: a saída podia terminar sem alcançar o rclone (trava presa) e deixá-lo vivo | O PID de cada processo do rclone fica em `Inner::pids` desde a criação (`PidVivo`) até ser recolhido. Se a parada da saída estoura o prazo, `Rclone::matar_restantes` mata pelo PID (`kill -KILL` / `taskkill /F`), sem esperar a trava. Teste `matar_restantes_derruba_o_rclone_sem_a_trava` (rclone real, 3 execuções estáveis) |
+
+**Seguem abertos, sem solução simples e segura:**
+- MÉDIO: resolução de conflito ou envio de pasta cortados pelo reinício (rclone que não confirma o início de uma rodada) ficam em parte na nuvem, com erro ou aviso. Evitar isso exigiria parar só a rodada escondida, o que é impossível sem a id; foi exatamente essa a troca aceita na seção 14.
+- BAIXO: conferir a identidade do arquivo depois do sucesso da cópia de fallback, fora do Unix, exigiria a API de identidade do Windows (`same-file` ou `GetFileInformationByHandle`), ou seja, uma dependência nova.
+- A saída com a admissão presa (A2) ainda pula a parada graciosa das tarefas; o rclone agora morre de qualquer jeito.
+
+Verificação: `cargo fmt --check` e `clippy -D warnings` limpos; `cargo test` 354 ok / 0 falhas / 3 ignorados; nenhum `rclone rcd` restante depois da suíte; `tsc`, vitest 95/95, `i18n:check` e o build ok. Sem commit.
+
+## 19. Revisão do Codex das seções 17 e 18 (2026-12-06)
+
+O Codex deu como **CORRIGIDOS** quatro itens: o retorno da busca assim que acha a rodada, a mensagem da cópia de fallback, o comentário de `RECUSADO_PELO_RC` e o desfecho duplicado do órfão. Apontou duas **REGRESSÕES**, ambas conferidas no código e revertidas ou trocadas:
+
+| Achado | Decisão (não commitada) |
+|---|---|
+| ALTO: `matar_restantes` copiava os PIDs e soltava a trava antes do `kill`/`taskkill`. Se outra tarefa ou o reaper do tokio recolhesse o filho e o sistema reaproveitasse o número, o sinal atingiria outro processo do usuário. Além disso, `status()` não tinha prazo e descartava falhas | **Mecanismo removido** (`Inner::pids`, `PidVivo`, `matar_restantes` e o teste). Matar pelo PID sem o handle do processo não é seguro, e B2 nunca passou de suspeita: o remédio era pior que a doença. A saída volta à parada graciosa com prazo |
+| MÉDIO: `--partial-suffix` impede que um rclone externo anterior à 1.65 (`BRISASYNC_RCLONE`) suba | Troca por `env_remove("RCLONE_PARTIAL_SUFFIX")`, que dá o mesmo sufixo padrão em qualquer versão |
+| BAIXO: na 1.65–1.67 o parcial tem 8 letras/dígitos aleatórios, não hex | O filtro aceita 8 caracteres alfanuméricos; o teste ganhou o formato antigo |
+
+**Residuais** (confirmados pelo Codex como bem caracterizados):
+- MÉDIO: resolução de conflito ou envio de pasta cortados pelo reinício ficam parciais na nuvem, com erro ou aviso.
+- BAIXO: fora do Unix, não há conferência de identidade depois do sucesso da cópia de fallback.
+- A2: com a admissão presa por 5 s, a saída pula a parada graciosa das tarefas. B2 (o rclone sobrevivendo ao app) segue como **suspeita** não confirmada; pede um teste prático de fechamento com a rc.2 instalada, não código.
+
+Verificação: `cargo fmt --check` e `clippy -D warnings` limpos; `cargo test` 353 ok / 0 falhas / 3 ignorados; nenhum `rclone rcd` restante depois da suíte. O front não mudou desde a seção 18 (`tsc`, vitest 95/95, `i18n:check` e o build ok). Sem commit.
