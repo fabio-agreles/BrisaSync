@@ -722,7 +722,9 @@ pub async fn upload_file(
                 // checar e gravar); aqui só se acusa o que já aconteceu.
                 let local = ler_stat(&state, &parent, &name).await;
                 let remoto = ler_stat(&state, &conta_fs, &remote_path).await;
-                if !envio_confere(local.as_ref(), remoto.as_ref()) {
+                // Stat ilegível (timeout, erro transitório) é inconclusivo: o envio
+                // deu certo, então só acusa quando os dois lados existem e divergem.
+                if local.is_some() && remoto.is_some() && !envio_confere(local.as_ref(), remoto.as_ref()) {
                     return Err(AppError::com_codigo(
                         "arquivo_apareceu",
                         crate::idioma::escolhe(
