@@ -104,6 +104,9 @@ export function Files({
     // O tamanho total é uma segunda chamada (operations/size) e pode falhar
     // sozinho — não impede a listagem de aparecer.
     try {
+      // Adiado: quem navega rápido não dispara um tamanho por pasta visitada.
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      if (!vale()) return;
       const total = await api.folderSize(account, path);
       if (!vale()) return;
       setListagem((anterior) =>

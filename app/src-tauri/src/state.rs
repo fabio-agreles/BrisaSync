@@ -113,6 +113,10 @@ pub struct AppState {
     /// Pastas que a última varredura de conflitos não conseguiu ler; só
     /// avisa de novo quando esse conjunto muda.
     pub conflitos_incompletos: Mutex<Vec<String>>,
+    /// Job do `operations/size` em andamento, `(jobid, geracao)`. Um pedido
+    /// novo para o anterior; fica fora de `jobs`, então nunca conta como
+    /// sincronização.
+    pub tamanho_em_curso: Mutex<Option<(u64, u64)>>,
 }
 
 impl AppState {
@@ -174,6 +178,7 @@ impl AppState {
             conexao: Mutex::new(()),
             lixeira_trava: Mutex::new(()),
             conflitos_incompletos: Mutex::new(Vec::new()),
+            tamanho_em_curso: Mutex::new(None),
             em_manutencao: AtomicBool::new(false),
             transferencias: AtomicUsize::new(0),
             saindo: AtomicBool::new(false),

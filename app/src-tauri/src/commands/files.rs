@@ -16,6 +16,20 @@ use std::{
 };
 use tauri::{AppHandle, Emitter, State};
 
+/// Regras de filtro do `operations/size`: na raiz, deixa de fora a lixeira da
+/// nuvem do app e o Cofre Pessoal, como `ocultar_cofre` faz na listagem.
+pub(crate) fn filtro_do_tamanho(provider: &str, caminho: &str) -> Vec<String> {
+    if !caminho.trim_matches('/').is_empty() {
+        return Vec::new();
+    }
+    let mut regras = vec!["- /.brisasync-lixeira/**".to_string()];
+    if provider == "onedrive" {
+        regras.push("- /Personal Vault/**".into());
+        regras.push("- /Cofre Pessoal/**".into());
+    }
+    regras
+}
+
 /// Tira da listagem da raiz da conta o que a sincronização já deixa de fora: o
 /// Cofre Pessoal do OneDrive (a API bloqueia a pasta e ela só confundiria) e a
 /// lixeira da nuvem do app (`.brisasync-lixeira`), em qualquer provedor — assim
@@ -357,25 +371,121 @@ pub async fn folder_size(
     path: String,
 ) -> AppResult<FolderSize> {
     require_account(&state, &account).await?;
+    let provider = list_accounts_inner(&state)
+        .await?
+        .into_iter()
+        .find(|item| item.name == account)
+        .map(|conta| conta.provider)
+        .unwrap_or_default();
     state.rclone.ensure().await?;
 
-    let response = state
-        .rclone
-        .call(
-            "operations/size",
-            json!({ "fs": format!("{account}:"), "remote": path.trim_matches('/') }),
-            Duration::from_secs(300),
-        )
-        .await?;
-
-    Ok(FolderSize {
-        count: response.get("count").and_then(Value::as_u64).unwrap_or(0),
-        bytes: response.get("bytes").and_then(Value::as_u64).unwrap_or(0),
-        sizeless: response
-            .get("sizeless")
+    let geracao = state.rclone.geracao();
+    let jobid = {
+        // Um pedido novo cancela o anterior (a pasta já mudou na tela). O job
+        // fica fora de `state.jobs`: não é rodada de sincronização.
+        let mut em_curso = state.tamanho_em_curso.lock().await;
+        if let Some((anterior, geracao_anterior)) = em_curso.take() {
+            let _ = state
+                .rclone
+                .call_na_geracao(
+                    geracao_anterior,
+                    "job/stop",
+                    json!({ "jobid": anterior }),
+                    Duration::from_secs(10),
+                )
+                .await;
+        }
+        let resposta = state
+            .rclone
+            .call_na_geracao(
+                geracao,
+                "operations/size",
+                json!({
+                    "fs": format!("{account}:"),
+                    "remote": path.trim_matches('/'),
+                    "_async": true,
+                    "_filter": { "FilterRule": filtro_do_tamanho(&provider, &path) },
+                }),
+                Duration::from_secs(30),
+            )
+            .await?;
+        let jobid = resposta
+            .get("jobid")
             .and_then(Value::as_u64)
-            .unwrap_or(0),
-    })
+            .ok_or_else(|| {
+                AppError::new(crate::idioma::texto(
+                    "o rclone não devolveu o job do tamanho",
+                    "rclone did not return the size job",
+                ))
+            })?;
+        *em_curso = Some((jobid, geracao));
+        jobid
+    };
+
+    let resultado = esperar_tamanho(&state, jobid, geracao).await;
+    let mut em_curso = state.tamanho_em_curso.lock().await;
+    if *em_curso == Some((jobid, geracao)) {
+        *em_curso = None;
+    }
+    resultado
+}
+
+/// Consulta o `job/status` do tamanho a cada 500 ms, por até 300 s. Se outro
+/// pedido trocou o job guardado, este foi cancelado: `tamanho_cancelado`.
+async fn esperar_tamanho(state: &AppState, jobid: u64, geracao: u64) -> AppResult<FolderSize> {
+    let cancelado = || {
+        AppError::com_codigo(
+            "tamanho_cancelado",
+            crate::idioma::texto("tamanho cancelado", "size cancelled"),
+        )
+    };
+    let limite = tokio::time::Instant::now() + Duration::from_secs(300);
+    loop {
+        if *state.tamanho_em_curso.lock().await != Some((jobid, geracao)) {
+            return Err(cancelado());
+        }
+        let status = state
+            .rclone
+            .call_na_geracao(
+                geracao,
+                "job/status",
+                json!({ "jobid": jobid }),
+                Duration::from_secs(10),
+            )
+            .await?;
+        if status.get("finished").and_then(Value::as_bool) == Some(true) {
+            if status.get("success").and_then(Value::as_bool) != Some(true) {
+                if *state.tamanho_em_curso.lock().await != Some((jobid, geracao)) {
+                    return Err(cancelado());
+                }
+                let erro = status.get("error").and_then(Value::as_str).unwrap_or("");
+                return Err(AppError::new(crate::monitor::texto::friendly_error(erro)));
+            }
+            let saida = status.get("output").cloned().unwrap_or(Value::Null);
+            let campo = |nome| saida.get(nome).and_then(Value::as_u64).unwrap_or(0);
+            return Ok(FolderSize {
+                count: campo("count"),
+                bytes: campo("bytes"),
+                sizeless: campo("sizeless"),
+            });
+        }
+        if tokio::time::Instant::now() >= limite {
+            let _ = state
+                .rclone
+                .call_na_geracao(
+                    geracao,
+                    "job/stop",
+                    json!({ "jobid": jobid }),
+                    Duration::from_secs(10),
+                )
+                .await;
+            return Err(AppError::new(crate::idioma::texto(
+                "o cálculo do tamanho demorou demais",
+                "calculating the size took too long",
+            )));
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
 }
 
 /// Lê a resposta de `operations/stat`: `None` se não existe, `Some(is_dir)` se
@@ -2043,6 +2153,17 @@ pub async fn empty_trash(state: State<'_, AppState>) -> AppResult<()> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn tamanho_da_raiz_ignora_lixeira_e_cofre() {
+        assert_eq!(
+            filtro_do_tamanho("drive", ""),
+            vec!["- /.brisasync-lixeira/**".to_string()]
+        );
+        assert!(filtro_do_tamanho("onedrive", "/").contains(&"- /Personal Vault/**".to_string()));
+        assert!(filtro_do_tamanho("onedrive", "/").contains(&"- /Cofre Pessoal/**".to_string()));
+        assert!(filtro_do_tamanho("drive", "Docs").is_empty());
+    }
 
     #[test]
     fn envio_sem_destino_nao_sobrescreve() {
