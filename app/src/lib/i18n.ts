@@ -90,11 +90,11 @@ export function locale(lang: Lang = idioma): string {
 // Agrupado por tela, na mesma ordem em que o usuário encontra as coisas.
 // ---------------------------------------------------------------------------
 const EN: Record<string, string> = {
-  "Já existe \"{nome}\" nessa pasta da nuvem. Substituir? A versão atual fica guardada com sufixo \".anterior-…\".":
-    "A file named \"{nome}\" already exists in that cloud folder. Replace it? The current version is kept with a \".anterior-…\" suffix.",
+  "Já existe \"{nome}\" nessa pasta da nuvem. Substituir? Uma cópia da versão atual fica guardada por 30 dias em \".brisasync-lixeira/envios/\", na raiz da conta, numa subpasta com a data de hoje. A aba Arquivos não mostra essa pasta: para recuperar a cópia, use o site ou o app do provedor.":
+    "A file named \"{nome}\" already exists in that cloud folder. Replace it? A copy of the current version is kept for 30 days in \".brisasync-lixeira/envios/\", at the root of the account, in a subfolder named with today's date. The Files tab does not show that folder: to recover the copy, use the provider's website or app.",
   "Arquivo já existe": "File already exists",
-  "Já existe a pasta \"{nome}\" na nuvem. Substituir os arquivos iguais? Os substituídos ficam em \"{nome}.anterior-…\".":
-    "A folder named \"{nome}\" already exists in the cloud. Replace the files that match? Replaced files are kept in \"{nome}.anterior-…\".",
+  "Já existe a pasta \"{nome}\" na nuvem. Substituir os arquivos iguais? Os substituídos ficam guardados por 30 dias em \".brisasync-lixeira/envios/\", na raiz da conta, numa subpasta com a data de hoje. A aba Arquivos não mostra essa pasta: para recuperá-los, use o site ou o app do provedor.":
+    "A folder named \"{nome}\" already exists in the cloud. Replace the files that match? Replaced files are kept for 30 days in \".brisasync-lixeira/envios/\", at the root of the account, in a subfolder named with today's date. The Files tab does not show that folder: to recover them, use the provider's website or app.",
   "Pasta já existe": "Folder already exists",
   // ---- comum -------------------------------------------------------------
   Fechar: "Close",

@@ -107,6 +107,10 @@ pub async fn save_settings(
     state: State<'_, AppState>,
     mut settings: Settings,
 ) -> AppResult<Settings> {
+    // Sob a admissão: uma rodada em admissão confere as regras de ignorar com
+    // que se preparou (`conferir_admissao`), e o reinício por proxy não corta
+    // uma rodada ainda sem registro.
+    let admissao = state.admissao.lock().await;
     {
         let mut stored = state.settings.lock().await;
         validar_limites(&stored, &settings)?;
@@ -128,12 +132,15 @@ pub async fn save_settings(
     }
     // Cópia atômica para o fechamento da janela, que não pode esperar o Mutex.
     state.guardar_close_quits(settings.close_quits);
+    // Com envio/download em curso não reinicia (cortaria a transferência): a
+    // próxima rodada com tudo parado reinicia (`start_profile_inner`).
     if reiniciar_por_proxy(
         state.rclone.set_proxy(&settings.proxy),
-        state.pending_jobs().await.len(),
+        state.pending_jobs().await.len() + state.transferencias.load(Ordering::SeqCst),
     ) {
         state.rclone.stop().await;
     }
+    drop(admissao);
     // O idioma vale também para o que nasce no Rust: o menu da bandeja e as
     // notificações do sistema.
     crate::idioma::definir(&settings.language);
@@ -894,17 +901,76 @@ pub(crate) fn pasta_privada_de_download() -> std::io::Result<PathBuf> {
 /// a atualização ainda não confirmou que ela pode ser interrompida.
 pub(crate) const SINCRONIZACAO_ATIVA: &str = "sincronizacao_ativa";
 
-/// Antes de reiniciar ou fechar para atualizar: nenhuma rodada nova começa e as
-/// em andamento são paradas. Se alguma não confirmar a parada, desfaz a pausa
-/// (se ela não existia) e recusa — fechar o app com o rclone escrevendo é o
-/// que deixaria uma trava `.lck` e listas pela metade.
-async fn parar_tudo_para_atualizar(state: &AppState, ja_instalada: bool) -> AppResult<()> {
-    let estava_pausado = state.paused.swap(true, Ordering::SeqCst);
+/// A pausa de antes da atualização, para devolver se ela falhar.
+pub(crate) struct PausaAnterior {
+    pausado: bool,
+    ate: u64,
+}
+
+impl PausaAnterior {
+    /// Sai da manutenção e devolve a pausa (e o prazo) de antes. Se o prazo já
+    /// venceu nesse meio-tempo, o monitor retoma no próximo tique, como faria
+    /// sem a atualização.
+    pub(crate) fn restaurar(&self, state: &AppState) {
+        // A saída tem precedência: o app vai fechar, nada volta a rodar.
+        if state.saindo.load(Ordering::SeqCst) {
+            return;
+        }
+        state.pause_until.store(self.ate, Ordering::SeqCst);
+        state.paused.store(self.pausado, Ordering::SeqCst);
+        state.em_manutencao.store(false, Ordering::SeqCst);
+        // A saída pode ter começado entre a conferência e as gravações acima:
+        // reconfere e devolve as marcas dela. (SeqCst: se não vê `saindo`
+        // aqui, as gravações da saída vêm depois destas e prevalecem.)
+        if state.saindo.load(Ordering::SeqCst) {
+            state.paused.store(true, Ordering::SeqCst);
+            state.em_manutencao.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Antes de reiniciar ou fechar para atualizar: entra em manutenção (nenhuma
+/// rodada nova começa, a pausa não vence nem pode ser desfeita) e para as
+/// rodadas em andamento. Se alguma não confirmar a parada, devolve o estado
+/// anterior e recusa — fechar o app com o rclone escrevendo é o que deixaria
+/// uma trava `.lck` e listas pela metade. No sucesso a manutenção fica ligada:
+/// o app vai reiniciar ou sair.
+async fn parar_tudo_para_atualizar(
+    state: &AppState,
+    ja_instalada: bool,
+) -> AppResult<PausaAnterior> {
+    // Sob a admissão: a rodada em admissão registra a tarefa antes (e é parada
+    // abaixo), e `set_paused`/monitor não intercalam checagem e gravação.
+    let admissao = state.admissao.lock().await;
+    // Exclusiva: uma segunda atualização (ou a saída) já em curso é dona da
+    // manutenção; a restauração desta liberaria a daquela antes da hora.
+    if state
+        .em_manutencao
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err(AppError::new(crate::idioma::texto(
+            "uma atualização já está em andamento (ou o app está fechando)",
+            "an update is already in progress (or the app is closing)",
+        )));
+    }
+    let anterior = PausaAnterior {
+        pausado: state.paused.swap(true, Ordering::SeqCst),
+        ate: state.pause_until.swap(0, Ordering::SeqCst),
+    };
+    drop(admissao);
+    // Envio/download da aba Arquivos não é tarefa do bisync: a parada não o
+    // cancela, e reiniciar no meio o cortaria. Já não começa outro (manutenção).
+    if state.transferencias.load(Ordering::SeqCst) > 0 {
+        anterior.restaurar(state);
+        return Err(AppError::new(crate::idioma::texto(
+            "há um envio ou download em andamento; tente atualizar quando ele terminar",
+            "an upload or download is in progress; try updating when it finishes",
+        )));
+    }
     let falhas = super::sincronia::stop_running_jobs(state).await;
     if falhas > 0 {
-        if !estava_pausado {
-            state.paused.store(false, Ordering::SeqCst);
-        }
+        anterior.restaurar(state);
         return Err(AppError::new(if ja_instalada {
             crate::idioma::texto(
                 "uma sincronização não parou; a atualização foi instalada e vale na próxima vez que o app abrir",
@@ -917,7 +983,7 @@ async fn parar_tudo_para_atualizar(state: &AppState, ja_instalada: bool) -> AppR
             )
         }));
     }
-    Ok(())
+    Ok(anterior)
 }
 
 /// Endereço do proxy de Ajustes como `Url` para o updater; sem esquema vale
@@ -939,10 +1005,19 @@ fn url_do_proxy(proxy: &str) -> Option<tauri::Url> {
 /// não prender a saída com o rclone travado) e depois o rclone, com 3 s para
 /// ele terminar de gravar o estado do bisync.
 pub async fn parar_ao_sair(state: &AppState) {
-    let _ = tokio::time::timeout(
-        Duration::from_secs(5),
-        super::sincronia::stop_running_jobs(state),
-    )
+    // Saindo: nenhuma rodada nova começa (o app não volta deste estado, nem
+    // por uma atualização que falhe agora: ver `PausaAnterior::restaurar`).
+    state.saindo.store(true, Ordering::SeqCst);
+    state.em_manutencao.store(true, Ordering::SeqCst);
+    state.paused.store(true, Ordering::SeqCst);
+    // Uma subida do daemon em curso segura a trava dele: interrompe-a.
+    state.rclone.encerrar();
+    // A espera da admissão entra no mesmo teto de 5 s: com o rclone travado
+    // no `sync/bisync`, a saída não pode ficar presa pelo prazo dele.
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        drop(state.admissao.lock().await);
+        super::sincronia::stop_running_jobs(state).await
+    })
     .await;
     // Teto também para a parada do daemon: sair durante uma subida lenta não
     // pode passar do limite antigo de 5 s.
@@ -1004,12 +1079,9 @@ pub async fn install_update(
                 // Para as rodadas antes de baixar e instalar: o instalador
                 // substitui o app, e um bisync no meio deixaria trava e listas
                 // pela metade.
-                let estava_pausado = state.paused.load(Ordering::SeqCst);
-                parar_tudo_para_atualizar(&state, false).await?;
+                let anterior = parar_tudo_para_atualizar(&state, false).await?;
                 if let Err(erro) = update.download_and_install(|_, _| {}, || {}).await {
-                    if !estava_pausado {
-                        state.paused.store(false, Ordering::SeqCst);
-                    }
+                    anterior.restaurar(&state);
                     return Err(AppError::new(crate::idioma::escolhe(
                         format!("falha ao instalar atualização: {erro}"),
                         format!("failed to install the update: {erro}"),
@@ -1095,8 +1167,9 @@ pub async fn install_update(
     #[cfg(target_os = "windows")]
     {
         // O instalador fecha o app: as rodadas param antes, não no meio.
-        parar_tudo_para_atualizar(&state, false).await?;
+        let anterior = parar_tudo_para_atualizar(&state, false).await?;
         std::process::Command::new(&dest).spawn().map_err(|erro| {
+            anterior.restaurar(&state);
             AppError::new(crate::idioma::escolhe(
                 format!("não foi possível abrir o instalador: {erro}"),
                 format!("could not open the installer: {erro}"),
@@ -1411,5 +1484,97 @@ mod tests {
         assert_eq!(u.username(), "user");
         assert_eq!(u.password(), Some("pw"));
         assert_eq!(u.host_str(), Some("h"));
+    }
+
+    fn estado_de_teste(nome: &str) -> (crate::state::AppState, std::path::PathBuf) {
+        let carimbo = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|tempo| tempo.as_nanos())
+            .unwrap_or_default();
+        let dir = std::env::temp_dir().join(format!(
+            "brisasync-teste-{nome}-{}-{carimbo}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        (crate::state::AppState::load(dir.clone()), dir)
+    }
+
+    #[tokio::test]
+    async fn atualizar_zera_o_prazo_da_pausa_temporizada() {
+        use std::sync::atomic::Ordering;
+        let (state, dir) = estado_de_teste("atualizar-prazo");
+        let prazo = crate::models::now_ms() + 60_000;
+        state.paused.store(true, Ordering::SeqCst);
+        state.pause_until.store(prazo, Ordering::SeqCst);
+        let anterior = super::parar_tudo_para_atualizar(&state, false)
+            .await
+            .unwrap();
+        assert!(state.paused.load(Ordering::SeqCst));
+        assert_eq!(state.pause_until.load(Ordering::SeqCst), 0);
+        assert!(state.em_manutencao.load(Ordering::SeqCst));
+        anterior.restaurar(&state);
+        assert!(state.paused.load(Ordering::SeqCst));
+        assert_eq!(state.pause_until.load(Ordering::SeqCst), prazo);
+        assert!(!state.em_manutencao.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn atualizacao_recusa_com_transferencia_e_transferencia_nova_recusa_na_manutencao() {
+        use std::sync::atomic::Ordering;
+        let (state, dir) = estado_de_teste("atualizar-transferencia");
+        let envio = crate::state::Transferencia::comecar(&state).await.unwrap();
+        assert!(super::parar_tudo_para_atualizar(&state, false)
+            .await
+            .is_err());
+        // Recusada: tudo volta ao estado anterior.
+        assert!(!state.paused.load(Ordering::SeqCst));
+        assert!(!state.em_manutencao.load(Ordering::SeqCst));
+        drop(envio);
+        assert_eq!(state.transferencias.load(Ordering::SeqCst), 0);
+        let anterior = super::parar_tudo_para_atualizar(&state, false)
+            .await
+            .unwrap();
+        // Em manutenção, nenhuma transferência começa (e a contagem não vaza).
+        assert!(crate::state::Transferencia::comecar(&state).await.is_err());
+        assert_eq!(state.transferencias.load(Ordering::SeqCst), 0);
+        anterior.restaurar(&state);
+        assert!(crate::state::Transferencia::comecar(&state).await.is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn manutencao_e_exclusiva_e_a_saida_tem_precedencia() {
+        use std::sync::atomic::Ordering;
+        let (state, dir) = estado_de_teste("manutencao-exclusiva");
+        let primeira = super::parar_tudo_para_atualizar(&state, false)
+            .await
+            .unwrap();
+        // Segunda atualização concorrente: recusada, sem mexer no estado.
+        assert!(super::parar_tudo_para_atualizar(&state, false)
+            .await
+            .is_err());
+        assert!(state.em_manutencao.load(Ordering::SeqCst));
+        // A saída começa e a primeira atualização falha: nada volta a rodar.
+        state.saindo.store(true, Ordering::SeqCst);
+        primeira.restaurar(&state);
+        assert!(state.em_manutencao.load(Ordering::SeqCst));
+        assert!(state.paused.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn restaurar_desfaz_a_pausa_que_nao_existia() {
+        use std::sync::atomic::Ordering;
+        let (state, dir) = estado_de_teste("restaurar-pausa");
+        let anterior = super::parar_tudo_para_atualizar(&state, false)
+            .await
+            .unwrap();
+        assert!(state.paused.load(Ordering::SeqCst));
+        anterior.restaurar(&state);
+        assert!(!state.paused.load(Ordering::SeqCst));
+        assert_eq!(state.pause_until.load(Ordering::SeqCst), 0);
+        assert!(!state.em_manutencao.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

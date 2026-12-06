@@ -7,7 +7,7 @@ use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 use tokio::sync::Mutex;
 
@@ -91,6 +91,25 @@ pub struct AppState {
     /// descarte da resolução de conflitos. Sem ela, duas leituras-e-escritas
     /// do índice ao mesmo tempo perdiam entradas.
     pub lixeira_trava: Mutex<()>,
+    /// Atualização (ou saída) em curso: nenhuma rodada começa e a pausa não
+    /// pode ser desfeita nem trocada até a atualização falhar e devolver o
+    /// estado anterior (`commands::system::PausaAnterior`).
+    pub em_manutencao: AtomicBool,
+    /// Envios e downloads da aba Arquivos em andamento (não são tarefas do
+    /// bisync, então a parada não os cancela). A atualização espera chegar a 0.
+    pub transferencias: AtomicUsize,
+    /// O app começou a sair. Nunca volta a `false`: nem a restauração de uma
+    /// atualização que falhou pode religar rodadas depois disso.
+    pub saindo: AtomicBool,
+    /// Trava curta de admissão de rodada. `start_profile_inner` a segura da
+    /// última conferência (pausa, manutenção, configuração da pasta) até
+    /// registrar a tarefa; quem edita/remove pasta a segura só para gravar, e
+    /// quem pausa a toma e solta antes de listar as tarefas. Assim a tarefa
+    /// admitida ou nasce com a configuração atual, ou já está registrada
+    /// quando a edição/pausa vai pará-la.
+    /// Ordem: `admissao` antes de `profiles`/`jobs`; nunca tomá-la segurando
+    /// uma dessas.
+    pub admissao: Mutex<()>,
 }
 
 impl AppState {
@@ -151,6 +170,10 @@ impl AppState {
             usage_lido_em: Mutex::new(HashMap::new()),
             conexao: Mutex::new(()),
             lixeira_trava: Mutex::new(()),
+            em_manutencao: AtomicBool::new(false),
+            transferencias: AtomicUsize::new(0),
+            saindo: AtomicBool::new(false),
+            admissao: Mutex::new(()),
         }
     }
 
@@ -245,8 +268,8 @@ impl AppState {
         pastas
     }
 
-    pub async fn mark_job_done(&self, job_id: u64) {
-        self.concluir_job(job_id, None).await;
+    pub async fn mark_job_done(&self, job_id: u64, geracao: u64) {
+        self.concluir_job(job_id, geracao, None).await;
     }
 
     /// Marca a tarefa como concluída junto com o que ela escreveu na pasta
@@ -256,9 +279,17 @@ impl AppState {
     /// quer dizer que ela já estava concluída (parada por `stop_profile_jobs`
     /// porque a pasta foi editada ou desativada) ou que sumiu: o resultado
     /// não vale mais e quem chamou não deve aplicá-lo.
-    pub async fn concluir_job(&self, job_id: u64, escritas_locais: Option<Vec<String>>) -> bool {
+    ///
+    /// Só a tarefa da `geracao` informada: o id pode ter sido reaproveitado por
+    /// uma tarefa de um daemon novo, que não pode ser concluída por engano.
+    pub async fn concluir_job(
+        &self,
+        job_id: u64,
+        geracao: u64,
+        escritas_locais: Option<Vec<String>>,
+    ) -> bool {
         match self.jobs.lock().await.get_mut(&job_id) {
-            Some(record) if !record.done => {
+            Some(record) if !record.done && record.geracao == geracao => {
                 record.done = true;
                 record.escritas_locais = escritas_locais;
                 // Terminou depois de um pedido de parada: o resultado é de uma
@@ -270,23 +301,38 @@ impl AppState {
     }
 
     /// Anota que o app pediu a parada da tarefa. Ela segue pendente até o
-    /// rclone confirmar (ver `commands::parar_tarefa`).
-    pub async fn pedir_parada(&self, job_id: u64) {
+    /// rclone confirmar (ver `commands::parar_tarefa_em`).
+    pub async fn pedir_parada(&self, job_id: u64, geracao: u64) {
         if let Some(record) = self.jobs.lock().await.get_mut(&job_id) {
-            record.parada_pedida = true;
+            if record.geracao == geracao {
+                record.parada_pedida = true;
+            }
         }
     }
 
     /// Tarefas com parada pedida e ainda não confirmada.
-    pub async fn paradas_pendentes(&self) -> Vec<u64> {
+    pub async fn paradas_pendentes(&self) -> Vec<(u64, u64)> {
         let jobs = self.jobs.lock().await;
-        let mut ids: Vec<u64> = jobs
+        let mut tarefas: Vec<(u64, u64)> = jobs
             .iter()
             .filter(|(_, record)| !record.done && record.parada_pedida)
-            .map(|(id, _)| *id)
+            .map(|(id, record)| (*id, record.geracao))
             .collect();
-        ids.sort_unstable();
-        ids
+        tarefas.sort_unstable();
+        tarefas
+    }
+
+    /// Tarefas não concluídas como `(id, geração)`: quem vai pará-las carrega a
+    /// geração desde a coleta (os ids recomeçam a cada daemon).
+    pub async fn tarefas_ativas(&self) -> Vec<(u64, u64)> {
+        let jobs = self.jobs.lock().await;
+        let mut tarefas: Vec<(u64, u64)> = jobs
+            .iter()
+            .filter(|(_, record)| !record.done)
+            .map(|(id, record)| (*id, record.geracao))
+            .collect();
+        tarefas.sort_unstable();
+        tarefas
     }
 
     /// O que a rodada concluída mais recente da pasta escreveu localmente.
@@ -299,22 +345,28 @@ impl AppState {
     }
 
     /// Conta mais uma leitura falha de `job/status` e devolve o total.
-    pub async fn record_job_miss(&self, job_id: u64) -> u32 {
+    pub async fn record_job_miss(&self, job_id: u64, geracao: u64) -> u32 {
         let mut jobs = self.jobs.lock().await;
         match jobs.get_mut(&job_id) {
-            Some(record) => {
+            Some(record) if record.geracao == geracao => {
                 record.misses += 1;
                 record.misses
             }
-            None => 0,
+            _ => 0,
         }
     }
 
     /// Zera o contador de falhas seguidas de `job/status` após uma leitura boa,
     /// para que timeouts espaçados (não seguidos) não somem até o limite e
     /// encerrem por engano uma tarefa que ainda roda.
-    pub async fn reset_job_miss(&self, job_id: u64) {
-        if let Some(record) = self.jobs.lock().await.get_mut(&job_id) {
+    pub async fn reset_job_miss(&self, job_id: u64, geracao: u64) {
+        if let Some(record) = self
+            .jobs
+            .lock()
+            .await
+            .get_mut(&job_id)
+            .filter(|r| r.geracao == geracao)
+        {
             record.misses = 0;
         }
     }
@@ -368,6 +420,22 @@ impl AppState {
             ));
         }
         Ok(())
+    }
+
+    /// Muda a lista de pastas sob a trava de admissão: edita uma cópia e só
+    /// troca a memória se o disco aceitar. Solta as travas ao voltar, antes de
+    /// quem chamou parar as tarefas da pasta.
+    pub async fn editar_perfis<T>(
+        &self,
+        editar: impl FnOnce(&mut Vec<Profile>) -> crate::error::AppResult<T>,
+    ) -> crate::error::AppResult<T> {
+        let _admissao = self.admissao.lock().await;
+        let mut profiles = self.profiles.lock().await;
+        let mut nova = profiles.clone();
+        let resultado = editar(&mut nova)?;
+        self.save_profiles(&nova)?;
+        *profiles = nova;
+        Ok(resultado)
     }
 
     pub fn save_profiles(&self, profiles: &[Profile]) -> std::io::Result<()> {
@@ -727,6 +795,36 @@ fn data_de_dias(dias: i64) -> (i64, u32, u32) {
     (if mes <= 2 { ano + 1 } else { ano }, mes, dia)
 }
 
+/// Uma transferência da aba Arquivos em andamento (ver `AppState::transferencias`).
+/// Conta primeiro e confere a manutenção depois; a atualização liga a
+/// manutenção primeiro e confere a contagem depois: com `SeqCst`, ou a
+/// transferência vê a manutenção e desiste, ou a atualização a vê e recusa.
+pub(crate) struct Transferencia<'a>(&'a AppState);
+
+impl<'a> Transferencia<'a> {
+    pub(crate) async fn comecar(state: &'a AppState) -> crate::error::AppResult<Self> {
+        // Pela admissão: quem confere "nenhuma transferência" sob ela (reinício
+        // por proxy, entrada em manutenção) não é furado por uma que começa
+        // entre a conferência e o `stop`.
+        let _admissao = state.admissao.lock().await;
+        state.transferencias.fetch_add(1, Ordering::SeqCst);
+        let guarda = Self(state);
+        if state.em_manutencao.load(Ordering::SeqCst) {
+            return Err(crate::error::AppError::new(crate::idioma::texto(
+                "o app está atualizando ou fechando; tente de novo depois",
+                "the app is updating or closing; try again later",
+            )));
+        }
+        Ok(guarda)
+    }
+}
+
+impl Drop for Transferencia<'_> {
+    fn drop(&mut self) {
+        self.0.transferencias.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{read_json, write_json, AppState, JobRecord};
@@ -855,12 +953,17 @@ mod tests {
         state.jobs.lock().await.insert(2, registro("b"));
 
         // Parada (como `stop_profile_jobs` faz): o resultado tardio é ignorado.
-        state.mark_job_done(1).await;
-        assert!(!state.concluir_job(1, Some(vec!["x".into()])).await);
+        state.mark_job_done(1, 0).await;
+        assert!(!state.concluir_job(1, 0, Some(vec!["x".into()])).await);
         assert_eq!(state.jobs.lock().await[&1].escritas_locais, None);
+        // A mesma id de outra geração (daemon novo) não é concluída por engano.
+        assert!(!state.concluir_job(2, 1, None).await);
+        state.pedir_parada(2, 1).await;
+        assert!(!state.jobs.lock().await[&2].parada_pedida);
+        assert!(!state.jobs.lock().await[&2].done);
         // Conclusão normal do monitor continua valendo.
-        assert!(state.concluir_job(2, None).await);
-        assert!(!state.concluir_job(99, None).await);
+        assert!(state.concluir_job(2, 0, None).await);
+        assert!(!state.concluir_job(99, 0, None).await);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -894,7 +997,7 @@ mod tests {
         let orfao = state.registrar_job(7, registro("b", 2, false)).await;
         assert_eq!(orfao.map(|r| r.profile_id), Some("a".to_string()));
         assert_eq!(state.jobs.lock().await[&7].profile_id, "b");
-        state.mark_job_done(7).await;
+        state.mark_job_done(7, 2).await;
         assert!(state
             .registrar_job(7, registro("c", 3, false))
             .await

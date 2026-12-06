@@ -445,7 +445,7 @@ pub async fn delete_account(
     if !usando.is_empty() {
         let lista = usando
             .iter()
-            .map(|path| format!("“{path}”"))
+            .map(|path| nome_da_pasta_na_nuvem(path))
             .collect::<Vec<_>>()
             .join(", ");
         return Err(AppError::new(crate::idioma::escolhe(
@@ -1034,13 +1034,32 @@ pub(super) fn resposta_para(opcao: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Nome de uma pasta sincronizada para mensagens: `remote_path` vazio é a raiz
+/// da conta, que de outro modo apareceria como `“”`.
+fn nome_da_pasta_na_nuvem(remote_path: &str) -> String {
+    let caminho = remote_path.trim_matches('/');
+    if caminho.is_empty() {
+        format!("“{}”", crate::idioma::texto("raiz da nuvem", "cloud root"))
+    } else {
+        format!("“{caminho}”")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        endereco_local, escolher_nome_da_conta, listagens_da_conta, normalizar_url_nextcloud,
-        precisa_reparo, trava_de_conexao,
+        endereco_local, escolher_nome_da_conta, listagens_da_conta, nome_da_pasta_na_nuvem,
+        normalizar_url_nextcloud, precisa_reparo, trava_de_conexao,
     };
     use serde_json::json;
+
+    #[test]
+    fn pasta_na_raiz_da_conta_tem_nome_legivel() {
+        let raiz = crate::idioma::texto("raiz da nuvem", "cloud root");
+        assert_eq!(nome_da_pasta_na_nuvem(""), format!("“{raiz}”"));
+        assert_eq!(nome_da_pasta_na_nuvem("/"), format!("“{raiz}”"));
+        assert_eq!(nome_da_pasta_na_nuvem("Docs/2026"), "“Docs/2026”");
+    }
 
     #[test]
     fn nome_digitado_igual_a_remote_de_outro_tipo_e_recusado() {

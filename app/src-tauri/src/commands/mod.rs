@@ -383,6 +383,9 @@ mod tests {
         assert!(versao_mais_nova("1.2.0-beta.6", "v1.2.0-rc.1"));
         assert!(!versao_mais_nova("1.2.0-rc.1", "1.2.0-beta.6"));
         assert!(versao_mais_nova("1.2.0-rc.1", "1.2.0"));
+        // Uma candidata para a seguinte: quem tem a rc.1 recebe a rc.2.
+        assert!(versao_mais_nova("1.2.0-rc.1", "v1.2.0-rc.2"));
+        assert!(!versao_mais_nova("1.2.0-rc.2", "1.2.0-rc.1"));
         assert!(versao_mais_nova("1.2.0-beta.2", "1.2.0-beta.10"));
         assert!(versao_mais_nova("1.2.0-beta.9", "1.2.0-rc.1"));
         assert!(!versao_mais_nova("1.2.0+build.5", "1.2.0"));

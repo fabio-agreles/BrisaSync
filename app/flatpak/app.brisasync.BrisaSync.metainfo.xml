@@ -68,6 +68,20 @@
   </screenshots>
 
   <releases>
+    <release version="1.2.0-rc.2" date="2026-12-06" type="development">
+      <description>
+        <p>Segunda versão candidata (Release Candidate): correções de estabilidade e segurança de dados apontadas em auditorias independentes.</p>
+        <ul>
+          <li>Pausar, atualizar ou fechar o app só considera uma sincronização parada quando o motor confirma, e uma tarefa de um motor reiniciado nunca é confundida com outra.</li>
+          <li>Uma sincronização não começa depois da pausa, da atualização ou de uma edição da pasta ou das regras de ignorar feita durante a preparação.</li>
+          <li>Uma sincronização iniciada sem resposta do motor é reencontrada em vez de ficar escondida.</li>
+          <li>Downloads pela aba Arquivos nunca substituem um arquivo que apareceu durante a transferência, e envios e downloads em andamento impedem a atualização.</li>
+          <li>Uma falha na listagem da nuvem adia a sincronização com o erro real; autorização expirada pede reconexão e tenta reparar a conta.</li>
+          <li>Mudanças locais e da nuvem detectadas não se perdem quando a preparação falha.</li>
+          <li>Fechar o app enquanto o motor está iniciando o encerra corretamente.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.2.0-rc.1" date="2026-12-04" type="development">
       <description>
         <p>Primeira versão candidata (Release Candidate): correções de uma auditoria completa do app.</p>

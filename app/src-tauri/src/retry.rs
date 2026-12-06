@@ -16,6 +16,7 @@ const TRANSIENT: &[&str] = &[
     "connection refused",
     "connection reset",
     "connection timed out",
+    "operation timed out",
     "broken pipe",
     "no such host",
     "network is unreachable",

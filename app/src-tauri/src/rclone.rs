@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
     },
     time::Duration,
@@ -121,6 +121,10 @@ struct Inner {
     /// Quantos daemons já subiram nesta execução. Quem guarda estado ligado a um
     /// daemon (jobs, conexões) compara a geração para saber se ele foi trocado.
     geracao: AtomicU64,
+    /// O app está saindo: nenhum daemon novo sobe, e a subida em curso (que
+    /// segura a trava do daemon por até ~20 s) é interrompida pelo `fim`.
+    encerrando: AtomicBool,
+    fim: tokio::sync::Notify,
 }
 
 impl Rclone {
@@ -135,6 +139,8 @@ impl Rclone {
                 daemon: Mutex::new(None),
                 client,
                 proxy: std::sync::Mutex::new(String::new()),
+                encerrando: AtomicBool::new(false),
+                fim: tokio::sync::Notify::new(),
                 geracao: AtomicU64::new(0),
             }),
         }
@@ -295,8 +301,26 @@ impl Rclone {
     /// da linha `Serving remote control on http://127.0.0.1:<porta>/` do stderr.
     /// Reservar a porta aqui e soltá-la antes do spawn deixava uma janela em que
     /// outro processo local podia ocupá-la — e receber a senha do painel.
+    /// Saída do app: impede novas subidas e interrompe a que estiver em curso
+    /// (o filho é morto), para `stop_gracioso` alcançar a trava a tempo.
+    pub fn encerrar(&self) {
+        self.inner.encerrando.store(true, Ordering::SeqCst);
+        self.inner.fim.notify_waiters();
+    }
+
     pub async fn ensure(&self) -> AppResult<u16> {
         let mut guard = self.inner.daemon.lock().await;
+        // Registrado antes de conferir a marca: um `encerrar` entre os dois
+        // não se perde.
+        let encerramento = self.inner.fim.notified();
+        tokio::pin!(encerramento);
+        encerramento.as_mut().enable();
+        if self.inner.encerrando.load(Ordering::SeqCst) {
+            return Err(AppError::new(crate::idioma::texto(
+                "o app está fechando",
+                "the app is closing",
+            )));
+        }
         if let Some(daemon) = guard.as_mut() {
             match daemon.child.try_wait() {
                 Ok(None) => return Ok(daemon.port),
@@ -326,67 +350,91 @@ impl Rclone {
         let (aviso_porta, porta_lida) = oneshot::channel();
         tokio::spawn(drenar_stderr(stderr, aviso_porta));
 
-        let port = match tokio::time::timeout(Duration::from_secs(10), porta_lida).await {
-            Ok(Ok(port)) => port,
-            // Remetente largado: o stderr fechou sem a linha (o rclone saiu ou
-            // não é uma versão que a imprime).
-            Ok(Err(_)) => {
-                let erro = match child.try_wait() {
-                    Ok(Some(status)) => AppError::new(crate::idioma::escolhe(format!(
-                        "o rclone encerrou durante a inicialização ({status})"
-                    ), format!(
-                        "rclone exited during startup ({status})"
-                    ))),
-                    _ => AppError::new(
-                        crate::idioma::texto("o motor de sincronização não informou a porta. Verifique a instalação do rclone.", "the sync engine did not report its port. Check the rclone installation."),
-                    ),
-                };
-                let _ = child.start_kill();
-                return Err(erro);
+        let prontidao = async {
+            let port = match tokio::time::timeout(Duration::from_secs(10), porta_lida).await {
+                Ok(Ok(port)) => port,
+                // Remetente largado: o stderr fechou sem a linha (o rclone saiu ou
+                // não é uma versão que a imprime).
+                Ok(Err(_)) => {
+                    let erro = match child.try_wait() {
+                        Ok(Some(status)) => AppError::new(crate::idioma::escolhe(format!(
+                            "o rclone encerrou durante a inicialização ({status})"
+                        ), format!(
+                            "rclone exited during startup ({status})"
+                        ))),
+                        _ => AppError::new(
+                            crate::idioma::texto("o motor de sincronização não informou a porta. Verifique a instalação do rclone.", "the sync engine did not report its port. Check the rclone installation."),
+                        ),
+                    };
+                    let _ = child.start_kill();
+                    return Err(erro);
+                }
+                Err(_) => {
+                    let _ = child.start_kill();
+                    return Err(AppError::new(crate::idioma::texto(
+                        "o motor de sincronização não respondeu. Verifique a instalação do rclone.",
+                        "the sync engine did not respond. Check the rclone installation.",
+                    )));
+                }
+            };
+
+            let mut ready = false;
+            for _ in 0..40 {
+                let resposta = self
+                    .call_at(
+                        port,
+                        &usuario,
+                        &senha,
+                        "core/version",
+                        json!({}),
+                        Duration::from_secs(2),
+                    )
+                    .await;
+                // O processo tem de estar vivo *e* a resposta tem de ser do rclone:
+                // outro serviço que atenda na porta não conta como pronto.
+                if let Ok(Some(status)) = child.try_wait() {
+                    return Err(AppError::new(crate::idioma::escolhe(
+                        format!("o rclone encerrou durante a inicialização ({status})"),
+                        format!("rclone exited during startup ({status})"),
+                    )));
+                }
+                if resposta.is_ok_and(|versao| resposta_de_versao_valida(&versao)) {
+                    ready = true;
+                    break;
+                }
+                sleep(Duration::from_millis(250)).await;
             }
-            Err(_) => {
+
+            if !ready {
                 let _ = child.start_kill();
                 return Err(AppError::new(crate::idioma::texto(
                     "o motor de sincronização não respondeu. Verifique a instalação do rclone.",
                     "the sync engine did not respond. Check the rclone installation.",
                 )));
             }
+            Ok(port)
         };
-
-        let mut ready = false;
-        for _ in 0..40 {
-            let resposta = self
-                .call_at(
-                    port,
-                    &usuario,
-                    &senha,
-                    "core/version",
-                    json!({}),
-                    Duration::from_secs(2),
-                )
-                .await;
-            // O processo tem de estar vivo *e* a resposta tem de ser do rclone:
-            // outro serviço que atenda na porta não conta como pronto.
-            if let Ok(Some(status)) = child.try_wait() {
-                return Err(AppError::new(crate::idioma::escolhe(
-                    format!("o rclone encerrou durante a inicialização ({status})"),
-                    format!("rclone exited during startup ({status})"),
-                )));
+        // `biased`: com prontidão e encerramento ambos prontos, vence o
+        // encerramento; e a marca é reconferida antes de publicar o daemon.
+        let resultado = tokio::select! {
+            biased;
+            _ = &mut encerramento => None,
+            resultado = prontidao => Some(resultado),
+        };
+        let port = match resultado
+            .filter(|_| !self.inner.encerrando.load(Ordering::SeqCst))
+            .unwrap_or_else(|| {
+                Err(AppError::new(crate::idioma::texto(
+                    "o app está fechando",
+                    "the app is closing",
+                )))
+            }) {
+            Ok(port) => port,
+            Err(erro) => {
+                let _ = child.start_kill();
+                return Err(erro);
             }
-            if resposta.is_ok_and(|versao| resposta_de_versao_valida(&versao)) {
-                ready = true;
-                break;
-            }
-            sleep(Duration::from_millis(250)).await;
-        }
-
-        if !ready {
-            let _ = child.start_kill();
-            return Err(AppError::new(crate::idioma::texto(
-                "o motor de sincronização não respondeu. Verifique a instalação do rclone.",
-                "the sync engine did not respond. Check the rclone installation.",
-            )));
-        }
+        };
 
         self.inner.geracao.fetch_add(1, Ordering::SeqCst);
         *guard = Some(Daemon {
@@ -400,8 +448,41 @@ impl Rclone {
     }
 
     pub async fn call(&self, method: &str, params: Value, timeout: Duration) -> AppResult<Value> {
+        self.call_em(None, method, params, timeout).await
+    }
+
+    /// `call` que só fala com o daemon da `geracao` esperada. Os ids de tarefa
+    /// recomeçam a cada daemon: parar ou consultar a tarefa 3 de um daemon que
+    /// já morreu atingiria a tarefa 3 do novo. A geração é conferida sob a
+    /// mesma trava em que `ensure` a incrementa.
+    pub async fn call_na_geracao(
+        &self,
+        geracao: u64,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> AppResult<Value> {
+        self.call_em(Some(geracao), method, params, timeout).await
+    }
+
+    async fn call_em(
+        &self,
+        geracao: Option<u64>,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> AppResult<Value> {
         let atual = {
             let guard = self.inner.daemon.lock().await;
+            if geracao.is_some_and(|g| g != self.geracao()) {
+                return Err(AppError::com_codigo(
+                    OUTRA_GERACAO,
+                    crate::idioma::texto(
+                        "o motor de sincronização foi reiniciado; a tarefa era do anterior",
+                        "the sync engine was restarted; the job belonged to the previous one",
+                    ),
+                ));
+            }
             guard
                 .as_ref()
                 .map(|daemon| (daemon.port, daemon.credenciais()))
@@ -435,10 +516,14 @@ impl Rclone {
             .timeout(timeout)
             .json(&params)
             .send()
-            .await?;
+            .await
+            .map_err(|erro| erro_de_envio(method, erro))?;
 
         let status = response.status();
-        let body = response.text().await?;
+        let body = response
+            .text()
+            .await
+            .map_err(|erro| erro_de_envio(method, erro))?;
         if !status.is_success() {
             // Nunca repetir o corpo cru: numa falha de `config/create` o rclone
             // ecoa em `input` os parâmetros recebidos (senha, `client_secret`,
@@ -865,6 +950,28 @@ mod tests {
     /// Com o rclone real: `stop_gracioso` encerra pelo `core/quit` dentro do
     /// prazo e cada daemon novo ganha uma geração nova.
     #[tokio::test]
+    async fn encerrar_interrompe_a_subida_e_impede_outra() {
+        if Rclone::find_binary().is_none() {
+            eprintln!("rclone ausente: pulando o teste de integração");
+            return;
+        }
+        let rclone = Rclone::new();
+        // `ensure` cede na espera da porta; o encerramento chega no meio dela.
+        let (subida, ()) = tokio::join!(rclone.ensure(), async {
+            tokio::task::yield_now().await;
+            rclone.encerrar();
+        });
+        assert!(subida.is_err(), "a subida não foi interrompida");
+        assert_eq!(rclone.geracao(), 0);
+        assert!(!rclone.is_running().await);
+        // A trava ficou livre na hora, e nenhuma subida nova começa.
+        let inicio = std::time::Instant::now();
+        assert!(rclone.ensure().await.is_err());
+        rclone.stop_gracioso(Duration::from_secs(1)).await;
+        assert!(inicio.elapsed() < Duration::from_secs(1));
+    }
+
+    #[tokio::test]
     async fn parada_graciosa_e_geracao() {
         if Rclone::find_binary().is_none() {
             eprintln!("rclone ausente: pulando o teste de integração");
@@ -889,6 +996,16 @@ mod tests {
 
         rclone.ensure().await.expect("segundo daemon");
         assert_eq!(rclone.geracao(), 2);
+        // Chamada amarrada ao daemon anterior: recusada, sem chegar ao novo.
+        let erro = rclone
+            .call_na_geracao(1, "core/version", json!({}), Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert_eq!(erro.code.as_deref(), Some(super::OUTRA_GERACAO));
+        assert!(rclone
+            .call_na_geracao(2, "core/version", json!({}), Duration::from_secs(5))
+            .await
+            .is_ok());
         rclone.stop().await;
     }
 
@@ -933,5 +1050,89 @@ mod tests {
         );
 
         rclone.stop().await;
+    }
+}
+
+/// Código do erro de `call_na_geracao` quando o daemon já é outro: a tarefa
+/// morreu com o daemon dela. Código, não texto: o texto segue o idioma.
+pub(crate) const OUTRA_GERACAO: &str = "outra_geracao";
+
+/// Falha ao enviar uma chamada RC ou ler a resposta. Só a listagem ganha "operation timed out"
+/// (transitório em `retry`): o prazo de um `sync/bisync` é estado incerto (a
+/// rodada pode ter começado sem registro) e não pode virar nova tentativa, que
+/// limparia a trava `.lck` de uma rodada viva.
+fn erro_de_envio(method: &str, erro: reqwest::Error) -> AppError {
+    if erro.is_timeout() && method == "operations/list" {
+        return AppError::new(format!("operation timed out: {erro}"));
+    }
+    erro.into()
+}
+
+#[cfg(test)]
+mod testes_do_erro_de_envio {
+    use std::time::Duration;
+
+    async fn erro_de_prazo() -> reqwest::Error {
+        // Aceita a conexão (backlog do SO) e nunca responde.
+        let ouvinte = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let porta = ouvinte.local_addr().unwrap().port();
+        let erro = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{porta}/x"))
+            .timeout(Duration::from_millis(100))
+            .send()
+            .await
+            .unwrap_err();
+        drop(ouvinte);
+        assert!(erro.is_timeout());
+        erro
+    }
+
+    #[tokio::test]
+    async fn prazo_no_meio_do_corpo_da_listagem_e_transitorio() {
+        use tokio::io::AsyncWriteExt;
+        // Cabeçalhos chegam, o corpo trava no meio.
+        let ouvinte = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let porta = ouvinte.local_addr().unwrap().port();
+        let servidor = tokio::spawn(async move {
+            let (mut conexao, _) = ouvinte.accept().await.unwrap();
+            let mut pedido = [0u8; 1024];
+            let _ = tokio::io::AsyncReadExt::read(&mut conexao, &mut pedido).await;
+            conexao
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{\"list\":")
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+        let resposta = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{porta}/operations/list"))
+            .timeout(Duration::from_millis(300))
+            .send()
+            .await
+            .expect("cabeçalhos chegaram");
+        let erro = resposta.text().await.unwrap_err();
+        assert!(erro.is_timeout());
+        let erro = super::erro_de_envio("operations/list", erro);
+        assert!(
+            crate::retry::is_transient(&erro.message),
+            "{}",
+            erro.message
+        );
+        servidor.abort();
+    }
+
+    #[tokio::test]
+    async fn prazo_da_listagem_e_transitorio_e_o_do_bisync_nao() {
+        let lista = super::erro_de_envio("operations/list", erro_de_prazo().await);
+        assert!(
+            crate::retry::is_transient(&lista.message),
+            "{}",
+            lista.message
+        );
+        let bisync = super::erro_de_envio("sync/bisync", erro_de_prazo().await);
+        assert!(
+            !crate::retry::is_transient(&bisync.message),
+            "{}",
+            bisync.message
+        );
     }
 }

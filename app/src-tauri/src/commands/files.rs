@@ -378,9 +378,12 @@ async fn ler_stat(state: &AppState, fs: &str, remote: &str) -> Option<Value> {
     resposta.get("item").filter(|item| !item.is_null()).cloned()
 }
 
-/// O original continua igual à cópia de segurança? Mesmo tamanho e, se houver
-/// um hash em comum, mesmo hash; sem hash, mesma data de modificação. Faltando
-/// qualquer um dos dois, ou na dúvida, não.
+/// O original continua igual à cópia de segurança? Mesmo tamanho e pelo menos
+/// um hash do mesmo algoritmo, não vazio, presente nos dois lados — e todos os
+/// algoritmos em comum iguais. Os dois stats vêm do mesmo remoto, então os
+/// nomes dos hashes coincidem (Drive md5/sha1/sha256, OneDrive quickxor,
+/// Dropbox dropbox, WebDAV sha1/md5 quando o servidor expõe). Tamanho e data
+/// iguais não provam nada: sem hash comparável, a cópia fica.
 pub(crate) fn original_igual_a_copia(original: Option<&Value>, copia: Option<&Value>) -> bool {
     let (Some(original), Some(copia)) = (original, copia) else {
         return false;
@@ -394,27 +397,21 @@ pub(crate) fn original_igual_a_copia(original: Option<&Value>, copia: Option<&Va
         (Some(a), Some(b)) if a == b && a >= 0 => {}
         _ => return false,
     }
-    let hashes = |item: &Value| item.get("Hashes").and_then(Value::as_object).cloned();
-    if let (Some(a), Some(b)) = (hashes(original), hashes(copia)) {
-        let comuns: Vec<_> = a
-            .iter()
-            .filter_map(|(tipo, valor)| {
-                let outro = b.get(tipo)?.as_str()?;
-                let valor = valor.as_str()?;
-                (!valor.is_empty() && !outro.is_empty()).then_some(valor == outro)
-            })
-            .collect();
-        if !comuns.is_empty() {
-            return comuns.iter().all(|&igual| igual);
-        }
-    }
-    match (
-        original.get("ModTime").and_then(Value::as_str),
-        copia.get("ModTime").and_then(Value::as_str),
-    ) {
-        (Some(a), Some(b)) => a == b,
-        _ => false,
-    }
+    let (Some(a), Some(b)) = (
+        original.get("Hashes").and_then(Value::as_object),
+        copia.get("Hashes").and_then(Value::as_object),
+    ) else {
+        return false;
+    };
+    let comuns: Vec<bool> = a
+        .iter()
+        .filter_map(|(tipo, valor)| {
+            let outro = b.get(tipo)?.as_str()?;
+            let valor = valor.as_str()?;
+            (!valor.is_empty() && !outro.is_empty()).then_some(valor == outro)
+        })
+        .collect();
+    !comuns.is_empty() && comuns.iter().all(|&igual| igual)
 }
 
 /// Onde fica, dentro da conta, a cópia de segurança de um envio que
@@ -525,6 +522,7 @@ pub async fn upload_file(
     local_path: String,
     overwrite: Option<bool>,
 ) -> AppResult<String> {
+    let _transferencia = crate::state::Transferencia::comecar(&state).await?;
     require_account(&state, &account).await?;
 
     let source = PathBuf::from(&local_path);
@@ -743,6 +741,7 @@ pub async fn download_file(
     remote_path: String,
     local_dir: String,
 ) -> AppResult<String> {
+    let _transferencia = crate::state::Transferencia::comecar(&state).await?;
     require_account(&state, &account).await?;
     let (parent, name) = split_remote(&remote_path)?;
 
@@ -770,7 +769,11 @@ pub async fn download_file(
     reservar_pastas(&state, &cobertos).await?;
     let resultado: AppResult<()> = async {
         state.rclone.ensure().await?;
-        state
+        // Baixa para um nome temporário nosso e só no fim põe no lugar sem
+        // substituir: outro processo pode criar `target` durante o download, e
+        // o rclone (que grava `.partial` e renomeia) o sobrescreveria.
+        let (tmp, tmp_nome) = reservar_temporario(&target_dir)?;
+        let copia = state
             .rclone
             .call(
                 "operations/copyfile",
@@ -778,12 +781,17 @@ pub async fn download_file(
                     "srcFs": remote_fs(&account, &parent),
                     "srcRemote": name,
                     "dstFs": local_dir,
-                    "dstRemote": name
+                    "dstRemote": tmp_nome
                 }),
                 Duration::from_secs(3600),
             )
-            .await?;
-        Ok(())
+            .await;
+        if let Err(erro) = copia {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(erro);
+        }
+        // O front não tem fluxo de sobrescrita no download: nunca substitui.
+        finalizar_download(&tmp, &target, false)
     }
     .await;
     liberar_pastas(&state, &cobertos).await;
@@ -803,6 +811,147 @@ pub async fn download_file(
         .await;
     let _ = app.emit("sync://changed", ());
     Ok(target.to_string_lossy().to_string())
+}
+
+fn erro_de_disco(caminho: &Path, erro: std::io::Error) -> AppError {
+    AppError::new(crate::idioma::escolhe(
+        format!("não foi possível gravar {}: {erro}", caminho.display()),
+        format!("could not write {}: {erro}", caminho.display()),
+    ))
+}
+
+/// Cria, vazio e com `create_new` (nunca colide), o arquivo oculto
+/// `.brisasync-<aleatório>.tmp` na pasta do destino, que recebe o
+/// download. Devolve o caminho e o nome.
+fn reservar_temporario(pasta: &Path) -> AppResult<(PathBuf, String)> {
+    loop {
+        let mut sorteio = [0u8; 8];
+        getrandom::fill(&mut sorteio)
+            .map_err(|erro| erro_de_disco(pasta, std::io::Error::other(erro.to_string())))?;
+        // Não depende do nome original: um nome longo + sufixo passaria de 255 bytes.
+        let tmp_nome = format!(".brisasync-{:016x}.tmp", u64::from_le_bytes(sorteio));
+        let tmp = pasta.join(&tmp_nome);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
+            Ok(_) => return Ok((tmp, tmp_nome)),
+            Err(erro) if erro.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(erro) => return Err(erro_de_disco(&tmp, erro)),
+        }
+    }
+}
+
+/// Põe o download (`tmp`, na mesma pasta) em `dest` e apaga `tmp` em qualquer
+/// caso. Sem `substituir`, nunca troca um arquivo que apareceu nesse meio
+/// tempo: `hard_link` falha com `AlreadyExists` de forma atômica (Linux, NTFS);
+/// onde não há hard link (FAT/exFAT, alguns FS de rede), `create_new` + cópia.
+/// Com `substituir`, `rename` (no Windows, MoveFileEx com REPLACE_EXISTING).
+/// Destino que não é arquivo comum (pasta, link simbólico) é sempre recusado:
+/// trocar um link redirecionaria o que o usuário apontou para outro lugar.
+pub(crate) fn finalizar_download(tmp: &Path, dest: &Path, substituir: bool) -> AppResult<()> {
+    let resultado = colocar_no_lugar(tmp, dest, substituir);
+    // Depois de `rename` o tmp já não existe; nos outros casos sai aqui.
+    let _ = std::fs::remove_file(tmp);
+    resultado
+}
+
+/// `dest` ainda é o arquivo aberto em `arquivo` (mesmo dispositivo e inode)?
+#[cfg(unix)]
+fn ainda_e_nosso(arquivo: &std::fs::File, dest: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    match (arquivo.metadata(), std::fs::symlink_metadata(dest)) {
+        (Ok(nosso), Ok(atual)) => nosso.dev() == atual.dev() && nosso.ino() == atual.ino(),
+        _ => false,
+    }
+}
+
+/// shortcut: fora do Unix não há como conferir a identidade sem API própria
+/// (`GetFileInformationByHandle`); não apaga e o erro pede para conferir.
+#[cfg(not(unix))]
+fn ainda_e_nosso(_arquivo: &std::fs::File, _dest: &Path) -> bool {
+    false
+}
+
+fn colocar_no_lugar(tmp: &Path, dest: &Path, substituir: bool) -> AppResult<()> {
+    let apareceu = || {
+        AppError::new(crate::idioma::escolhe(
+            format!(
+                "o arquivo {} apareceu durante o download; nada foi substituído",
+                dest.display()
+            ),
+            format!(
+                "the file {} appeared during the download; nothing was replaced",
+                dest.display()
+            ),
+        ))
+    };
+    match std::fs::symlink_metadata(dest) {
+        Ok(meta) if !meta.file_type().is_file() => {
+            return Err(AppError::new(crate::idioma::escolhe(
+                format!(
+                    "{} não é um arquivo comum (pasta ou atalho); nada foi substituído",
+                    dest.display()
+                ),
+                format!(
+                    "{} is not a regular file (folder or link); nothing was replaced",
+                    dest.display()
+                ),
+            )))
+        }
+        Ok(_) if !substituir => return Err(apareceu()),
+        Ok(_) => {}
+        Err(erro) if erro.kind() == std::io::ErrorKind::NotFound => {}
+        Err(erro) => return Err(erro_de_disco(dest, erro)),
+    }
+    if substituir {
+        return std::fs::rename(tmp, dest).map_err(|erro| erro_de_disco(dest, erro));
+    }
+    match std::fs::hard_link(tmp, dest) {
+        Ok(()) => return Ok(()),
+        Err(erro) if erro.kind() == std::io::ErrorKind::AlreadyExists => return Err(apareceu()),
+        Err(_) => {} // sem suporte a hard link: segue pela cópia
+    }
+    let mut saida = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dest)
+    {
+        Ok(arquivo) => arquivo,
+        Err(erro) if erro.kind() == std::io::ErrorKind::AlreadyExists => return Err(apareceu()),
+        Err(erro) => return Err(erro_de_disco(dest, erro)),
+    };
+    let copia = std::fs::File::open(tmp)
+        .and_then(|mut entrada| std::io::copy(&mut entrada, &mut saida))
+        .and_then(|_| saida.sync_all());
+    if let Err(erro) = copia {
+        // `dest` foi criado por nós agora: pela metade não serve a ninguém.
+        // shortcut: em FS sem hard link (FAT/exFAT) o nome final aparece antes
+        // da cópia terminar; publicação atômica sem substituir exigiria
+        // `renameat2`/`MoveFileEx` próprios (dependência nova).
+        // Só apaga se o nome ainda é o arquivo que criamos: outro programa pode
+        // ter movido o nosso e posto um dele no lugar durante a cópia.
+        if !ainda_e_nosso(&saida, dest) {
+            return Err(erro_de_disco(dest, erro));
+        }
+        drop(saida);
+        if let Err(limpeza) = std::fs::remove_file(dest) {
+            // Não some calado: o arquivo incompleto impediria nova tentativa.
+            return Err(AppError::new(crate::idioma::escolhe(
+                format!(
+                    "o download falhou ({erro}) e o arquivo incompleto {} não pôde ser removido ({limpeza}); apague-o antes de tentar de novo",
+                    dest.display()
+                ),
+                format!(
+                    "the download failed ({erro}) and the incomplete file {} could not be removed ({limpeza}); delete it before trying again",
+                    dest.display()
+                ),
+            )));
+        }
+        return Err(erro_de_disco(dest, erro));
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1669,6 +1818,21 @@ pub async fn empty_trash(state: State<'_, AppState>) -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn ainda_e_nosso_nao_reconhece_arquivo_posto_no_lugar() {
+        let dir = std::env::temp_dir().join(format!("brisasync-nosso-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("a.txt");
+        let nosso = std::fs::File::create(&dest).unwrap();
+        assert!(ainda_e_nosso(&nosso, &dest));
+        // Outro programa move o nosso e salva um arquivo dele no mesmo nome.
+        std::fs::rename(&dest, dir.join("movido.txt")).unwrap();
+        std::fs::write(&dest, b"do outro").unwrap();
+        assert!(!ainda_e_nosso(&nosso, &dest));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     use std::collections::HashMap;
 
     #[test]
@@ -2286,25 +2450,122 @@ mod testes_da_copia_de_seguranca {
             Some(&item(10, "abc", "2026-05-05T00:00:00Z")),
             Some(&copia)
         ));
-        // Sem hash em comum, vale a data; sem data, fica.
-        let sem_hash = |mod_time: Option<&str>| {
-            let mut v = json!({"IsDir": false, "Size": 10});
-            if let Some(m) = mod_time {
-                v["ModTime"] = json!(m);
-            }
-            v
-        };
+        // Tamanho e data iguais não bastam: sem hash do mesmo algoritmo dos
+        // dois lados (provedor sem hash, hash vazio, algoritmos diferentes), fica.
+        let com = |hashes: serde_json::Value| json!({"IsDir": false, "Size": 10, "ModTime": "t1", "Hashes": hashes});
+        assert!(!original_igual_a_copia(
+            Some(&com(json!({}))),
+            Some(&com(json!({})))
+        ));
+        let sem_hashes = json!({"IsDir": false, "Size": 10, "ModTime": "t1"});
+        assert!(!original_igual_a_copia(
+            Some(&sem_hashes),
+            Some(&sem_hashes)
+        ));
+        // Mesmo tamanho e data, hashes diferentes.
+        assert!(!original_igual_a_copia(
+            Some(&com(json!({"md5": "a"}))),
+            Some(&com(json!({"md5": "b"})))
+        ));
+        // Algoritmos diferentes nunca se comparam.
+        assert!(!original_igual_a_copia(
+            Some(&com(json!({"md5": "a"}))),
+            Some(&com(json!({"sha1": "a"})))
+        ));
+        // Hash vazio não conta.
+        assert!(!original_igual_a_copia(
+            Some(&com(json!({"md5": ""}))),
+            Some(&com(json!({"md5": ""})))
+        ));
+        // Um algoritmo em comum igual basta (OneDrive: quickxor).
         assert!(original_igual_a_copia(
-            Some(&sem_hash(Some("t1"))),
-            Some(&sem_hash(Some("t1")))
+            Some(&com(json!({"quickxor": "q", "sha1": ""}))),
+            Some(&com(json!({"quickxor": "q"})))
         ));
-        assert!(!original_igual_a_copia(
-            Some(&sem_hash(Some("t1"))),
-            Some(&sem_hash(Some("t2")))
+    }
+}
+
+#[cfg(test)]
+mod testes_da_finalizacao_do_download {
+
+    use super::finalizar_download;
+    use std::path::PathBuf;
+
+    fn pasta(nome: &str) -> PathBuf {
+        let mut sorteio = [0u8; 8];
+        getrandom::fill(&mut sorteio).unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "brisasync-finalizar-{nome}-{}",
+            u64::from_le_bytes(sorteio)
         ));
-        assert!(!original_igual_a_copia(
-            Some(&sem_hash(None)),
-            Some(&sem_hash(None))
-        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn caminho_feliz_poe_o_arquivo_no_lugar() {
+        let dir = pasta("feliz");
+        let (tmp, dest) = (dir.join(".a.tmp"), dir.join("a.txt"));
+        std::fs::write(&tmp, b"novo").unwrap();
+        finalizar_download(&tmp, &dest, false).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"novo");
+        assert!(!tmp.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn destino_criado_durante_o_download_nao_e_sobrescrito() {
+        let dir = pasta("concorrente");
+        let (tmp, dest) = (dir.join(".a.tmp"), dir.join("a.txt"));
+        std::fs::write(&tmp, b"baixado").unwrap();
+        std::fs::write(&dest, b"do outro processo").unwrap();
+        assert!(finalizar_download(&tmp, &dest, false).is_err());
+        assert_eq!(std::fs::read(&dest).unwrap(), b"do outro processo");
+        assert!(!tmp.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sobrescrita_autorizada_substitui() {
+        let dir = pasta("substitui");
+        let (tmp, dest) = (dir.join(".a.tmp"), dir.join("a.txt"));
+        std::fs::write(&tmp, b"novo").unwrap();
+        std::fs::write(&dest, b"velho").unwrap();
+        finalizar_download(&tmp, &dest, true).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"novo");
+        assert!(!tmp.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn destino_link_simbolico_e_recusado() {
+        let dir = pasta("link");
+        let (tmp, dest, alvo) = (dir.join(".a.tmp"), dir.join("a.txt"), dir.join("alvo"));
+        std::fs::write(&tmp, b"novo").unwrap();
+        std::fs::write(&alvo, b"alvo").unwrap();
+        std::os::unix::fs::symlink(&alvo, &dest).unwrap();
+        for substituir in [false, true] {
+            assert!(finalizar_download(&tmp, &dest, substituir).is_err());
+        }
+        assert_eq!(std::fs::read(&alvo).unwrap(), b"alvo");
+        assert!(std::fs::symlink_metadata(&dest)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(!tmp.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn destino_pasta_e_recusado() {
+        let dir = pasta("pasta");
+        let (tmp, dest) = (dir.join(".a.tmp"), dir.join("a"));
+        std::fs::write(&tmp, b"novo").unwrap();
+        std::fs::create_dir(&dest).unwrap();
+        assert!(finalizar_download(&tmp, &dest, true).is_err());
+        assert!(dest.is_dir());
+        assert!(!tmp.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
