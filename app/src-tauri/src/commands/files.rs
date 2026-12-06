@@ -958,16 +958,19 @@ fn ainda_e_nosso(_arquivo: &std::fs::File, _dest: &Path) -> bool {
 
 fn colocar_no_lugar(tmp: &Path, dest: &Path, substituir: bool) -> AppResult<()> {
     let apareceu = || {
-        AppError::new(crate::idioma::escolhe(
-            format!(
-                "o arquivo {} apareceu durante o download; nada foi substituído",
-                dest.display()
+        AppError::com_codigo(
+            "destino_apareceu",
+            crate::idioma::escolhe(
+                format!(
+                    "o arquivo {} apareceu durante o download; nada foi substituído",
+                    dest.display()
+                ),
+                format!(
+                    "the file {} appeared during the download; nothing was replaced",
+                    dest.display()
+                ),
             ),
-            format!(
-                "the file {} appeared during the download; nothing was replaced",
-                dest.display()
-            ),
-        ))
+        )
     };
     match std::fs::symlink_metadata(dest) {
         Ok(meta) if !meta.file_type().is_file() => {
@@ -1815,17 +1818,24 @@ fn restaurar_da_lixeira(lixeira: &Path, id: &str, destino: &Path) -> AppResult<P
                 "invalid file name",
             ))
         })?;
-    let target = unique_path(destino, &file_name)?;
-    if std::fs::rename(&candidate, &target).is_err() {
-        std::fs::copy(&candidate, &target).map_err(|e| {
-            AppError::new(crate::idioma::escolhe(
-                format!("não foi possível restaurar: {e}"),
-                format!("could not restore: {e}"),
-            ))
-        })?;
-        let _ = std::fs::remove_file(&candidate);
+    // Nunca sobrescreve: se outro programa criar o nome entre a escolha e a
+    // colocação, tenta o próximo. O item só sai da lixeira depois do `Ok`;
+    // qualquer outro erro (cópia entre discos que falhou) o deixa onde está.
+    for _ in 0..5 {
+        let target = unique_path(destino, &file_name)?;
+        match colocar_no_lugar(&candidate, &target, false) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&candidate);
+                return Ok(target);
+            }
+            Err(erro) if erro.code.as_deref() == Some("destino_apareceu") => {}
+            Err(erro) => return Err(erro),
+        }
     }
-    Ok(target)
+    Err(AppError::new(crate::idioma::texto(
+        "não foi possível achar um nome livre para restaurar",
+        "could not find a free name to restore to",
+    )))
 }
 
 #[tauri::command]
@@ -1837,10 +1847,17 @@ pub async fn restore_trash_item(
     let guarda = state.lixeira_trava.lock().await;
     let lixeira = state.dir.join("lixeira");
     let item = id.clone();
-    let target = em_segundo_plano(move || {
+    // Restaurar para dentro de uma pasta sincronizada com o bisync rodando:
+    // a rodada podia ver o arquivo pela metade.
+    let cobertos =
+        perfis_que_cobrem_local(&state.profiles.lock().await, Path::new(&destination_dir));
+    reservar_pastas(&state, &cobertos).await?;
+    let resultado = em_segundo_plano(move || {
         restaurar_da_lixeira(&lixeira, &item, Path::new(&destination_dir))
     })
-    .await?;
+    .await;
+    liberar_pastas(&state, &cobertos).await;
+    let target = resultado?;
     // O arquivo já voltou; um índice que não deu para gravar só deixa uma
     // entrada velha, que a próxima listagem limpa.
     let _ = atualizar_indice(&state, &guarda, move |indice| {
@@ -2655,7 +2672,7 @@ mod testes_da_copia_de_seguranca {
 #[cfg(test)]
 mod testes_da_finalizacao_do_download {
 
-    use super::finalizar_download;
+    use super::{colocar_no_lugar, finalizar_download, restaurar_da_lixeira};
     use std::path::PathBuf;
 
     fn pasta(nome: &str) -> PathBuf {
@@ -2689,6 +2706,38 @@ mod testes_da_finalizacao_do_download {
         assert!(finalizar_download(&tmp, &dest, false).is_err());
         assert_eq!(std::fs::read(&dest).unwrap(), b"do outro processo");
         assert!(!tmp.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restaurar_nao_troca_arquivo_existente_e_mantem_item() {
+        let dir = pasta("restaura");
+        let (lixeira, destino) = (dir.join("lixeira"), dir.join("destino"));
+        std::fs::create_dir_all(&lixeira).unwrap();
+        std::fs::create_dir_all(&destino).unwrap();
+        std::fs::write(lixeira.join("a.txt"), "velho").unwrap();
+        std::fs::write(destino.join("a.txt"), "do usuário").unwrap();
+        let alvo = restaurar_da_lixeira(&lixeira, "a.txt", &destino).unwrap();
+        assert_eq!(alvo, destino.join("a 2.txt"));
+        assert_eq!(
+            std::fs::read_to_string(destino.join("a.txt")).unwrap(),
+            "do usuário"
+        );
+        assert_eq!(std::fs::read_to_string(&alvo).unwrap(), "velho");
+        assert!(!lixeira.join("a.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn colocar_no_lugar_sem_substituir_da_codigo_destino_apareceu() {
+        let dir = pasta("codigo");
+        let (origem, destino) = (dir.join("o.txt"), dir.join("d.txt"));
+        std::fs::write(&origem, "velho").unwrap();
+        std::fs::write(&destino, "do usuário").unwrap();
+        let erro = colocar_no_lugar(&origem, &destino, false).unwrap_err();
+        assert_eq!(erro.code.as_deref(), Some("destino_apareceu"));
+        assert!(origem.exists());
+        assert_eq!(std::fs::read_to_string(&destino).unwrap(), "do usuário");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
