@@ -431,3 +431,17 @@ O Codex deu como **CORRIGIDOS** quatro itens: o retorno da busca assim que acha 
 - A2: com a admissão presa por 5 s, a saída pula a parada graciosa das tarefas. B2 (o rclone sobrevivendo ao app) segue como **suspeita** não confirmada; pede um teste prático de fechamento com a rc.2 instalada, não código.
 
 Verificação: `cargo fmt --check` e `clippy -D warnings` limpos; `cargo test` 353 ok / 0 falhas / 3 ignorados; nenhum `rclone rcd` restante depois da suíte. O front não mudou desde a seção 18 (`tsc`, vitest 95/95, `i18n:check` e o build ok). Sem commit.
+
+## 20. Correções das auditorias da rc.2 e preparação da 1.2.0-rc.3 (2026-12-06)
+
+As 16 falhas das duas auditorias somente leitura da rc.2 (A1–A16, plano `superpowers/plans/2026-12-06-correcoes-auditorias-rc2.md`) foram corrigidas, cada uma com revisão própria, e o branch inteiro passou por uma revisão final. Ficaram registrados como aceitos, sem correção: rodada em `rodada_incerta` invisível para pausa/parar/atualização (a trava `.lck` protege a pasta), tarefa de tamanho que adia a limpeza de travas velhas (até 300 s), restauração entre discos sem permissões e data originais (comportamento antigo) e `rodada_incerta` mostrada como erro genérico da pasta.
+
+Preparação feita localmente, sem commit, tag, push nem publicação:
+- Versão `1.2.0-rc.3` em `app/package.json`, `app/package-lock.json`, `app/src-tauri/Cargo.toml`, `Cargo.lock` e `tauri.conf.json`.
+- Entrada `1.2.0-rc.3` no metainfo do Flatpak (`appstreamcli validate` ok).
+- Teste de atualização rc.2 → rc.3 em `comparacao_de_versao_ignora_prefixo_e_complemento`.
+- Verificação: fmt/clippy limpos, `cargo test` 372 ok / 3 ignorados, `tsc`, vitest 101/101, i18n e build ok.
+
+Ficam para depois da publicação: `packaging/arch/PKGBUILD` (`_tag`, `pkgver=1.2.0rc3`, `sha256` do `.deb`) e o site (`site/src/lib/release.ts`, `release.test.ts` e o `docs/` gerado).
+
+Pendências antes de publicar: build real do Flatpak (as credenciais OAuth agora entram por `oauth.env`; não foi possível testar aqui) e o teste manual da Tarefa 15 do plano.

@@ -1,6 +1,6 @@
 [package]
 name = "brisasync"
-version = "1.2.0-rc.2"
+version = "1.2.0-rc.3"
 description = "Sincronização visual de Google Drive, OneDrive, Dropbox e Nextcloud"
 authors = ["BrisaSync contributors"]
 license = "MIT"

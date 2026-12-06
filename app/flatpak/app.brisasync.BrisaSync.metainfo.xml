@@ -68,6 +68,23 @@
   </screenshots>
 
   <releases>
+    <release version="1.2.0-rc.3" date="2026-12-06" type="development">
+      <description>
+        <p>Terceira versão candidata (Release Candidate): correções de mais duas auditorias independentes, com foco em não perder nem sobrescrever arquivos.</p>
+        <ul>
+          <li>Uma sincronização que o motor não confirmou não derruba mais o motor enquanto há envios, downloads ou outras pastas sincronizando.</li>
+          <li>Envios pela aba Arquivos nunca substituem um arquivo que apareceu na nuvem durante a transferência.</li>
+          <li>Restaurar da lixeira nunca substitui um arquivo existente e espera a pasta terminar de sincronizar.</li>
+          <li>Arquivos comuns terminados em .conflict1 não aparecem mais como conflito, e o app avisa quando não conseguiu verificar parte das pastas.</li>
+          <li>Esvaziar a lixeira informa o erro quando não consegue ler a pasta, em vez de dizer que esvaziou.</li>
+          <li>O relatório de diagnóstico remove senhas e tokens das mensagens de erro e mostra a pasta pessoal como ~.</li>
+          <li>Navegar pela aba Arquivos ficou mais leve: o tamanho da pasta é calculado só para a pasta em que você parou e ignora a lixeira.</li>
+          <li>Trocar o client_id próprio exige informar o client_secret correspondente.</li>
+          <li>Remover uma conta avisa que a conexão é compartilhada com outros programas que usam o rclone.</li>
+          <li>A abertura do app e o login não ficam mais esperando tarefas lentas.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.2.0-rc.2" date="2026-12-06" type="development">
       <description>
         <p>Segunda versão candidata (Release Candidate): correções de estabilidade e segurança de dados apontadas em auditorias independentes.</p>
