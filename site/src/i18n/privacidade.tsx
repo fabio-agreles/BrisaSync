@@ -93,7 +93,7 @@ export const privacidadeDict = defineDict(
 
     diag_h: "Relatório de diagnóstico",
     diag_p: (
-      <>O relatório (Ajustes → Sobre → Salvar) é gerado <B>localmente</B> e só é enviado se você mesmo enviar. Ele contém versão do app, sistema, versão do rclone, nomes das contas e das pastas, ajustes e os últimos erros — nunca senhas, tokens ou o <C>client_secret</C> do OAuth.</>
+      <>O relatório (Ajustes → Sobre → Salvar) é gerado <B>localmente</B> e só é enviado se você mesmo enviar. Ele contém versão do app, sistema, versão do rclone, nomes das contas e das pastas, ajustes e os últimos erros. O app remove dos erros as credenciais conhecidas (tokens, senhas, <C>client_secret</C>) e mostra a pasta pessoal como <C>~</C>; confira o arquivo antes de publicar.</>
     ),
 
     ret_h: "Por quanto tempo os dados ficam e como apagá-los",
@@ -201,7 +201,7 @@ export const privacidadeDict = defineDict(
 
     diag_h: "Diagnostic report",
     diag_p: (
-      <>The diagnostic report (Settings → About → Save) is generated <B>locally</B> and is only shared if you choose to send it yourself. It contains the app version, OS, rclone version, account and folder names, settings, and recent errors — never passwords, tokens, or the OAuth <C>client_secret</C>.</>
+      <>The diagnostic report (Settings → About → Save) is generated <B>locally</B> and is only shared if you choose to send it yourself. It contains the app version, OS, rclone version, account and folder names, settings, and recent errors. The app strips known credentials (tokens, passwords, <C>client_secret</C>) from errors and shows your home folder as <C>~</C>; check the file before publishing it.</>
     ),
 
     ret_h: "Data retention and deletion",

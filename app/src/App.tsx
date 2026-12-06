@@ -245,20 +245,27 @@ export default function App() {
         settingsRef.current = mergedSettings;
         setSettings(mergedSettings);
       }
-      const [auto, atividade, estado, conflitos] = await Promise.allSettled([
+      const [auto, atividade, estado] = await Promise.allSettled([
         api.autostartEnabled(),
         api.recentActivity(),
         api.syncStatus(),
-        api.scanConflicts(),
       ]);
       if (cancelled) return;
       setAutostart(auto.status === "fulfilled" ? auto.value : false);
       if (atividade.status === "fulfilled") setActivity(atividade.value);
       if (estado.status === "fulfilled") setSnapshot(estado.value);
-      setConflictCount(conflitos.status === "fulfilled" ? conflitos.value.length : 0);
       void api.accountUsage().then(setUsage).catch(() => undefined);
       void api.accountEmails().then(setEmails).catch(() => undefined);
       setInitialLoaded(true);
+      // Varredura recursiva das pastas: fora da abertura, a tela não espera por ela.
+      void api
+        .scanConflicts()
+        .then((lista) => {
+          if (!cancelled) setConflictCount(lista.length);
+        })
+        .catch(() => {
+          if (!cancelled) setConflictCount(0);
+        });
     })();
     return () => {
       cancelled = true;
@@ -281,8 +288,32 @@ export default function App() {
   const syncAllRef = useRef<(() => Promise<void>) | null>(null);
   const releituraTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const releituraPesada = useRef(false);
+  const varrendoConflitos = useRef(false);
+  const conflitosDeNovo = useRef(false);
 
   useEffect(() => {
+    let ativo = true;
+    // Uma varredura por vez: pedidos durante uma em curso viram uma só repetição.
+    const varrerConflitos = () => {
+      if (varrendoConflitos.current) {
+        conflitosDeNovo.current = true;
+        return;
+      }
+      varrendoConflitos.current = true;
+      void api
+        .scanConflicts()
+        .then((lista) => {
+          if (ativo) setConflictCount(lista.length);
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          varrendoConflitos.current = false;
+          if (conflitosDeNovo.current && ativo) {
+            conflitosDeNovo.current = false;
+            varrerConflitos();
+          }
+        });
+    };
     const disposers = [
       subscribe("sync://snapshot", (payload) => setSnapshot(payload as Snapshot)),
       // Rajadas de eventos viram uma releitura só (1 s). Sem payload (perfil
@@ -307,10 +338,7 @@ export default function App() {
           void api.listAccounts().then(setAccounts).catch(() => undefined);
           // Uma rodada pode ter acabado de criar (ou o usuário resolvido) um
           // conflito: o contador da barra lateral só era lido na abertura.
-          void api
-            .scanConflicts()
-            .then((lista) => setConflictCount(lista.length))
-            .catch(() => undefined);
+          varrerConflitos();
         }, 1000);
       }),
       subscribe("update://available", (payload) => setAtualizacao(payload as UpdateInfo)),
@@ -337,6 +365,8 @@ export default function App() {
       }),
     ];
     return () => {
+      ativo = false;
+      conflitosDeNovo.current = false;
       disposers.forEach((dispose) => dispose());
       if (releituraTimer.current !== null) clearTimeout(releituraTimer.current);
       releituraTimer.current = null;

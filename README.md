@@ -29,6 +29,7 @@ Download from [Releases](https://github.com/fabio-agreles/BrisaSync/releases/lat
 | --- | --- |
 | `BrisaSync_x.y.z_amd64.deb` | Debian, Ubuntu, Mint — `sudo apt install ./*.deb` |
 | `BrisaSync-x.y.z-1.x86_64.rpm` | Fedora, RHEL, openSUSE — `sudo dnf install ./*.rpm` |
+| `brisasync-x.y.zrcN-1-x86_64.pkg.tar.zst` | Arch, Manjaro, EndeavourOS — `sudo pacman -U ./*.pkg.tar.zst`, or build it yourself with the [`PKGBUILD`](packaging/arch/PKGBUILD) (`makepkg -si`) |
 | `BrisaSync_x.y.z_amd64.AppImage` | Any Linux, no install (uses the system WebKitGTK) |
 | `BrisaSync-vx.y.z-x86_64.flatpak` | Flatpak (`app.brisasync.BrisaSync`), sandboxed |
 | `BrisaSync_x.y.z_x64-setup.exe` | Windows 10/11 (NSIS installer, not code-signed) |
@@ -38,12 +39,13 @@ rclone ships inside every package: you don't need to install it separately.
 ## Documentation
 
 - [`app/README.md`](app/README.md) — architecture, running from source, speed decisions, and known limits.
+- [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD) — Arch Linux package recipe (repackages the release `.deb`; rclone included).
 - [`app/flatpak/README.md`](app/flatpak/README.md) — offline Flatpak build and Flathub manifest details.
 - [`PRIVACIDADE.md`](PRIVACIDADE.md) — privacy policy (English summary at the end).
 - [`SECURITY.md`](SECURITY.md) — how to report a vulnerability (never in a public issue) and what to expect.
 
 ## Status
 
-Runs on Linux (Flatpak, `.deb`, AppImage) and Windows. Known limitations: packages are not code-signed (SmartScreen warns on Windows), the AppImage does not bundle WebKitGTK, and the default Google OAuth project is unverified (capped at 100 accounts — you can use your own Google Cloud credentials in Settings → Advanced).
+Runs on Linux (Flatpak, `.deb`, `.rpm`, Arch package, AppImage) and Windows. Current version: **1.2.0-rc.1** (release candidate). Known limitations: packages are not code-signed (SmartScreen warns on Windows), the AppImage does not bundle WebKitGTK, and the default Google OAuth project is unverified (capped at 100 accounts — you can use your own Google Cloud credentials in Settings → Advanced).
 
 License: [MIT](LICENSE).

@@ -60,3 +60,24 @@ describe("Files: troca de conta com listagem lenta", () => {
     expect(screen.getByText("da-conta-b.txt")).toBeInTheDocument();
   });
 });
+
+describe("Files: tamanho da pasta adiado", () => {
+  it("navegar rápido pede o tamanho só da última pasta", async () => {
+    vi.spyOn(api, "listRemote").mockResolvedValue([]);
+    const tamanho = vi.spyOn(api, "folderSize").mockResolvedValue({ count: 0, bytes: 0, sizeless: 0 });
+    const props = {
+      accounts: [{ name: "a", provider: "drive", label: "A", clientOrigem: "brisasync" } as Account],
+      account: "a",
+      onAccount: () => {},
+      onPath: () => {},
+      onAddAccount: () => {},
+      notify: () => {},
+    };
+    const { rerender } = render(<Files {...props} path="A" />);
+    await new Promise((r) => setTimeout(r, 100));
+    rerender(<Files {...props} path="B" />);
+    await new Promise((r) => setTimeout(r, 1200));
+    expect(tamanho).toHaveBeenCalledTimes(1);
+    expect(tamanho).toHaveBeenCalledWith("a", "B");
+  });
+});

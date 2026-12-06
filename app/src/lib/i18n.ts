@@ -311,6 +311,8 @@ const EN: Record<string, string> = {
   "Sincronizar esta pasta": "Sync this folder",
   "Sincronizar {pasta}": "Sync {pasta}",
   "Remover {nome}?": "Remove {nome}?",
+  "Esta conexão fica na configuração do rclone deste computador e é compartilhada com ele: programas, scripts ou montagens que usem “{nome}” também deixam de funcionar.":
+    "This connection lives in this computer's rclone configuration and is shared with it: programs, scripts or mounts that use “{nome}” also stop working.",
   "Abrir Pastas": "Open Folders",
   "O BrisaSync apaga as credenciais desta conta do rclone neste computador. Nada é apagado na nuvem nem no disco.":
     "BrisaSync deletes this account's credentials from rclone on this computer. Nothing is deleted in the cloud or on disk.",

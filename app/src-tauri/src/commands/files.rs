@@ -16,6 +16,20 @@ use std::{
 };
 use tauri::{AppHandle, Emitter, State};
 
+/// Regras de filtro do `operations/size`: na raiz, deixa de fora a lixeira da
+/// nuvem do app e o Cofre Pessoal, como `ocultar_cofre` faz na listagem.
+pub(crate) fn filtro_do_tamanho(provider: &str, caminho: &str) -> Vec<String> {
+    if !caminho.trim_matches('/').is_empty() {
+        return Vec::new();
+    }
+    let mut regras = vec!["- /.brisasync-lixeira/**".to_string()];
+    if provider == "onedrive" {
+        regras.push("- /Personal Vault/**".into());
+        regras.push("- /Cofre Pessoal/**".into());
+    }
+    regras
+}
+
 /// Tira da listagem da raiz da conta o que a sincronização já deixa de fora: o
 /// Cofre Pessoal do OneDrive (a API bloqueia a pasta e ela só confundiria) e a
 /// lixeira da nuvem do app (`.brisasync-lixeira`), em qualquer provedor — assim
@@ -129,11 +143,22 @@ pub(super) struct ConflictSlot {
     pub(super) base: String,
     pub(super) path1: Option<String>,
     pub(super) path2: Option<String>,
+    /// Veio do sufixo antigo (`.conflictN`): só vale com os dois lados.
+    pub(super) legado: bool,
+}
+
+/// Um `.conflict1` ou `.conflict2` sozinho é só um arquivo com esse nome (o
+/// usuário apagou o outro à mão), não um conflito. O par atual (`..pathN`)
+/// vale mesmo com um lado só.
+pub(super) fn conflito_valido(slot: &ConflictSlot) -> bool {
+    !slot.legado || (slot.path1.is_some() && slot.path2.is_some())
 }
 
 async fn scan_conflicts_inner(state: &AppState) -> Vec<Conflict> {
+    let _varredura = state.varredura_conflitos.lock().await;
     let profiles = state.profiles.lock().await.clone();
     let mut conflicts = Vec::new();
+    let mut incompletas_geral: Vec<String> = Vec::new();
 
     for profile in profiles {
         // A varredura é E/S síncrona e recursiva: fora do executor async, para
@@ -141,18 +166,23 @@ async fn scan_conflicts_inner(state: &AppState) -> Vec<Conflict> {
         let local = profile.local_path.clone();
         let varrida = tokio::task::spawn_blocking(move || {
             let mut found = HashMap::<String, ConflictSlot>::new();
-            collect_conflict_files(&local, 0, &mut found);
-            found
+            let mut incompletas = Vec::new();
+            collect_conflict_files(&local, 0, &mut found, &mut incompletas);
+            let achados = found
                 .into_values()
+                .filter(conflito_valido)
                 .map(|slot| {
                     let p1 = file_meta(&slot.path1);
                     let p2 = file_meta(&slot.path2);
                     (slot, p1, p2)
                 })
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            (achados, incompletas)
         })
         .await
         .unwrap_or_default();
+        incompletas_geral.extend(varrida.1);
+        let varrida = varrida.0;
 
         for (slot, (path1_size, path1_modified), (path2_size, path2_modified)) in varrida {
             conflicts.push(Conflict {
@@ -174,8 +204,49 @@ async fn scan_conflicts_inner(state: &AppState) -> Vec<Conflict> {
         }
     }
 
+    avisar_varredura_incompleta(state, incompletas_geral).await;
     conflicts.sort_by(|left, right| left.base_name.cmp(&right.base_name));
     conflicts
+}
+
+/// Registra uma atividade quando o conjunto de pastas que a varredura não
+/// conseguiu ler muda; varreduras iguais em seguida não repetem o aviso.
+async fn avisar_varredura_incompleta(state: &AppState, mut incompletas: Vec<String>) {
+    incompletas.sort();
+    incompletas.dedup();
+    {
+        let mut anterior = state.conflitos_incompletos.lock().await;
+        if *anterior == incompletas {
+            return;
+        }
+        anterior.clone_from(&incompletas);
+    }
+    if incompletas.is_empty() {
+        return;
+    }
+    let mut detalhe = incompletas
+        .iter()
+        .take(5)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n");
+    if incompletas.len() > 5 {
+        detalhe.push_str(&crate::idioma::escolhe(
+            format!("\ne outras {}", incompletas.len() - 5),
+            format!("\nand {} more", incompletas.len() - 5),
+        ));
+    }
+    state
+        .push_activity(
+            "info",
+            crate::idioma::texto(
+                "Conflitos: parte das pastas não pôde ser verificada",
+                "Conflicts: some folders could not be checked",
+            ),
+            &detalhe,
+            None,
+        )
+        .await;
 }
 
 fn file_meta(path: &Option<String>) -> (Option<u64>, Option<u64>) {
@@ -231,14 +302,26 @@ pub(super) fn collect_conflict_files(
     dir: &str,
     depth: usize,
     found: &mut HashMap<String, ConflictSlot>,
+    incompletas: &mut Vec<String>,
 ) {
     if depth > PROFUNDIDADE_MAXIMA {
+        incompletas.push(dir.to_string());
         return;
     }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(erro) => {
+            if erro.kind() != std::io::ErrorKind::NotFound {
+                incompletas.push(dir.to_string());
+            }
+            return;
+        }
     };
-    for entry in entries.flatten() {
+    for entry in entries {
+        let Ok(entry) = entry else {
+            incompletas.push(dir.to_string());
+            continue;
+        };
         // `file_type()` não segue links. Links (a pasta sincronizada pode ter um
         // apontando para fora ou para um ancestral) são ignorados por inteiro:
         // não entram, não listam — também evita laços infinitos.
@@ -252,16 +335,17 @@ pub(super) fn collect_conflict_files(
         if tipo.is_dir() {
             let name = entry.file_name().to_string_lossy().to_string();
             if name != ".git" && name != "node_modules" {
-                collect_conflict_files(&path.to_string_lossy(), depth + 1, found);
+                collect_conflict_files(&path.to_string_lossy(), depth + 1, found, incompletas);
             }
             continue;
         }
 
         let name = entry.file_name().to_string_lossy().to_string();
         let full = path.to_string_lossy().to_string();
-        for (lado, suffix) in SUFIXOS_DE_CONFLITO
+        for (lado, suffix, legado) in SUFIXOS_DE_CONFLITO
             .iter()
-            .flat_map(|(nuvem, local)| [("nuvem", *nuvem), ("local", *local)])
+            .enumerate()
+            .flat_map(|(i, (nuvem, local))| [("nuvem", *nuvem, i > 0), ("local", *local, i > 0)])
         {
             if let Some(base) = name.strip_suffix(suffix) {
                 let key = format!("{dir}\u{0}{base}");
@@ -270,6 +354,7 @@ pub(super) fn collect_conflict_files(
                     base: base.to_string(),
                     ..Default::default()
                 });
+                slot.legado |= legado;
                 if lado == "nuvem" {
                     slot.path1 = Some(full.clone());
                 } else {
@@ -287,25 +372,121 @@ pub async fn folder_size(
     path: String,
 ) -> AppResult<FolderSize> {
     require_account(&state, &account).await?;
+    let provider = list_accounts_inner(&state)
+        .await?
+        .into_iter()
+        .find(|item| item.name == account)
+        .map(|conta| conta.provider)
+        .unwrap_or_default();
     state.rclone.ensure().await?;
 
-    let response = state
-        .rclone
-        .call(
-            "operations/size",
-            json!({ "fs": format!("{account}:"), "remote": path.trim_matches('/') }),
-            Duration::from_secs(300),
-        )
-        .await?;
-
-    Ok(FolderSize {
-        count: response.get("count").and_then(Value::as_u64).unwrap_or(0),
-        bytes: response.get("bytes").and_then(Value::as_u64).unwrap_or(0),
-        sizeless: response
-            .get("sizeless")
+    let geracao = state.rclone.geracao();
+    let jobid = {
+        // Um pedido novo cancela o anterior (a pasta já mudou na tela). O job
+        // fica fora de `state.jobs`: não é rodada de sincronização.
+        let mut em_curso = state.tamanho_em_curso.lock().await;
+        if let Some((anterior, geracao_anterior)) = em_curso.take() {
+            let _ = state
+                .rclone
+                .call_na_geracao(
+                    geracao_anterior,
+                    "job/stop",
+                    json!({ "jobid": anterior }),
+                    Duration::from_secs(10),
+                )
+                .await;
+        }
+        let resposta = state
+            .rclone
+            .call_na_geracao(
+                geracao,
+                "operations/size",
+                json!({
+                    "fs": format!("{account}:"),
+                    "remote": path.trim_matches('/'),
+                    "_async": true,
+                    "_filter": { "FilterRule": filtro_do_tamanho(&provider, &path) },
+                }),
+                Duration::from_secs(30),
+            )
+            .await?;
+        let jobid = resposta
+            .get("jobid")
             .and_then(Value::as_u64)
-            .unwrap_or(0),
-    })
+            .ok_or_else(|| {
+                AppError::new(crate::idioma::texto(
+                    "o rclone não devolveu o job do tamanho",
+                    "rclone did not return the size job",
+                ))
+            })?;
+        *em_curso = Some((jobid, geracao));
+        jobid
+    };
+
+    let resultado = esperar_tamanho(&state, jobid, geracao).await;
+    let mut em_curso = state.tamanho_em_curso.lock().await;
+    if *em_curso == Some((jobid, geracao)) {
+        *em_curso = None;
+    }
+    resultado
+}
+
+/// Consulta o `job/status` do tamanho a cada 500 ms, por até 300 s. Se outro
+/// pedido trocou o job guardado, este foi cancelado: `tamanho_cancelado`.
+async fn esperar_tamanho(state: &AppState, jobid: u64, geracao: u64) -> AppResult<FolderSize> {
+    let cancelado = || {
+        AppError::com_codigo(
+            "tamanho_cancelado",
+            crate::idioma::texto("tamanho cancelado", "size cancelled"),
+        )
+    };
+    let limite = tokio::time::Instant::now() + Duration::from_secs(300);
+    loop {
+        if *state.tamanho_em_curso.lock().await != Some((jobid, geracao)) {
+            return Err(cancelado());
+        }
+        let status = state
+            .rclone
+            .call_na_geracao(
+                geracao,
+                "job/status",
+                json!({ "jobid": jobid }),
+                Duration::from_secs(10),
+            )
+            .await?;
+        if status.get("finished").and_then(Value::as_bool) == Some(true) {
+            if status.get("success").and_then(Value::as_bool) != Some(true) {
+                if *state.tamanho_em_curso.lock().await != Some((jobid, geracao)) {
+                    return Err(cancelado());
+                }
+                let erro = status.get("error").and_then(Value::as_str).unwrap_or("");
+                return Err(AppError::new(crate::monitor::texto::friendly_error(erro)));
+            }
+            let saida = status.get("output").cloned().unwrap_or(Value::Null);
+            let campo = |nome| saida.get(nome).and_then(Value::as_u64).unwrap_or(0);
+            return Ok(FolderSize {
+                count: campo("count"),
+                bytes: campo("bytes"),
+                sizeless: campo("sizeless"),
+            });
+        }
+        if tokio::time::Instant::now() >= limite {
+            let _ = state
+                .rclone
+                .call_na_geracao(
+                    geracao,
+                    "job/stop",
+                    json!({ "jobid": jobid }),
+                    Duration::from_secs(10),
+                )
+                .await;
+            return Err(AppError::new(crate::idioma::texto(
+                "o cálculo do tamanho demorou demais",
+                "calculating the size took too long",
+            )));
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
 }
 
 /// Lê a resposta de `operations/stat`: `None` se não existe, `Some(is_dir)` se
@@ -412,6 +593,41 @@ pub(crate) fn original_igual_a_copia(original: Option<&Value>, copia: Option<&Va
         })
         .collect();
     !comuns.is_empty() && comuns.iter().all(|&igual| igual)
+}
+
+/// `_config` do envio. Sem nada no destino, `IgnoreExisting` impede que o
+/// rclone sobrescreva o que outro programa criar ali durante a transferência;
+/// com backup, o que for substituído vai para `BackupDir`.
+pub(crate) fn config_do_envio(existia: bool, backup: Option<String>) -> Value {
+    match (existia, backup) {
+        (_, Some(dir)) => json!({ "BackupDir": dir }),
+        (false, None) => json!({ "IgnoreExisting": true }),
+        (true, None) => json!({}),
+    }
+}
+
+/// O que está na nuvem depois do envio é o que enviamos? Com hash comum, vale
+/// `original_igual_a_copia`; sem hash comparável (WebDAV sem sha1/md5), só o
+/// tamanho: divergindo, outro programa pôs outro arquivo ali.
+pub(crate) fn envio_confere(local: Option<&Value>, remoto: Option<&Value>) -> bool {
+    let (Some(local), Some(remoto)) = (local, remoto) else {
+        return false;
+    };
+    if original_igual_a_copia(Some(local), Some(remoto)) {
+        return true;
+    }
+    let hashes = |item: &Value| item.get("Hashes").and_then(Value::as_object).cloned();
+    let (a, b) = (hashes(local), hashes(remoto));
+    let comum = match (&a, &b) {
+        (Some(a), Some(b)) => a.iter().any(|(tipo, valor)| {
+            let nao_vazio =
+                |v: Option<&Value>| v.and_then(Value::as_str).is_some_and(|s| !s.is_empty());
+            nao_vazio(Some(valor)) && nao_vazio(b.get(tipo))
+        }),
+        _ => false,
+    };
+    let tamanho = |item: &Value| item.get("Size").and_then(Value::as_i64);
+    !comum && tamanho(local).is_some() && tamanho(local) == tamanho(remoto)
 }
 
 /// Onde fica, dentro da conta, a cópia de segurança de um envio que
@@ -566,20 +782,23 @@ pub async fn upload_file(
             let mut corpo = json!({ "srcFs": local_path, "dstFs": dst_fs });
             let existente = tipo_na_nuvem(&state, &format!("{account}:"), &remote_path).await?;
             colisao_de_tipo(existente, true)?;
-            if existente.is_some() {
-                if !overwrite.unwrap_or(false) {
-                    return Err(AppError::com_codigo(
-                        "pasta_existe",
-                        crate::idioma::escolhe(
-                            format!("já existe a pasta \"{name}\" na nuvem"),
-                            format!("the folder \"{name}\" already exists in the cloud"),
-                        ),
-                    ));
-                }
-                corpo["_config"] = json!({
-                    "BackupDir": backup_do_envio(&account, &remote_path, now_ms())
-                });
+            if existente.is_some() && !overwrite.unwrap_or(false) {
+                return Err(AppError::com_codigo(
+                    "pasta_existe",
+                    crate::idioma::escolhe(
+                        format!("já existe a pasta \"{name}\" na nuvem"),
+                        format!("the folder \"{name}\" already exists in the cloud"),
+                    ),
+                ));
             }
+            // Sem destino prévio, `IgnoreExisting`: não há conferência por arquivo;
+            // o efeito é só não sobrescrever o que outro programa criar no meio.
+            corpo["_config"] = config_do_envio(
+                existente.is_some(),
+                existente
+                    .is_some()
+                    .then(|| backup_do_envio(&account, &remote_path, now_ms())),
+            );
             state
                 .rclone
                 .call("sync/copy", corpo, Duration::from_secs(3600))
@@ -636,16 +855,20 @@ pub async fn upload_file(
                 anterior = Some(copia);
             }
 
+            let mut corpo = json!({
+                "srcFs": parent,
+                "srcRemote": name,
+                "dstFs": destination,
+                "dstRemote": name
+            });
+            if existente.is_none() {
+                corpo["_config"] = config_do_envio(false, None);
+            }
             let envio = state
                 .rclone
                 .call(
                     "operations/copyfile",
-                    json!({
-                        "srcFs": parent,
-                        "srcRemote": name,
-                        "dstFs": destination,
-                        "dstRemote": name
-                    }),
+                    corpo,
                     Duration::from_secs(3600),
                 )
                 .await;
@@ -674,6 +897,23 @@ pub async fn upload_file(
                     format!("{erro}. A versão anterior está guardada em {account}:{copia}."),
                     format!("{erro}. The previous version is kept at {account}:{copia}."),
                 )));
+            }
+            if existente.is_none() {
+                // Sobra uma janela dentro do provedor (entre o `IgnoreExisting`
+                // checar e gravar); aqui só se acusa o que já aconteceu.
+                let local = ler_stat(&state, &parent, &name).await;
+                let remoto = ler_stat(&state, &conta_fs, &remote_path).await;
+                // Stat ilegível (timeout, erro transitório) é inconclusivo: o envio
+                // deu certo, então só acusa quando os dois lados existem e divergem.
+                if local.is_some() && remoto.is_some() && !envio_confere(local.as_ref(), remoto.as_ref()) {
+                    return Err(AppError::com_codigo(
+                        "arquivo_apareceu",
+                        crate::idioma::escolhe(
+                            format!("outro programa criou \"{name}\" na nuvem durante o envio; nada foi substituído — confira as duas versões"),
+                            format!("another program created \"{name}\" in the cloud during the upload; nothing was replaced — check both versions"),
+                        ),
+                    ));
+                }
             }
         }
         Ok(())
@@ -732,6 +972,19 @@ async fn sincronizar_depois_do_envio(state: &AppState, cobertos: &[String]) {
     }
 }
 
+/// Pasta de destino do download: tem de ser absoluta, senão `gdrive:x` ou
+/// `relativa/x` viram pastas criadas dentro do diretório do app.
+pub(crate) fn pasta_de_destino(local_dir: &str) -> AppResult<PathBuf> {
+    let pasta = PathBuf::from(local_dir);
+    if !pasta.is_absolute() {
+        return Err(AppError::new(crate::idioma::escolhe(
+            format!("pasta de destino inválida: {local_dir}"),
+            format!("invalid destination folder: {local_dir}"),
+        )));
+    }
+    Ok(pasta)
+}
+
 /// Baixa um arquivo da nuvem para a pasta local escolhida.
 #[tauri::command]
 pub async fn download_file(
@@ -745,7 +998,7 @@ pub async fn download_file(
     require_account(&state, &account).await?;
     let (parent, name) = split_remote(&remote_path)?;
 
-    let target_dir = PathBuf::from(&local_dir);
+    let target_dir = pasta_de_destino(&local_dir)?;
     std::fs::create_dir_all(&target_dir).map_err(|error| {
         AppError::new(crate::idioma::escolhe(
             format!("não foi possível criar a pasta {local_dir}: {error}"),
@@ -788,6 +1041,7 @@ pub async fn download_file(
             .await;
         if let Err(erro) = copia {
             let _ = std::fs::remove_file(&tmp);
+            apagar_parciais_do_temporario(&target_dir, &tmp_nome);
             return Err(erro);
         }
         // O front não tem fluxo de sobrescrita no download: nunca substitui.
@@ -850,6 +1104,28 @@ fn reservar_temporario(pasta: &Path) -> AppResult<(PathBuf, String)> {
 /// Com `substituir`, `rename` (no Windows, MoveFileEx com REPLACE_EXISTING).
 /// Destino que não é arquivo comum (pasta, link simbólico) é sempre recusado:
 /// trocar um link redirecionaria o que o usuário apontou para outro lugar.
+/// Apaga o `.partial` que o rclone deixa ao ser morto no meio da cópia
+/// (`<tmp>.<hash>.partial`). Só os do nosso temporário: o nome sorteado
+/// (`.brisasync-<16 hex>.tmp`) é único, nunca é de um arquivo do usuário.
+fn apagar_parciais_do_temporario(pasta: &Path, tmp_nome: &str) {
+    let prefixo = format!("{tmp_nome}.");
+    let Ok(entradas) = std::fs::read_dir(pasta) else {
+        return;
+    };
+    for entrada in entradas.flatten() {
+        let nome = entrada.file_name();
+        let Some(nome) = nome.to_str() else { continue };
+        // O que o rclone gera: `<tmp>.<8 caracteres>.partial` (CRC32 em hex
+        // desde a 1.68; letras e dígitos aleatórios na 1.65–1.67).
+        let hash = nome
+            .strip_prefix(prefixo.as_str())
+            .and_then(|resto| resto.strip_suffix(".partial"));
+        if hash.is_some_and(|h| h.len() == 8 && h.bytes().all(|b| b.is_ascii_alphanumeric())) {
+            let _ = std::fs::remove_file(entrada.path());
+        }
+    }
+}
+
 pub(crate) fn finalizar_download(tmp: &Path, dest: &Path, substituir: bool) -> AppResult<()> {
     let resultado = colocar_no_lugar(tmp, dest, substituir);
     // Depois de `rename` o tmp já não existe; nos outros casos sai aqui.
@@ -876,16 +1152,19 @@ fn ainda_e_nosso(_arquivo: &std::fs::File, _dest: &Path) -> bool {
 
 fn colocar_no_lugar(tmp: &Path, dest: &Path, substituir: bool) -> AppResult<()> {
     let apareceu = || {
-        AppError::new(crate::idioma::escolhe(
-            format!(
-                "o arquivo {} apareceu durante o download; nada foi substituído",
-                dest.display()
+        AppError::com_codigo(
+            "destino_apareceu",
+            crate::idioma::escolhe(
+                format!(
+                    "o arquivo {} apareceu durante o download; nada foi substituído",
+                    dest.display()
+                ),
+                format!(
+                    "the file {} appeared during the download; nothing was replaced",
+                    dest.display()
+                ),
             ),
-            format!(
-                "the file {} appeared during the download; nothing was replaced",
-                dest.display()
-            ),
-        ))
+        )
     };
     match std::fs::symlink_metadata(dest) {
         Ok(meta) if !meta.file_type().is_file() => {
@@ -930,26 +1209,51 @@ fn colocar_no_lugar(tmp: &Path, dest: &Path, substituir: bool) -> AppResult<()> 
         // shortcut: em FS sem hard link (FAT/exFAT) o nome final aparece antes
         // da cópia terminar; publicação atômica sem substituir exigiria
         // `renameat2`/`MoveFileEx` próprios (dependência nova).
-        // Só apaga se o nome ainda é o arquivo que criamos: outro programa pode
-        // ter movido o nosso e posto um dele no lugar durante a cópia.
-        if !ainda_e_nosso(&saida, dest) {
-            return Err(erro_de_disco(dest, erro));
-        }
+        // Não apaga pelo nome: entre conferir e apagar, outro programa
+        // poderia pôr um arquivo dele ali. Esvazia o nosso pelo descritor (que
+        // só alcança o arquivo que criamos) e pede para a pessoa apagá-lo.
+        // O descritor só alcança o nosso; mas só mandamos apagar o nome se ele
+        // ainda é o nosso (fora do Unix não há como saber: pede para conferir).
+        let nosso = ainda_e_nosso(&saida, dest);
+        let esvaziado = saida.set_len(0).is_ok();
         drop(saida);
-        if let Err(limpeza) = std::fs::remove_file(dest) {
-            // Não some calado: o arquivo incompleto impediria nova tentativa.
+        if esvaziado && nosso {
             return Err(AppError::new(crate::idioma::escolhe(
                 format!(
-                    "o download falhou ({erro}) e o arquivo incompleto {} não pôde ser removido ({limpeza}); apague-o antes de tentar de novo",
+                    "o download falhou ({erro}); ficou um arquivo vazio em {}: apague-o antes de tentar de novo",
                     dest.display()
                 ),
                 format!(
-                    "the download failed ({erro}) and the incomplete file {} could not be removed ({limpeza}); delete it before trying again",
+                    "the download failed ({erro}); an empty file was left at {}: delete it before trying again",
                     dest.display()
                 ),
             )));
         }
-        return Err(erro_de_disco(dest, erro));
+        return Err(AppError::new(crate::idioma::escolhe(
+                format!(
+                    "o download falhou ({erro}); não foi possível confirmar se {} é o arquivo incompleto do download ou um arquivo de outro programa: confira antes de apagar",
+                    dest.display()
+                ),
+                format!(
+                    "the download failed ({erro}); could not confirm whether {} is the incomplete download or another program's file: check it before deleting",
+                    dest.display()
+                ),
+        )));
+    }
+    // Cópia completa pelo descritor: só vale se o nome ainda aponta para ele
+    // (outro programa pode ter trocado o arquivo durante a cópia). O
+    // temporário fica para o chamador, que o apaga como em qualquer erro.
+    if !ainda_e_nosso(&saida, dest) && cfg!(unix) {
+        return Err(AppError::new(crate::idioma::escolhe(
+            format!(
+                "o arquivo {} foi trocado por outro programa durante o download; nada foi substituído",
+                dest.display()
+            ),
+            format!(
+                "the file {} was replaced by another program during the download; nothing was replaced",
+                dest.display()
+            ),
+        )));
     }
     Ok(())
 }
@@ -993,6 +1297,10 @@ pub async fn resolve_conflict(
             "invalid resolution action",
         )));
     }
+    // Conta como transferência: a resolução mexe no disco e depois espelha na
+    // nuvem pelo daemon, que não pode ser reiniciado por troca de proxy nem
+    // trocado por uma atualização no meio.
+    let _transferencia = crate::state::Transferencia::comecar(&state).await?;
 
     let base = Path::new(&base_name);
     if base_name.is_empty()
@@ -1150,6 +1458,16 @@ async fn resolver_com_a_pasta_reservada(
                 "arquivo de conflito inesperado",
                 "unexpected conflict file",
             )));
+        }
+        // Sufixo legado só vale com o par completo: `.conflictN` avulso não é conflito.
+        if name.ends_with(".conflict1") || name.ends_with(".conflict2") {
+            let outro = |c: &Option<String>| c.as_ref().is_some_and(|r| Path::new(r).exists());
+            if !(outro(&path1) && outro(&path2)) {
+                return Err(AppError::new(crate::idioma::texto(
+                    "a versão escolhida não está mais disponível",
+                    "the chosen version is no longer available",
+                )));
+            }
         }
         Ok(path)
     };
@@ -1704,17 +2022,24 @@ fn restaurar_da_lixeira(lixeira: &Path, id: &str, destino: &Path) -> AppResult<P
                 "invalid file name",
             ))
         })?;
-    let target = unique_path(destino, &file_name)?;
-    if std::fs::rename(&candidate, &target).is_err() {
-        std::fs::copy(&candidate, &target).map_err(|e| {
-            AppError::new(crate::idioma::escolhe(
-                format!("não foi possível restaurar: {e}"),
-                format!("could not restore: {e}"),
-            ))
-        })?;
-        let _ = std::fs::remove_file(&candidate);
+    // Nunca sobrescreve: se outro programa criar o nome entre a escolha e a
+    // colocação, tenta o próximo. O item só sai da lixeira depois do `Ok`;
+    // qualquer outro erro (cópia entre discos que falhou) o deixa onde está.
+    for _ in 0..5 {
+        let target = unique_path(destino, &file_name)?;
+        match colocar_no_lugar(&candidate, &target, false) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&candidate);
+                return Ok(target);
+            }
+            Err(erro) if erro.code.as_deref() == Some("destino_apareceu") => {}
+            Err(erro) => return Err(erro),
+        }
     }
-    Ok(target)
+    Err(AppError::new(crate::idioma::texto(
+        "não foi possível achar um nome livre para restaurar",
+        "could not find a free name to restore to",
+    )))
 }
 
 #[tauri::command]
@@ -1726,10 +2051,17 @@ pub async fn restore_trash_item(
     let guarda = state.lixeira_trava.lock().await;
     let lixeira = state.dir.join("lixeira");
     let item = id.clone();
-    let target = em_segundo_plano(move || {
+    // Restaurar para dentro de uma pasta sincronizada com o bisync rodando:
+    // a rodada podia ver o arquivo pela metade.
+    let cobertos =
+        perfis_que_cobrem_local(&state.profiles.lock().await, Path::new(&destination_dir));
+    reservar_pastas(&state, &cobertos).await?;
+    let resultado = em_segundo_plano(move || {
         restaurar_da_lixeira(&lixeira, &item, Path::new(&destination_dir))
     })
-    .await?;
+    .await;
+    liberar_pastas(&state, &cobertos).await;
+    let target = resultado?;
     // O arquivo já voltou; um índice que não deu para gravar só deixa uma
     // entrada velha, que a próxima listagem limpa.
     let _ = atualizar_indice(&state, &guarda, move |indice| {
@@ -1744,14 +2076,28 @@ pub async fn restore_trash_item(
 /// própria `root` fica. Devolve `true` se pulou alguma coisa. Um erro ao
 /// apagar um item não para o resto; o primeiro é devolvido no fim.
 fn esvaziar_lixeira_em(root: &Path, ocupadas: &[String]) -> AppResult<bool> {
-    let Ok(entradas) = std::fs::read_dir(root) else {
-        return Ok(false);
+    let entradas = match std::fs::read_dir(root) {
+        Ok(entradas) => entradas,
+        // Sem lixeira ainda: nada a esvaziar.
+        Err(erro) if erro.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(erro) => return Err(erro_esvaziar_lixeira(&erro)),
     };
     let mut pulou = false;
     let mut primeiro_erro = None;
-    for entrada in entradas.flatten() {
-        let Ok(tipo) = entrada.file_type() else {
-            continue;
+    for entrada in entradas {
+        let entrada = match entrada {
+            Ok(entrada) => entrada,
+            Err(erro) => {
+                primeiro_erro.get_or_insert(erro);
+                continue;
+            }
+        };
+        let tipo = match entrada.file_type() {
+            Ok(tipo) => tipo,
+            Err(erro) => {
+                primeiro_erro.get_or_insert(erro);
+                continue;
+            }
         };
         let caminho = entrada.path();
         let link = e_link(&entrada);
@@ -1773,12 +2119,16 @@ fn esvaziar_lixeira_em(root: &Path, ocupadas: &[String]) -> AppResult<bool> {
         }
     }
     if let Some(erro) = primeiro_erro {
-        return Err(AppError::new(crate::idioma::escolhe(
-            format!("não foi possível esvaziar a lixeira: {erro}"),
-            format!("couldn't empty the trash: {erro}"),
-        )));
+        return Err(erro_esvaziar_lixeira(&erro));
     }
     Ok(pulou)
+}
+
+fn erro_esvaziar_lixeira(erro: &std::io::Error) -> AppError {
+    AppError::new(crate::idioma::escolhe(
+        format!("não foi possível esvaziar a lixeira: {erro}"),
+        format!("couldn't empty the trash: {erro}"),
+    ))
 }
 
 #[tauri::command]
@@ -1817,7 +2167,74 @@ pub async fn empty_trash(state: State<'_, AppState>) -> AppResult<()> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn tamanho_da_raiz_ignora_lixeira_e_cofre() {
+        assert_eq!(
+            filtro_do_tamanho("drive", ""),
+            vec!["- /.brisasync-lixeira/**".to_string()]
+        );
+        assert!(filtro_do_tamanho("onedrive", "/").contains(&"- /Personal Vault/**".to_string()));
+        assert!(filtro_do_tamanho("onedrive", "/").contains(&"- /Cofre Pessoal/**".to_string()));
+        assert!(filtro_do_tamanho("drive", "Docs").is_empty());
+    }
+
+    #[test]
+    fn envio_sem_destino_nao_sobrescreve() {
+        assert_eq!(
+            config_do_envio(false, None),
+            json!({ "IgnoreExisting": true })
+        );
+        assert_eq!(
+            config_do_envio(true, Some("c:.b/x".into())),
+            json!({ "BackupDir": "c:.b/x" })
+        );
+    }
+
+    #[test]
+    fn envio_confere_por_hash_ou_tamanho() {
+        let local = json!({"Size": 3, "IsDir": false, "Hashes": {"md5": "aa", "sha1": "s"}});
+        let igual = json!({"Size": 3, "IsDir": false, "Hashes": {"md5": "aa"}});
+        let outro = json!({"Size": 3, "IsDir": false, "Hashes": {"md5": "bb"}});
+        let sem_hash_igual = json!({"Size": 3, "IsDir": false});
+        let sem_hash_outro = json!({"Size": 9, "IsDir": false});
+        assert!(envio_confere(Some(&local), Some(&igual)));
+        assert!(!envio_confere(Some(&local), Some(&outro)));
+        assert!(envio_confere(Some(&local), Some(&sem_hash_igual)));
+        assert!(!envio_confere(Some(&local), Some(&sem_hash_outro)));
+        assert!(!envio_confere(Some(&local), None));
+    }
     use super::*;
+
+    #[test]
+    fn so_os_parciais_do_nosso_temporario_saem() {
+        let dir = std::env::temp_dir().join(format!("brisasync-parciais-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let nosso = ".brisasync-00000000000000ab.tmp";
+        for nome in [
+            format!("{nosso}.e3b0c442.partial"),
+            ".brisasync-00000000000000cd.tmp.e3b0c442.partial".to_string(),
+            "foto.jpg.e3b0c442.partial".to_string(),
+            format!("{nosso}.copia.partial"),
+            format!("{nosso}.Ab3xYz9Q.partial"),
+            format!("{nosso}.txt"),
+        ] {
+            std::fs::write(dir.join(nome), b"x").unwrap();
+        }
+        apagar_parciais_do_temporario(&dir, nosso);
+        assert!(!dir.join(format!("{nosso}.e3b0c442.partial")).exists());
+        // Formato da 1.65–1.67 (aleatório), também nosso.
+        assert!(!dir.join(format!("{nosso}.Ab3xYz9Q.partial")).exists());
+        // O de outro download, o do usuário e o que não é `.partial` ficam.
+        assert!(dir
+            .join(".brisasync-00000000000000cd.tmp.e3b0c442.partial")
+            .exists());
+        assert!(dir.join("foto.jpg.e3b0c442.partial").exists());
+        // Nome que o rclone não gera (não são 8 letras/dígitos): não é nosso.
+        assert!(dir.join(format!("{nosso}.copia.partial")).exists());
+        assert!(dir.join(format!("{nosso}.txt")).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[cfg(unix)]
     #[test]
@@ -2150,6 +2567,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn lixeira_ilegivel_e_erro() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = pasta_temporaria("lixeira-ilegivel");
+        std::fs::write(root.join("a.txt"), b"x").expect("escrever");
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+        // Como root a leitura passa mesmo com 000: o teste não se aplica.
+        let aplica = std::fs::read_dir(&root).is_err();
+        let resultado = esvaziar_lixeira_em(&root, &[]);
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).ok();
+        if aplica {
+            assert!(resultado.is_err());
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn lixeira_inexistente_nao_e_erro() {
+        let dir = pasta_temporaria("lixeira-inexistente");
+        assert!(!esvaziar_lixeira_em(&dir.join("nao-existe"), &[]).expect("esvaziar"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn both_desfaz_o_primeiro_rename_se_o_segundo_falhar() {
         let pasta = pasta_temporaria("both-desfaz");
@@ -2389,7 +2830,7 @@ mod tests {
         std::os::unix::fs::symlink(&fora, root.join("link")).expect("criar link");
 
         let mut found = HashMap::new();
-        collect_conflict_files(&root.to_string_lossy(), 0, &mut found);
+        collect_conflict_files(&root.to_string_lossy(), 0, &mut found, &mut Vec::new());
 
         assert!(found.is_empty(), "conflito atrás de link não deve aparecer");
 
@@ -2410,6 +2851,89 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    fn varrer(pasta: &Path) -> HashMap<String, ConflictSlot> {
+        let mut achados = HashMap::new();
+        collect_conflict_files(&pasta.to_string_lossy(), 0, &mut achados, &mut Vec::new());
+        achados
+    }
+
+    #[test]
+    fn arquivo_conflict1_sozinho_nao_e_conflito() {
+        let root = pasta_temporaria("conflict1-sozinho");
+        std::fs::write(root.join("relatorio.conflict1"), b"x").expect("escrever");
+        let achados = varrer(&root);
+        assert_eq!(achados.values().filter(|s| conflito_valido(s)).count(), 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn par_legado_completo_continua_conflito() {
+        let root = pasta_temporaria("par-legado");
+        std::fs::write(root.join("nota.txt.conflict1"), b"x").expect("escrever");
+        std::fs::write(root.join("nota.txt.conflict2"), b"y").expect("escrever");
+        let achados = varrer(&root);
+        assert_eq!(achados.values().filter(|s| conflito_valido(s)).count(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn par_atual_com_um_lado_so_continua_conflito() {
+        let root = pasta_temporaria("par-atual-um-lado");
+        std::fs::write(root.join("nota.txt..path1"), b"x").expect("escrever");
+        let achados = varrer(&root);
+        assert_eq!(achados.values().filter(|s| conflito_valido(s)).count(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn varredura_alem_do_limite_fica_incompleta() {
+        let root = pasta_temporaria("alem-do-limite");
+        let mut fundo = root.clone();
+        for _ in 0..66 {
+            fundo.push("d");
+        }
+        std::fs::create_dir_all(&fundo).expect("criar");
+        std::fs::write(fundo.join("x..path1"), b"x").expect("escrever");
+        std::fs::write(fundo.join("x..path2"), b"y").expect("escrever");
+
+        let mut incompletas = Vec::new();
+        collect_conflict_files(
+            root.to_str().unwrap(),
+            0,
+            &mut HashMap::new(),
+            &mut incompletas,
+        );
+        assert_eq!(incompletas.len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pasta_ilegivel_entra_como_incompleta() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = pasta_temporaria("pasta-ilegivel");
+        let sub = root.join("fechada");
+        std::fs::create_dir(&sub).expect("criar");
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+        // Como root a leitura passa mesmo com 000: o teste não se aplica.
+        if std::fs::read_dir(&sub).is_ok() {
+            std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o755)).ok();
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
+
+        let mut incompletas = Vec::new();
+        collect_conflict_files(
+            &root.to_string_lossy(),
+            0,
+            &mut HashMap::new(),
+            &mut incompletas,
+        );
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o755)).ok();
+        assert_eq!(incompletas, vec![sub.to_string_lossy().to_string()]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn conflito_a_sete_niveis_aparece() {
         let root = pasta_temporaria("sete-niveis");
@@ -2418,7 +2942,7 @@ mod tests {
         std::fs::write(fundo.join("x.txt..path1"), b"x").expect("escrever");
 
         let mut found = HashMap::new();
-        collect_conflict_files(&root.to_string_lossy(), 0, &mut found);
+        collect_conflict_files(&root.to_string_lossy(), 0, &mut found, &mut Vec::new());
 
         assert_eq!(found.len(), 1);
         let _ = std::fs::remove_dir_all(&root);
@@ -2488,7 +3012,7 @@ mod testes_da_copia_de_seguranca {
 #[cfg(test)]
 mod testes_da_finalizacao_do_download {
 
-    use super::finalizar_download;
+    use super::{colocar_no_lugar, finalizar_download, restaurar_da_lixeira};
     use std::path::PathBuf;
 
     fn pasta(nome: &str) -> PathBuf {
@@ -2522,6 +3046,38 @@ mod testes_da_finalizacao_do_download {
         assert!(finalizar_download(&tmp, &dest, false).is_err());
         assert_eq!(std::fs::read(&dest).unwrap(), b"do outro processo");
         assert!(!tmp.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restaurar_nao_troca_arquivo_existente_e_mantem_item() {
+        let dir = pasta("restaura");
+        let (lixeira, destino) = (dir.join("lixeira"), dir.join("destino"));
+        std::fs::create_dir_all(&lixeira).unwrap();
+        std::fs::create_dir_all(&destino).unwrap();
+        std::fs::write(lixeira.join("a.txt"), "velho").unwrap();
+        std::fs::write(destino.join("a.txt"), "do usuário").unwrap();
+        let alvo = restaurar_da_lixeira(&lixeira, "a.txt", &destino).unwrap();
+        assert_eq!(alvo, destino.join("a 2.txt"));
+        assert_eq!(
+            std::fs::read_to_string(destino.join("a.txt")).unwrap(),
+            "do usuário"
+        );
+        assert_eq!(std::fs::read_to_string(&alvo).unwrap(), "velho");
+        assert!(!lixeira.join("a.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn colocar_no_lugar_sem_substituir_da_codigo_destino_apareceu() {
+        let dir = pasta("codigo");
+        let (origem, destino) = (dir.join("o.txt"), dir.join("d.txt"));
+        std::fs::write(&origem, "velho").unwrap();
+        std::fs::write(&destino, "do usuário").unwrap();
+        let erro = colocar_no_lugar(&origem, &destino, false).unwrap_err();
+        assert_eq!(erro.code.as_deref(), Some("destino_apareceu"));
+        assert!(origem.exists());
+        assert_eq!(std::fs::read_to_string(&destino).unwrap(), "do usuário");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2567,5 +3123,17 @@ mod testes_da_finalizacao_do_download {
         assert!(dest.is_dir());
         assert!(!tmp.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod testes_da_pasta_de_destino {
+    use super::pasta_de_destino;
+
+    #[test]
+    fn destino_do_download_precisa_ser_absoluto() {
+        assert!(pasta_de_destino("gdrive:pasta").is_err());
+        assert!(pasta_de_destino("relativa/x").is_err());
+        assert!(pasta_de_destino(std::env::temp_dir().to_str().unwrap()).is_ok());
     }
 }

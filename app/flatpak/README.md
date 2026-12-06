@@ -199,7 +199,7 @@ explicit in vendor/modules.txt`. Use o `modules.txt` do próprio `go mod vendor`
 | Sincronização real com conta Google/OneDrive | ✅ verificada com conta real |
 | Início automático (`org.freedesktop.portal.Background`) | ✅ escreve `~/.config/autostart` do sistema |
 | Credenciais OAuth próprias (`Ajustes → Avançado · Google Drive`) | ✅ cartão presente no binário instalado (`client_id`/`client_secret` compilados); validação coberta por teste |
-| Projeto OAuth do próprio BrisaSync embutido no build | ✅ código; no Flatpak o par entra por `flatpak override --user --env=BRISASYNC_GOOGLE_CLIENT_ID=… --env=BRISASYNC_GOOGLE_CLIENT_SECRET=…` (o app lê em tempo de execução) ou `build-options.env` no manifesto |
+| Projeto OAuth do próprio BrisaSync embutido no build | ✅ código; no Flatpak o par entra por `flatpak override --user --env=BRISASYNC_GOOGLE_CLIENT_ID=… --env=BRISASYNC_GOOGLE_CLIENT_SECRET=…` (o app lê em tempo de execução); no build, por `app/flatpak/oauth.env` (modo 0600, ignorado pelo git, gerado por `app/scripts/manifesto-flatpak-oauth.py` e apagado pelo `trap` de `build-flatpak.sh`), lido por `sh -c 'set -a; . ./oauth.env …'` e fora do `manifest.json` publicado; nunca por `build-options.env` |
 | Trava do bisync removida após fechar o app no meio | ✅ observado no app instalado (“Trava antiga do bisync removida — 1 arquivo(s)”) |
 
 ### Início automático

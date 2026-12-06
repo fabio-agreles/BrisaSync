@@ -414,12 +414,14 @@ pub(crate) async fn limpar_travas_do_bisync(state: &AppState) -> usize {
         .iter()
         .map(|profile| nome_da_sessao_do_bisync(&profile.remote(), &profile.local_path))
         .collect();
-    let daemon = pid_do_daemon_ocioso(state.rclone.pid().await, daemon_tem_job(state).await);
+    let com_tarefa = daemon_tem_job(state).await;
+    let daemon = pid_do_daemon_ocioso(state.rclone.pid().await, com_tarefa);
     remover_travas_antigas(
         &Path::new(cache).join("bisync"),
         Duration::from_secs(60),
         &nossas,
         daemon,
+        com_tarefa,
         processo_vivo,
     )
 }
@@ -561,6 +563,7 @@ pub(super) fn remover_travas_antigas(
     idade_minima: Duration,
     nossas: &HashSet<String>,
     pid_do_daemon: Option<u32>,
+    com_tarefa: bool,
     vivo: impl Fn(u32) -> bool,
 ) -> usize {
     let Ok(entradas) = std::fs::read_dir(dir) else {
@@ -587,7 +590,15 @@ pub(super) fn remover_travas_antigas(
         if !velha {
             continue;
         }
-        let conteudo = std::fs::read_to_string(&caminho).unwrap_or_default();
+        // Ilegível agora (permissão, sendo reescrita): na dúvida, fica.
+        let Ok(conteudo) = std::fs::read_to_string(&caminho) else {
+            continue;
+        };
+        // Sem PID legível com o daemon trabalhando: pode ser a trava que uma
+        // tarefa dele (talvez uma rodada ainda sem registro) está escrevendo.
+        if com_tarefa && pid_da_trava(&conteudo).is_none() {
+            continue;
+        }
         if trava_pode_sair(sessao, &conteudo, nossas, pid_do_daemon, &vivo)
             && std::fs::remove_file(&caminho).is_ok()
         {
@@ -846,6 +857,50 @@ pub(crate) fn id_do_grupo(respostas: &[(u64, Value)], grupo: &str) -> Option<u64
         .map(|(id, _)| *id)
 }
 
+/// O que fazer quando o `sync/bisync` não devolveu id, dado se o rclone
+/// respondeu ao pedido e o resultado da busca pelo grupo.
+#[derive(Debug, PartialEq)]
+enum SemId {
+    /// A rodada existe: registra.
+    Registrar(u64),
+    /// Provado que não há rodada viva (ou ela morreu com o daemon): só o erro.
+    Desistir,
+    /// Não dá para saber: reinicia o daemon que recebeu o pedido.
+    Reiniciar,
+    /// Não dá para saber, mas há outras tarefas no mesmo daemon: não reinicia.
+    Incerta,
+}
+
+/// Código do erro de uma rodada que talvez tenha começado (motor não reiniciado).
+pub(crate) const RODADA_INCERTA: &str = "rodada_incerta";
+
+fn desfecho_sem_id(
+    respondeu: bool,
+    busca: &AppResult<Option<u64>>,
+    outros_trabalhando: bool,
+) -> SemId {
+    match busca {
+        Ok(Some(id)) => SemId::Registrar(*id),
+        // Vazia só prova algo se o pedido já terminou lá dentro; sem resposta,
+        // ele pode criar a tarefa depois da busca.
+        Ok(None) if respondeu => SemId::Desistir,
+        // O daemon que recebeu o pedido já não existe: a rodada morreu com ele.
+        Err(e) if e.code.as_deref() == Some(crate::rclone::OUTRA_GERACAO) => SemId::Desistir,
+        _ if outros_trabalhando => SemId::Incerta,
+        _ => SemId::Reiniciar,
+    }
+}
+
+/// Prazo do pedido do `sync/bisync`. Com `_async` o rclone responde assim
+/// que cria a tarefa; sem resposta, a rodada é procurada pelo grupo e, se a
+/// busca falhar, o daemon é reiniciado, então um prazo curto não deixa rodada
+/// escondida. Curto porque a admissão (pausa, ajustes, envios) espera.
+const PRAZO_DO_PEDIDO_DA_RODADA: Duration = Duration::from_secs(15);
+/// Prazo de cada consulta da busca pelo grupo (`job/list`, `job/status`).
+const PRAZO_DA_CONSULTA_DO_GRUPO: Duration = Duration::from_secs(5);
+/// Teto da busca inteira (as duas tentativas e todas as consultas).
+const PRAZO_DA_BUSCA_DO_GRUPO: Duration = Duration::from_secs(10);
+
 /// Procura, entre as tarefas do daemon que o app não registrou, a do `grupo`.
 /// `Ok(None)` = a rodada não começou; `Err` = não deu para saber.
 async fn procurar_rodada_do_grupo(
@@ -856,7 +911,7 @@ async fn procurar_rodada_do_grupo(
     // No daemon que recebeu o pedido: num daemon novo a rodada não existe.
     let lista = state
         .rclone
-        .call_na_geracao(geracao, "job/list", json!({}), Duration::from_secs(10))
+        .call_na_geracao(geracao, "job/list", json!({}), PRAZO_DA_CONSULTA_DO_GRUPO)
         .await?;
     // Só os registros dessa geração: as ids recomeçam a cada daemon, e um
     // registro antigo com a mesma id esconderia a rodada que se quer achar.
@@ -881,11 +936,18 @@ async fn procurar_rodada_do_grupo(
                 geracao,
                 "job/status",
                 json!({ "jobid": id }),
-                Duration::from_secs(10),
+                PRAZO_DA_CONSULTA_DO_GRUPO,
             )
             .await
         {
-            Ok(status) => respostas.push((id, status)),
+            Ok(status) => {
+                respostas.push((id, status));
+                // Achada: não consulta mais nada (uma falha ou o teto numa
+                // consulta seguinte a perderia e reiniciaria o daemon à toa).
+                if let Some(achada) = id_do_grupo(&respostas, grupo) {
+                    return Ok(Some(achada));
+                }
+            }
             // Expirou entre a lista e a consulta: terminou, não é a rodada viva.
             Err(erro) if erro.message.to_ascii_lowercase().contains("job not found") => {}
             Err(erro) => return Err(erro),
@@ -1124,9 +1186,27 @@ pub(super) async fn start_profile_inner(
     // A geração do daemon que recebe o pedido acompanha a tarefa: registro,
     // busca pelo grupo e parada valem só para ele.
     let geracao = state.rclone.geracao();
+    let registro = JobRecord {
+        profile_id: profile.id.clone(),
+        profile_name: if profile.remote_path.is_empty() {
+            profile.account.clone()
+        } else {
+            profile.remote()
+        },
+        started_at: now_ms(),
+        resync,
+        done: false,
+        misses: 0,
+        manual,
+        filtros,
+        escritas_locais: None,
+        parada_pedida: false,
+        geracao,
+        alvo: (profile.remote(), profile.local_path.clone()),
+    };
     let resposta = state
         .rclone
-        .call_na_geracao(geracao, "sync/bisync", params, Duration::from_secs(60))
+        .call_na_geracao(geracao, "sync/bisync", params, PRAZO_DO_PEDIDO_DA_RODADA)
         .await;
     let jobid = resposta
         .as_ref()
@@ -1139,36 +1219,63 @@ pub(super) async fn start_profile_inner(
         // ter começado sem registro — invisível para pausa e atualização.
         // Procura pelo grupo.
         None => {
+            // O rclone respondeu (2xx sem id, ou recusa)? Então o pedido terminou
+            // lá dentro e uma busca vazia prova que não há rodada. Sem resposta
+            // (prazo, conexão), o pedido pode criar a tarefa DEPOIS da busca:
+            // aí só achar a tarefa basta, e o resto reinicia o daemon.
+            let respondeu = match &resposta {
+                Ok(_) => true,
+                Err(e) => e.code.as_deref() == Some(crate::rclone::RECUSADO_PELO_RC),
+            };
             let erro = resposta.err().unwrap_or_else(|| {
                 AppError::new(crate::idioma::texto(
                     "o rclone não retornou um identificador de tarefa",
                     "rclone did not return a job identifier",
                 ))
             });
-            match match procurar_rodada_do_grupo(state, &grupo, geracao).await {
-                // Uma falha passageira não basta para reiniciar o motor (o que
-                // interrompe as outras pastas): consulta de novo antes.
-                Err(_) => procurar_rodada_do_grupo(state, &grupo, geracao).await,
-                achada => achada,
-            } {
-                Ok(Some(id)) => id,
-                Ok(None) => return Err(erro),
-                // Com outra rodada ou transferência no mesmo daemon, não o
-                // derruba (cortaria o trabalho delas). A rodada incerta, se
-                // existir, fica protegida pela trava `.lck` do bisync, que
-                // só é limpa quando o daemon não tem tarefa (`daemon_tem_job`).
-                Err(_)
-                    if !state.pending_jobs().await.is_empty()
-                        || state.transferencias.load(Ordering::SeqCst) > 0 =>
-                {
-                    return Err(erro);
+            // Uma falha passageira não basta para reiniciar o motor (o que
+            // interrompe as outras pastas): consulta de novo antes. Teto para
+            // as duas juntas: a admissão (pausa, ajustes, envios) espera isto.
+            let outros_trabalhando = !state.pending_jobs().await.is_empty()
+                || state
+                    .transferencias
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                    > 0;
+            let busca = async {
+                match procurar_rodada_do_grupo(state, &grupo, geracao).await {
+                    Err(_) => procurar_rodada_do_grupo(state, &grupo, geracao).await,
+                    achada => achada,
                 }
-                Err(_) => {
-                    // Daemon que não responde nem ao `job/list` e não atende mais
-                    // ninguém: reiniciá-lo encerra qualquer rodada órfã (vira o
-                    // caso conhecido de execução interrompida, com a trava de PID
-                    // morto limpa depois). A admissão segura novas transferências.
-                    state.rclone.stop().await;
+            };
+            let busca = tokio::time::timeout(PRAZO_DA_BUSCA_DO_GRUPO, busca)
+                .await
+                .unwrap_or_else(|_| {
+                    Err(AppError::new(crate::idioma::texto(
+                        "o motor não respondeu à busca da rodada",
+                        "the engine did not answer the run lookup",
+                    )))
+                });
+            match desfecho_sem_id(respondeu, &busca, outros_trabalhando) {
+                SemId::Registrar(id) => id,
+                SemId::Desistir => return Err(erro),
+                SemId::Incerta => {
+                    // Reiniciar interromperia as outras tarefas; a trava `.lck` do
+                    // bisync protege a pasta e a próxima rodada a confere.
+                    return Err(AppError::com_codigo(
+                        RODADA_INCERTA,
+                        crate::idioma::escolhe(
+                            format!("o motor não confirmou se a rodada começou; para não interromper outras tarefas ele não foi reiniciado — a pasta será conferida na próxima rodada: {erro}"),
+                            format!("the engine did not confirm whether the run started; to avoid interrupting other tasks it was not restarted — the folder will be checked on the next run: {erro}"),
+                        ),
+                    ));
+                }
+                SemId::Reiniciar => {
+                    // Não dá para saber se a rodada começou: reiniciar o daemon
+                    // (o mesmo que recebeu o pedido) a encerra, se existir. Sem
+                    // rodada escondida, ao custo de interromper as tarefas e as
+                    // transferências das outras pastas, que o monitor dá como
+                    // interrompidas (geração trocada) e a próxima rodada retoma.
+                    state.rclone.stop_na_geracao(geracao).await;
                     return Err(AppError::new(crate::idioma::escolhe(
                     format!("o motor não respondeu ao iniciar a rodada e foi reiniciado: {erro}"),
                     format!("the engine did not respond when starting the run and was restarted: {erro}"),
@@ -1178,29 +1285,7 @@ pub(super) async fn start_profile_inner(
         }
     };
 
-    let orfao = state
-        .registrar_job(
-            job_id,
-            JobRecord {
-                profile_id: profile.id.clone(),
-                profile_name: if profile.remote_path.is_empty() {
-                    profile.account.clone()
-                } else {
-                    profile.remote()
-                },
-                started_at: now_ms(),
-                resync,
-                done: false,
-                misses: 0,
-                manual,
-                filtros,
-                escritas_locais: None,
-                parada_pedida: false,
-                geracao,
-                alvo: (profile.remote(), profile.local_path.clone()),
-            },
-        )
-        .await;
+    let orfao = state.registrar_job(job_id, registro).await;
     drop(admissao);
     depois_do_registro(state, (job_id, geracao), orfao).await?;
     // Defesa em profundidade: com a admissão a edição não passa no meio, mas
@@ -3638,6 +3723,38 @@ mod tests {
             .unwrap_err();
         assert_eq!(erro.code.as_deref(), Some(super::PASTA_ALTERADA));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rodada_sem_id_so_desiste_com_prova() {
+        use super::{desfecho_sem_id, SemId};
+        use crate::error::AppError;
+        let outra = || Err(AppError::com_codigo(crate::rclone::OUTRA_GERACAO, "x"));
+        let falha = || Err(AppError::new("timeout"));
+        assert_eq!(
+            desfecho_sem_id(false, &Ok(Some(7)), false),
+            SemId::Registrar(7)
+        );
+        assert_eq!(
+            desfecho_sem_id(true, &Ok(Some(7)), false),
+            SemId::Registrar(7)
+        );
+        // O rclone respondeu: busca vazia prova que não há rodada.
+        assert_eq!(desfecho_sem_id(true, &Ok(None), false), SemId::Desistir);
+        // Pedido sem resposta: o rclone pode criar a tarefa depois da busca.
+        assert_eq!(desfecho_sem_id(false, &Ok(None), false), SemId::Reiniciar);
+        assert_eq!(desfecho_sem_id(false, &outra(), false), SemId::Desistir);
+        assert_eq!(desfecho_sem_id(true, &falha(), false), SemId::Reiniciar);
+        assert_eq!(desfecho_sem_id(false, &falha(), false), SemId::Reiniciar);
+        // Com outra rodada ou transferência no mesmo daemon, não reinicia: fica incerta.
+        assert_eq!(desfecho_sem_id(false, &Ok(None), true), SemId::Incerta);
+        assert_eq!(desfecho_sem_id(true, &falha(), true), SemId::Incerta);
+        // Prova continua valendo com outros trabalhando.
+        assert_eq!(desfecho_sem_id(true, &Ok(None), true), SemId::Desistir);
+        assert_eq!(
+            desfecho_sem_id(false, &Ok(Some(3)), true),
+            SemId::Registrar(3)
+        );
     }
 
     #[tokio::test]

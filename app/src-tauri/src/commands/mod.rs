@@ -215,7 +215,7 @@ pub async fn snapshot(state: &AppState) -> Snapshot {
     } else {
         None
     };
-    if !state.rclone.is_running().await {
+    if !state.rclone.provavelmente_rodando() {
         return Snapshot {
             pause_until,
             ..Snapshot::stopped(paused)
@@ -386,6 +386,8 @@ mod tests {
         // Uma candidata para a seguinte: quem tem a rc.1 recebe a rc.2.
         assert!(versao_mais_nova("1.2.0-rc.1", "v1.2.0-rc.2"));
         assert!(!versao_mais_nova("1.2.0-rc.2", "1.2.0-rc.1"));
+        assert!(versao_mais_nova("1.2.0-rc.2", "v1.2.0-rc.3"));
+        assert!(!versao_mais_nova("1.2.0-rc.3", "1.2.0-rc.2"));
         assert!(versao_mais_nova("1.2.0-beta.2", "1.2.0-beta.10"));
         assert!(versao_mais_nova("1.2.0-beta.9", "1.2.0-rc.1"));
         assert!(!versao_mais_nova("1.2.0+build.5", "1.2.0"));
@@ -416,6 +418,7 @@ mod tests {
             settings: &settings,
             atividade: &[],
             recuperacao: &[],
+            home: None,
         });
 
         assert!(
@@ -535,12 +538,56 @@ mod tests {
             settings: &Settings::default(),
             atividade: &[entrada],
             recuperacao: &["profiles.json estava ilegível".to_string()],
+            home: None,
         });
 
         assert!(texto.contains("rclone: não encontrado"));
         assert!(texto.contains("Recuperação na inicialização"));
         // Nada de linha de 500 caracteres: cada detalhe é resumido.
         assert!(texto.lines().all(|linha| linha.chars().count() < 260));
+    }
+
+    #[test]
+    fn relatorio_nao_leva_token_de_erro() {
+        let perfil = Profile {
+            id: "p1".to_string(),
+            account: "a".to_string(),
+            remote_path: "d".to_string(),
+            local_path: "/home/ana/Docs".to_string(),
+            enabled: true,
+            resync_needed: false,
+            last_sync: None,
+            last_error: Some("token expired: {\"access_token\":\"seg\"}".to_string()),
+            last_bytes: 0,
+            excluded_folders: Vec::new(),
+            sync_interval_min: None,
+            filters_applied: None,
+            deletes_blocked: false,
+        };
+        let entrada = ActivityEntry {
+            id: "1".to_string(),
+            kind: "error".to_string(),
+            title: "Falha".to_string(),
+            detail: "Authorization: Bearer seg".to_string(),
+            at: 1_700_000_000_000,
+            profile: None,
+            files: Vec::new(),
+        };
+        let texto = montar_relatorio(&ContextoRelatorio {
+            versao_app: "1.0.0",
+            sistema: "linux",
+            rclone: Some(("v1", "/home/ana/.local/bin/rclone")),
+            contas: &[],
+            profiles: &[perfil],
+            settings: &Settings::default(),
+            atividade: &[entrada],
+            recuperacao: &[],
+            home: Some("/home/ana"),
+        });
+        assert!(!texto.contains("seg"), "{texto}");
+        assert!(!texto.contains("/home/ana"), "{texto}");
+        assert!(texto.contains("~/Docs"));
+        assert!(texto.contains("Binário do rclone: ~/.local/bin/rclone"));
     }
 
     #[test]
@@ -603,19 +650,58 @@ mod tests {
 
         // Recém-criada: pode ser uma sincronização de verdade rodando agora.
         assert_eq!(
-            super::remover_travas_antigas(&dir, Duration::from_secs(60), &nossas, None, morto),
+            super::remover_travas_antigas(
+                &dir,
+                Duration::from_secs(60),
+                &nossas,
+                None,
+                false,
+                morto
+            ),
             0
         );
         assert!(trava.exists());
 
         // Sem idade mínima, a trava antiga e morta sai — e só ela.
         assert_eq!(
-            super::remover_travas_antigas(&dir, Duration::from_secs(0), &nossas, None, morto),
+            super::remover_travas_antigas(
+                &dir,
+                Duration::from_secs(0),
+                &nossas,
+                None,
+                false,
+                morto
+            ),
             1
         );
         assert!(!trava.exists());
         assert!(dir.join("lista.path1.lst").exists());
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn trava_sem_pid_fica_enquanto_o_daemon_trabalha() {
+        use std::collections::HashSet;
+        use std::time::Duration;
+        let dir =
+            std::env::temp_dir().join(format!("brisasync-travas-sem-pid-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("pasta temporária");
+        let trava = dir.join("conta_Docs..home_Docs.lck");
+        std::fs::write(&trava, "").expect("trava");
+        let nossas = HashSet::from(["conta_Docs..home_Docs".to_string()]);
+        let morto = |_: u32| false;
+        // Daemon com tarefa: a trava sem PID pode estar sendo escrita.
+        assert_eq!(
+            super::remover_travas_antigas(&dir, Duration::ZERO, &nossas, None, true, morto),
+            0
+        );
+        assert!(trava.exists());
+        // Daemon ocioso: é sobra de uma escrita interrompida.
+        assert_eq!(
+            super::remover_travas_antigas(&dir, Duration::ZERO, &nossas, None, false, morto),
+            1
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -789,7 +875,7 @@ mod tests {
         std::fs::write(dir.join("outra.txt"), "comum").expect("comum");
 
         let mut encontrados = HashMap::<String, ConflictSlot>::new();
-        collect_conflict_files(&dir.to_string_lossy(), 0, &mut encontrados);
+        collect_conflict_files(&dir.to_string_lossy(), 0, &mut encontrados, &mut Vec::new());
         assert_eq!(encontrados.len(), 2);
 
         let mut bases: Vec<String> = encontrados.values().map(|slot| slot.base.clone()).collect();
@@ -827,7 +913,7 @@ mod tests {
         std::fs::write(dir.join("anotacoes.conflict1.txt"), "x").expect("arquivo");
 
         let mut encontrados = HashMap::<String, ConflictSlot>::new();
-        collect_conflict_files(&dir.to_string_lossy(), 0, &mut encontrados);
+        collect_conflict_files(&dir.to_string_lossy(), 0, &mut encontrados, &mut Vec::new());
         assert!(encontrados.is_empty(), "{:?}", encontrados.len());
 
         let _ = std::fs::remove_dir_all(&dir);

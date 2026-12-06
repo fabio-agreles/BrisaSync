@@ -124,6 +124,9 @@ struct Inner {
     /// O app está saindo: nenhum daemon novo sobe, e a subida em curso (que
     /// segura a trava do daemon por até ~20 s) é interrompida pelo `fim`.
     encerrando: AtomicBool,
+    /// Espelho de `daemon.is_some()` que se lê sem a trava (a subida a segura
+    /// por até ~20 s). Só serve a exibição; quem decide algo usa `is_running`.
+    rodando: AtomicBool,
     fim: tokio::sync::Notify,
 }
 
@@ -140,6 +143,7 @@ impl Rclone {
                 client,
                 proxy: std::sync::Mutex::new(String::new()),
                 encerrando: AtomicBool::new(false),
+                rodando: AtomicBool::new(false),
                 fim: tokio::sync::Notify::new(),
                 geracao: AtomicU64::new(0),
             }),
@@ -281,11 +285,18 @@ impl Rclone {
                 Ok(None) => true,
                 _ => {
                     *guard = None;
+                    self.inner.rodando.store(false, Ordering::SeqCst);
                     false
                 }
             },
             None => false,
         }
+    }
+
+    /// Há um daemon publicado? Lê sem a trava, então não espera a subida do
+    /// rclone; pode atrasar até a próxima `is_running` se o processo morreu.
+    pub fn provavelmente_rodando(&self) -> bool {
+        self.inner.rodando.load(Ordering::SeqCst)
     }
 
     /// Geração do daemon atual: começa em 0 e sobe a cada daemon novo que fica
@@ -324,7 +335,10 @@ impl Rclone {
         if let Some(daemon) = guard.as_mut() {
             match daemon.child.try_wait() {
                 Ok(None) => return Ok(daemon.port),
-                _ => *guard = None,
+                _ => {
+                    *guard = None;
+                    self.inner.rodando.store(false, Ordering::SeqCst);
+                }
             }
         }
 
@@ -444,6 +458,7 @@ impl Rclone {
             senha,
             proxy,
         });
+        self.inner.rodando.store(true, Ordering::SeqCst);
         Ok(port)
     }
 
@@ -528,10 +543,13 @@ impl Rclone {
             // Nunca repetir o corpo cru: numa falha de `config/create` o rclone
             // ecoa em `input` os parâmetros recebidos (senha, `client_secret`,
             // tokens). `mensagem_de_erro_rc` extrai só o campo `error`.
-            return Err(AppError::new(format!(
-                "rclone {method}: {}",
-                mensagem_de_erro_rc(&body)
-            )));
+            // Com código: o rclone respondeu com falha, ao contrário de um prazo
+            // ou conexão perdida. Não diz que nada mudou (um `sync/copy`
+            // síncrono pode falhar no meio); só que o pedido terminou lá.
+            return Err(AppError::com_codigo(
+                RECUSADO_PELO_RC,
+                format!("rclone {method}: {}", mensagem_de_erro_rc(&body)),
+            ));
         }
         if body.trim().is_empty() {
             return Ok(Value::Null);
@@ -568,10 +586,25 @@ impl Rclone {
     /// `prazo`; só depois disso o mata. Matar direto interrompia no meio a
     /// gravação de estado (listagens do bisync, cache) que o rclone faz ao sair.
     pub async fn stop_gracioso(&self, prazo: Duration) {
+        self.parar_daemon(None, prazo).await;
+    }
+
+    /// `stop` só se o daemon ainda é o da `geracao`: um daemon que subiu
+    /// depois (com o trabalho dele) não é derrubado por engano.
+    pub async fn stop_na_geracao(&self, geracao: u64) {
+        self.parar_daemon(Some(geracao), Duration::from_secs(3))
+            .await;
+    }
+
+    async fn parar_daemon(&self, geracao: Option<u64>, prazo: Duration) {
         let mut guard = self.inner.daemon.lock().await;
+        if geracao.is_some_and(|g| g != self.geracao()) {
+            return;
+        }
         let Some(mut daemon) = guard.take() else {
             return;
         };
+        self.inner.rodando.store(false, Ordering::SeqCst);
         let limite = tokio::time::Instant::now() + prazo;
         if matches!(daemon.child.try_wait(), Ok(None)) {
             let (usuario, senha) = daemon.credenciais();
@@ -643,6 +676,10 @@ fn comando_do_daemon(binary: &Path, usuario: &str, senha: &str, proxy: &str) -> 
         .arg("6")
         .arg("--checkers")
         .arg("8")
+        // Sufixo padrão (`.partial`): o download apaga o parcial que sobra de
+        // uma cópia interrompida. Pela variável e não por `--partial-suffix`,
+        // que um rclone externo anterior à 1.65 não conhece.
+        .env_remove("RCLONE_PARTIAL_SUFFIX")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         // O stderr traz a porta escolhida (ver `porta_do_log`); depois dela é
@@ -980,7 +1017,9 @@ mod tests {
 
         let rclone = Rclone::new();
         assert_eq!(rclone.geracao(), 0);
+        assert!(!rclone.provavelmente_rodando());
         let primeira = rclone.ensure().await.expect("primeiro daemon");
+        assert!(rclone.provavelmente_rodando());
         assert_eq!(rclone.geracao(), 1);
         // Reaproveitar o daemon vivo não muda a geração.
         assert_eq!(rclone.ensure().await.expect("mesmo daemon"), primeira);
@@ -993,6 +1032,7 @@ mod tests {
             "o rclone não saiu pelo core/quit"
         );
         assert!(!rclone.is_running().await);
+        assert!(!rclone.provavelmente_rodando());
 
         rclone.ensure().await.expect("segundo daemon");
         assert_eq!(rclone.geracao(), 2);
@@ -1006,7 +1046,11 @@ mod tests {
             .call_na_geracao(2, "core/version", json!({}), Duration::from_secs(5))
             .await
             .is_ok());
-        rclone.stop().await;
+        // O reinício pedido pela geração antiga não derruba o daemon novo.
+        rclone.stop_na_geracao(1).await;
+        assert!(rclone.is_running().await);
+        rclone.stop_na_geracao(2).await;
+        assert!(!rclone.is_running().await);
     }
 
     /// Teste de verdade contra o rclone instalado (roda só onde ele existe):
@@ -1056,6 +1100,11 @@ mod tests {
 /// Código do erro de `call_na_geracao` quando o daemon já é outro: a tarefa
 /// morreu com o daemon dela. Código, não texto: o texto segue o idioma.
 pub(crate) const OUTRA_GERACAO: &str = "outra_geracao";
+
+/// Código do erro de uma chamada que o rclone respondeu com falha: o pedido
+/// chegou ao fim lá dentro. Para o `sync/bisync` com `_async`, isso prova
+/// que nenhuma tarefa ficou criada (os erros vêm antes da inserção do job).
+pub(crate) const RECUSADO_PELO_RC: &str = "recusado_pelo_rc";
 
 /// Falha ao enviar uma chamada RC ou ler a resposta. Só a listagem ganha "operation timed out"
 /// (transitório em `retry`): o prazo de um `sync/bisync` é estado incerto (a

@@ -29,6 +29,7 @@ Baixe em [Releases](https://github.com/fabio-agreles/BrisaSync/releases/latest):
 | --- | --- |
 | `BrisaSync_x.y.z_amd64.deb` | Debian, Ubuntu, Mint — `sudo apt install ./*.deb` |
 | `BrisaSync-x.y.z-1.x86_64.rpm` | Fedora, RHEL, openSUSE — `sudo dnf install ./*.rpm` |
+| `brisasync-x.y.zrcN-1-x86_64.pkg.tar.zst` | Arch, Manjaro, EndeavourOS — `sudo pacman -U ./*.pkg.tar.zst`, ou monte você mesmo com o [`PKGBUILD`](packaging/arch/PKGBUILD) (`makepkg -si`) |
 | `BrisaSync_x.y.z_amd64.AppImage` | Qualquer Linux, sem instalar (usa o WebKitGTK do sistema) |
 | `BrisaSync-vx.y.z-x86_64.flatpak` | Flatpak (`app.brisasync.BrisaSync`), isolado |
 | `BrisaSync_x.y.z_x64-setup.exe` | Windows 10/11 (instalador NSIS, sem assinatura digital) |
@@ -38,12 +39,13 @@ O rclone vai dentro de todos os pacotes: não é preciso instalá-lo separadamen
 ## Documentação
 
 - [`app/README.md`](app/README.md) — arquitetura, como rodar do código, decisões de velocidade e limites conhecidos.
+- [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD) — receita do pacote para Arch Linux (reempacota o `.deb` do release; rclone incluso).
 - [`app/flatpak/README.md`](app/flatpak/README.md) — build offline do Flatpak e detalhes do manifesto.
 - [`PRIVACIDADE.md`](PRIVACIDADE.md) — política de privacidade.
 - [`SECURITY.md`](SECURITY.md) — como relatar uma vulnerabilidade (nunca em issue pública) e o que esperar.
 
 ## Estado
 
-Funciona em Linux (Flatpak, `.deb`, AppImage) e Windows. Limitações conhecidas: os pacotes não são assinados (o SmartScreen avisa no Windows), o AppImage não embute o WebKitGTK, e o projeto OAuth padrão do Google ainda não é verificado (teto de 100 contas — você pode usar suas próprias credenciais do Google Cloud em Ajustes → Avançado).
+Funciona em Linux (Flatpak, `.deb`, `.rpm`, pacote Arch, AppImage) e Windows. Versão atual: **1.2.0-rc.1** (versão candidata). Limitações conhecidas: os pacotes não são assinados (o SmartScreen avisa no Windows), o AppImage não embute o WebKitGTK, e o projeto OAuth padrão do Google ainda não é verificado (teto de 100 contas — você pode usar suas próprias credenciais do Google Cloud em Ajustes → Avançado).
 
 Licença: [MIT](LICENSE).

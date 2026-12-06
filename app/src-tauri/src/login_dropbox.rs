@@ -14,9 +14,8 @@ use tokio::net::TcpListener;
 
 use crate::login_comum::PRAZO_DO_NAVEGADOR;
 use crate::login_comum::{
-    agora_em_segundos, campo, campos_da_consulta, cancelada, classificar_retorno, codificar,
-    consulta_do_pedido, desafio_pkce, falha, ler_pedido, limpar_cancelamento, motivo,
-    pagina_de_erro, pagina_de_sucesso, responder, rfc3339, sorteio, Retorno,
+    agora_em_segundos, atender_conexao, cancelada, codificar, desafio_pkce, falha,
+    limpar_cancelamento, motivo, rfc3339, sorteio, Retorno,
 };
 
 const PORTA: u16 = 53682;
@@ -183,87 +182,37 @@ async fn abrir_porta() -> AppResult<Vec<TcpListener>> {
 
 async fn esperar_codigo(ouvintes: Vec<TcpListener>, estado: &str) -> AppResult<String> {
     let espera = async {
+        let estado: std::sync::Arc<str> = estado.into();
+        let (aviso, mut avisos) = tokio::sync::mpsc::channel(8);
         loop {
-            let (mut fluxo, _) = receber(&ouvintes).await?;
-
-            let pedido = ler_pedido(&mut fluxo).await;
-            let Some(consulta) = pedido
-                .as_deref()
-                .and_then(consulta_do_pedido)
-                .map(|consulta| consulta.to_string())
-            else {
-                responder(
-                    &mut fluxo,
-                    404,
-                    &pagina_de_erro("Nada aqui.", "Nothing here."),
-                )
-                .await;
-                continue;
-            };
-
-            let campos = campos_da_consulta(&consulta);
-
-            // O `state` vem antes de tudo: pedido que não é desta tentativa (outra
-            // aba, um script local, o `error=` forjado) não derruba a autorização.
-            let codigo = match classificar_retorno(&campos, estado) {
-                Retorno::Ignorar => {
-                    responder(
-                        &mut fluxo,
-                        400,
-                        &pagina_de_erro("Tentativa antiga", "Outdated attempt"),
-                    )
-                    .await;
-                    continue;
+            tokio::select! {
+                aceito = receber(&ouvintes) => {
+                    let (fluxo, _) = aceito?;
+                    tokio::spawn(atender_conexao(fluxo, estado.clone(), aviso.clone(), "Dropbox"));
                 }
-                Retorno::Codigo(codigo) => codigo,
-                Retorno::Recusa(erro) if erro == "missing_code" => {
-                    responder(
-                        &mut fluxo,
-                        400,
-                        &pagina_de_erro("Faltou o código", "The code is missing"),
-                    )
-                    .await;
-                    return Err(falha(
-                        "o Dropbox respondeu sem o código de autorização — tente de novo.",
-                        "Dropbox answered without the authorization code — try again.",
-                    ));
-                }
-                Retorno::Recusa(erro) => {
-                    let descricao = campo(&campos, "error_description").unwrap_or_default();
-                    let recusou = erro == "access_denied";
-                    responder(
-                        &mut fluxo,
-                        200,
-                        &pagina_de_erro(
-                            if recusou {
-                                "Autorização cancelada"
-                            } else {
-                                "O Dropbox recusou a autorização"
-                            },
-                            if recusou {
-                                "Authorization cancelled"
-                            } else {
-                                "Dropbox refused the authorization"
-                            },
-                        ),
-                    )
-                    .await;
-                    return Err(if recusou {
-                        falha(
+                Some(retorno) = avisos.recv() => match retorno {
+                    Retorno::Codigo(codigo) => return Ok(codigo),
+                    Retorno::Ignorar => {}
+                    Retorno::Recusa(erro, _) if erro == "missing_code" => {
+                        return Err(falha(
+                            "o Dropbox respondeu sem o código de autorização — tente de novo.",
+                            "Dropbox answered without the authorization code — try again.",
+                        ))
+                    }
+                    Retorno::Recusa(erro, _) if erro == "access_denied" => {
+                        return Err(falha(
                             "a autorização foi cancelada no navegador — nada foi alterado.",
                             "the authorization was cancelled in the browser — nothing was changed.",
-                        )
-                    } else {
-                        falha(
+                        ))
+                    }
+                    Retorno::Recusa(erro, descricao) => {
+                        return Err(falha(
                             &format!("o Dropbox recusou a autorização ({erro} {descricao})."),
                             &format!("Dropbox refused the authorization ({erro} {descricao})."),
-                        )
-                    });
+                        ))
+                    }
                 }
-            };
-
-            responder(&mut fluxo, 200, &pagina_de_sucesso()).await;
-            return Ok(codigo);
+            }
         }
     };
 

@@ -168,7 +168,7 @@ async fn bisync_real_aplica_filtros_conflitos_e_lixeira() {
 
     // O conflito sai com os nomes que a aba Conflitos reconhece.
     let mut achados = HashMap::<String, ConflictSlot>::new();
-    collect_conflict_files(&local.to_string_lossy(), 0, &mut achados);
+    collect_conflict_files(&local.to_string_lossy(), 0, &mut achados, &mut Vec::new());
     let slot = achados
         .values()
         .find(|slot| slot.base == "nota.txt")
