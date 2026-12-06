@@ -788,6 +788,7 @@ pub async fn download_file(
             .await;
         if let Err(erro) = copia {
             let _ = std::fs::remove_file(&tmp);
+            apagar_parciais_do_temporario(&target_dir, &tmp_nome);
             return Err(erro);
         }
         // O front não tem fluxo de sobrescrita no download: nunca substitui.
@@ -850,6 +851,28 @@ fn reservar_temporario(pasta: &Path) -> AppResult<(PathBuf, String)> {
 /// Com `substituir`, `rename` (no Windows, MoveFileEx com REPLACE_EXISTING).
 /// Destino que não é arquivo comum (pasta, link simbólico) é sempre recusado:
 /// trocar um link redirecionaria o que o usuário apontou para outro lugar.
+/// Apaga o `.partial` que o rclone deixa ao ser morto no meio da cópia
+/// (`<tmp>.<hash>.partial`). Só os do nosso temporário: o nome sorteado
+/// (`.brisasync-<16 hex>.tmp`) é único, nunca é de um arquivo do usuário.
+fn apagar_parciais_do_temporario(pasta: &Path, tmp_nome: &str) {
+    let prefixo = format!("{tmp_nome}.");
+    let Ok(entradas) = std::fs::read_dir(pasta) else {
+        return;
+    };
+    for entrada in entradas.flatten() {
+        let nome = entrada.file_name();
+        let Some(nome) = nome.to_str() else { continue };
+        // O que o rclone gera: `<tmp>.<8 caracteres>.partial` (CRC32 em hex
+        // desde a 1.68; letras e dígitos aleatórios na 1.65–1.67).
+        let hash = nome
+            .strip_prefix(prefixo.as_str())
+            .and_then(|resto| resto.strip_suffix(".partial"));
+        if hash.is_some_and(|h| h.len() == 8 && h.bytes().all(|b| b.is_ascii_alphanumeric())) {
+            let _ = std::fs::remove_file(entrada.path());
+        }
+    }
+}
+
 pub(crate) fn finalizar_download(tmp: &Path, dest: &Path, substituir: bool) -> AppResult<()> {
     let resultado = colocar_no_lugar(tmp, dest, substituir);
     // Depois de `rename` o tmp já não existe; nos outros casos sai aqui.
@@ -930,26 +953,51 @@ fn colocar_no_lugar(tmp: &Path, dest: &Path, substituir: bool) -> AppResult<()> 
         // shortcut: em FS sem hard link (FAT/exFAT) o nome final aparece antes
         // da cópia terminar; publicação atômica sem substituir exigiria
         // `renameat2`/`MoveFileEx` próprios (dependência nova).
-        // Só apaga se o nome ainda é o arquivo que criamos: outro programa pode
-        // ter movido o nosso e posto um dele no lugar durante a cópia.
-        if !ainda_e_nosso(&saida, dest) {
-            return Err(erro_de_disco(dest, erro));
-        }
+        // Não apaga pelo nome: entre conferir e apagar, outro programa
+        // poderia pôr um arquivo dele ali. Esvazia o nosso pelo descritor (que
+        // só alcança o arquivo que criamos) e pede para a pessoa apagá-lo.
+        // O descritor só alcança o nosso; mas só mandamos apagar o nome se ele
+        // ainda é o nosso (fora do Unix não há como saber: pede para conferir).
+        let nosso = ainda_e_nosso(&saida, dest);
+        let esvaziado = saida.set_len(0).is_ok();
         drop(saida);
-        if let Err(limpeza) = std::fs::remove_file(dest) {
-            // Não some calado: o arquivo incompleto impediria nova tentativa.
+        if esvaziado && nosso {
             return Err(AppError::new(crate::idioma::escolhe(
                 format!(
-                    "o download falhou ({erro}) e o arquivo incompleto {} não pôde ser removido ({limpeza}); apague-o antes de tentar de novo",
+                    "o download falhou ({erro}); ficou um arquivo vazio em {}: apague-o antes de tentar de novo",
                     dest.display()
                 ),
                 format!(
-                    "the download failed ({erro}) and the incomplete file {} could not be removed ({limpeza}); delete it before trying again",
+                    "the download failed ({erro}); an empty file was left at {}: delete it before trying again",
                     dest.display()
                 ),
             )));
         }
-        return Err(erro_de_disco(dest, erro));
+        return Err(AppError::new(crate::idioma::escolhe(
+                format!(
+                    "o download falhou ({erro}); não foi possível confirmar se {} é o arquivo incompleto do download ou um arquivo de outro programa: confira antes de apagar",
+                    dest.display()
+                ),
+                format!(
+                    "the download failed ({erro}); could not confirm whether {} is the incomplete download or another program's file: check it before deleting",
+                    dest.display()
+                ),
+        )));
+    }
+    // Cópia completa pelo descritor: só vale se o nome ainda aponta para ele
+    // (outro programa pode ter trocado o arquivo durante a cópia). O
+    // temporário fica para o chamador, que o apaga como em qualquer erro.
+    if !ainda_e_nosso(&saida, dest) && cfg!(unix) {
+        return Err(AppError::new(crate::idioma::escolhe(
+            format!(
+                "o arquivo {} foi trocado por outro programa durante o download; nada foi substituído",
+                dest.display()
+            ),
+            format!(
+                "the file {} was replaced by another program during the download; nothing was replaced",
+                dest.display()
+            ),
+        )));
     }
     Ok(())
 }
@@ -993,6 +1041,10 @@ pub async fn resolve_conflict(
             "invalid resolution action",
         )));
     }
+    // Conta como transferência: a resolução mexe no disco e depois espelha na
+    // nuvem pelo daemon, que não pode ser reiniciado por troca de proxy nem
+    // trocado por uma atualização no meio.
+    let _transferencia = crate::state::Transferencia::comecar(&state).await?;
 
     let base = Path::new(&base_name);
     if base_name.is_empty()
@@ -1818,6 +1870,36 @@ pub async fn empty_trash(state: State<'_, AppState>) -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn so_os_parciais_do_nosso_temporario_saem() {
+        let dir = std::env::temp_dir().join(format!("brisasync-parciais-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let nosso = ".brisasync-00000000000000ab.tmp";
+        for nome in [
+            format!("{nosso}.e3b0c442.partial"),
+            ".brisasync-00000000000000cd.tmp.e3b0c442.partial".to_string(),
+            "foto.jpg.e3b0c442.partial".to_string(),
+            format!("{nosso}.copia.partial"),
+            format!("{nosso}.Ab3xYz9Q.partial"),
+            format!("{nosso}.txt"),
+        ] {
+            std::fs::write(dir.join(nome), b"x").unwrap();
+        }
+        apagar_parciais_do_temporario(&dir, nosso);
+        assert!(!dir.join(format!("{nosso}.e3b0c442.partial")).exists());
+        // Formato da 1.65–1.67 (aleatório), também nosso.
+        assert!(!dir.join(format!("{nosso}.Ab3xYz9Q.partial")).exists());
+        // O de outro download, o do usuário e o que não é `.partial` ficam.
+        assert!(dir
+            .join(".brisasync-00000000000000cd.tmp.e3b0c442.partial")
+            .exists());
+        assert!(dir.join("foto.jpg.e3b0c442.partial").exists());
+        // Nome que o rclone não gera (não são 8 letras/dígitos): não é nosso.
+        assert!(dir.join(format!("{nosso}.copia.partial")).exists());
+        assert!(dir.join(format!("{nosso}.txt")).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[cfg(unix)]
     #[test]

@@ -292,8 +292,12 @@ async fn reconciliar_jobs_orfaos(app: &AppHandle, state: &AppState, ate: u64) {
         return;
     }
     for (job_id, record) in pendentes {
-        state.mark_job_done(job_id, record.geracao).await;
-        desfecho_de_orfao(state, &record).await;
+        // Só quem conclui dá o desfecho: se um daemon novo reaproveitou a id
+        // entre a coleta e aqui, `registrar_job` já o deu (via
+        // `depois_do_registro`) e o registro desta cópia não existe mais.
+        if state.concluir_se_pendente(job_id, record.geracao).await {
+            desfecho_de_orfao(state, &record).await;
+        }
     }
     let _ = app.emit("sync://changed", ());
     let _ = app.emit("sync://snapshot", snapshot(state).await);

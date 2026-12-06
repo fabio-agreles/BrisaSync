@@ -603,19 +603,58 @@ mod tests {
 
         // Recém-criada: pode ser uma sincronização de verdade rodando agora.
         assert_eq!(
-            super::remover_travas_antigas(&dir, Duration::from_secs(60), &nossas, None, morto),
+            super::remover_travas_antigas(
+                &dir,
+                Duration::from_secs(60),
+                &nossas,
+                None,
+                false,
+                morto
+            ),
             0
         );
         assert!(trava.exists());
 
         // Sem idade mínima, a trava antiga e morta sai — e só ela.
         assert_eq!(
-            super::remover_travas_antigas(&dir, Duration::from_secs(0), &nossas, None, morto),
+            super::remover_travas_antigas(
+                &dir,
+                Duration::from_secs(0),
+                &nossas,
+                None,
+                false,
+                morto
+            ),
             1
         );
         assert!(!trava.exists());
         assert!(dir.join("lista.path1.lst").exists());
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn trava_sem_pid_fica_enquanto_o_daemon_trabalha() {
+        use std::collections::HashSet;
+        use std::time::Duration;
+        let dir =
+            std::env::temp_dir().join(format!("brisasync-travas-sem-pid-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("pasta temporária");
+        let trava = dir.join("conta_Docs..home_Docs.lck");
+        std::fs::write(&trava, "").expect("trava");
+        let nossas = HashSet::from(["conta_Docs..home_Docs".to_string()]);
+        let morto = |_: u32| false;
+        // Daemon com tarefa: a trava sem PID pode estar sendo escrita.
+        assert_eq!(
+            super::remover_travas_antigas(&dir, Duration::ZERO, &nossas, None, true, morto),
+            0
+        );
+        assert!(trava.exists());
+        // Daemon ocioso: é sobra de uma escrita interrompida.
+        assert_eq!(
+            super::remover_travas_antigas(&dir, Duration::ZERO, &nossas, None, false, morto),
+            1
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

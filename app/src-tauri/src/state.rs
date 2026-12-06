@@ -272,6 +272,18 @@ impl AppState {
         self.concluir_job(job_id, geracao, None).await;
     }
 
+    /// Conclui a tarefa `(id, geração)` e diz se foi esta chamada que a
+    /// concluiu (falso: já concluída, ou a id é de outra geração agora).
+    pub async fn concluir_se_pendente(&self, job_id: u64, geracao: u64) -> bool {
+        match self.jobs.lock().await.get_mut(&job_id) {
+            Some(record) if !record.done && record.geracao == geracao => {
+                record.done = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Marca a tarefa como concluída junto com o que ela escreveu na pasta
     /// local, de uma vez: quem vê `done` já encontra as escritas.
     ///
@@ -997,7 +1009,10 @@ mod tests {
         let orfao = state.registrar_job(7, registro("b", 2, false)).await;
         assert_eq!(orfao.map(|r| r.profile_id), Some("a".to_string()));
         assert_eq!(state.jobs.lock().await[&7].profile_id, "b");
-        state.mark_job_done(7, 2).await;
+        // Só uma conclusão conta: a segunda (ou a de outra geração) não.
+        assert!(!state.concluir_se_pendente(7, 1).await);
+        assert!(state.concluir_se_pendente(7, 2).await);
+        assert!(!state.concluir_se_pendente(7, 2).await);
         assert!(state
             .registrar_job(7, registro("c", 3, false))
             .await
