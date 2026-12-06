@@ -153,6 +153,18 @@ describe("Dashboard: menu 'Pausar por…'", () => {
   });
 });
 
+describe("Dashboard: remover conta", () => {
+  it("avisa que a conexão também está no rclone.conf compartilhado", () => {
+    montarDashboard({ profiles: [] });
+    fireEvent.click(screen.getByRole("button", { name: "Remover a conta pessoal" }));
+    expect(
+      screen.getByText(
+        "Esta conexão fica na configuração do rclone deste computador e é compartilhada com ele: programas, scripts ou montagens que usem “pessoal” também deixam de funcionar.",
+      ),
+    ).toBeInTheDocument();
+  });
+});
+
 describe("Sidebar: closeQuits", () => {
   const props = {
     view: "dashboard" as const,
