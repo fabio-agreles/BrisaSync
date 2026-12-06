@@ -1952,14 +1952,28 @@ pub async fn restore_trash_item(
 /// própria `root` fica. Devolve `true` se pulou alguma coisa. Um erro ao
 /// apagar um item não para o resto; o primeiro é devolvido no fim.
 fn esvaziar_lixeira_em(root: &Path, ocupadas: &[String]) -> AppResult<bool> {
-    let Ok(entradas) = std::fs::read_dir(root) else {
-        return Ok(false);
+    let entradas = match std::fs::read_dir(root) {
+        Ok(entradas) => entradas,
+        // Sem lixeira ainda: nada a esvaziar.
+        Err(erro) if erro.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(erro) => return Err(erro_esvaziar_lixeira(&erro)),
     };
     let mut pulou = false;
     let mut primeiro_erro = None;
-    for entrada in entradas.flatten() {
-        let Ok(tipo) = entrada.file_type() else {
-            continue;
+    for entrada in entradas {
+        let entrada = match entrada {
+            Ok(entrada) => entrada,
+            Err(erro) => {
+                primeiro_erro.get_or_insert(erro);
+                continue;
+            }
+        };
+        let tipo = match entrada.file_type() {
+            Ok(tipo) => tipo,
+            Err(erro) => {
+                primeiro_erro.get_or_insert(erro);
+                continue;
+            }
         };
         let caminho = entrada.path();
         let link = e_link(&entrada);
@@ -1981,12 +1995,16 @@ fn esvaziar_lixeira_em(root: &Path, ocupadas: &[String]) -> AppResult<bool> {
         }
     }
     if let Some(erro) = primeiro_erro {
-        return Err(AppError::new(crate::idioma::escolhe(
-            format!("não foi possível esvaziar a lixeira: {erro}"),
-            format!("couldn't empty the trash: {erro}"),
-        )));
+        return Err(erro_esvaziar_lixeira(&erro));
     }
     Ok(pulou)
+}
+
+fn erro_esvaziar_lixeira(erro: &std::io::Error) -> AppError {
+    AppError::new(crate::idioma::escolhe(
+        format!("não foi possível esvaziar a lixeira: {erro}"),
+        format!("couldn't empty the trash: {erro}"),
+    ))
 }
 
 #[tauri::command]
@@ -2412,6 +2430,30 @@ mod tests {
         assert!(!pulou);
         assert!(!root.join("ocupada").exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lixeira_ilegivel_e_erro() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = pasta_temporaria("lixeira-ilegivel");
+        std::fs::write(root.join("a.txt"), b"x").expect("escrever");
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+        // Como root a leitura passa mesmo com 000: o teste não se aplica.
+        let aplica = std::fs::read_dir(&root).is_err();
+        let resultado = esvaziar_lixeira_em(&root, &[]);
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).ok();
+        if aplica {
+            assert!(resultado.is_err());
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn lixeira_inexistente_nao_e_erro() {
+        let dir = pasta_temporaria("lixeira-inexistente");
+        assert!(!esvaziar_lixeira_em(&dir.join("nao-existe"), &[]).expect("esvaziar"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
