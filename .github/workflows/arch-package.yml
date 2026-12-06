@@ -1,0 +1,63 @@
+name: Pacote Arch
+
+# Reempacota o .deb da release num .zst do Arch e anexa à mesma release.
+# Chamado pelo release.yml em toda tag; também manual (ex.: para uma release já publicada).
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "Tag da release, por exemplo v1.2.0-rc.3"
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag da release, por exemplo v1.2.0-rc.3"
+        type: string
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  arch:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    env:
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Instalar o GitHub CLI
+        run: pacman -Syu --noconfirm github-cli
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.tag }}
+
+      - name: Baixar o .deb da release
+        # Release estável é rascunho até ser publicada: a URL pública do asset não
+        # funciona, então o download tem de ser pelo gh. O makepkg usa o arquivo local.
+        run: |
+          _tag=${TAG#v}
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "BrisaSync_${_tag}_amd64.deb" --dir packaging/arch
+
+      - name: Montar o pacote
+        run: |
+          _tag=${TAG#v}
+          pkgver=$(sed -E 's/-//; s/(rc|beta)\./\1/' <<< "$_tag")
+          sha=$(sha256sum "packaging/arch/BrisaSync_${_tag}_amd64.deb" | cut -d' ' -f1)
+          sed -i -E \
+            -e "s/^_tag=.*/_tag=${_tag}/" \
+            -e "s/^pkgver=.*/pkgver=${pkgver}/" \
+            -e "0,/^sha256sums=\('[^']*'/s//sha256sums=('${sha}'/" \
+            packaging/arch/PKGBUILD
+          useradd -m builder
+          chown -R builder packaging/arch
+          # As dependências de execução não precisam estar instaladas para empacotar.
+          su builder -c "cd '$PWD/packaging/arch' && makepkg -f --noconfirm --nodeps"
+          # O site monta o link com este nome (site/src/lib/release.ts, archVersion).
+          test -f "packaging/arch/brisasync-${pkgver}-1-x86_64.pkg.tar.zst" || { echo "::error::nome do pacote inesperado"; ls packaging/arch; exit 1; }
+          echo "PKGVER=$pkgver" >> "$GITHUB_ENV"
+
+      - name: Anexar o pacote à release
+        run: gh release upload "$TAG" "packaging/arch/brisasync-${PKGVER}-1-x86_64.pkg.tar.zst" --repo "$GITHUB_REPOSITORY" --clobber

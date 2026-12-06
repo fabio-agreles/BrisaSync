@@ -155,3 +155,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release upload "${{ github.ref_name }}" "BrisaSync-${{ github.ref_name }}-x86_64.flatpak" --clobber
+
+  arch:
+    needs: build
+    uses: ./.github/workflows/arch-package.yml
+    with:
+      tag: ${{ github.ref_name }}
+    secrets: inherit
