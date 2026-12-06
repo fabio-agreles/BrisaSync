@@ -338,6 +338,8 @@ const EN: Record<string, string> = {
     "This dialog closes by itself when done. If the browser did not open, click Cancel and try again.",
   "O Google ainda não verificou este app: na tela do Google, clique em “Continuar”. Se aparecer “acesso bloqueado” por limite de usuários, use um projeto OAuth seu em Ajustes → Avançado.":
     "Google has not verified this app yet: on the Google screen, click “Continue”. If you see “access blocked” because of the user limit, use your own OAuth project in Settings → Advanced.",
+  "O app do BrisaSync no Dropbox ainda não tem aprovação de produção: ele aceita no máximo 500 contas, e o Dropbox pode congelar novas conexões antes disso. Se a conexão for recusada, use um app seu do Dropbox em Ajustes → Avançado.":
+    "BrisaSync's Dropbox app does not have production approval yet: it accepts at most 500 accounts, and Dropbox may freeze new connections before that. If the connection is refused, use your own Dropbox app in Settings → Advanced.",
   "Como contornar":
     "How to work around it",
   "Aguardando autorização…": "Waiting for authorization…",

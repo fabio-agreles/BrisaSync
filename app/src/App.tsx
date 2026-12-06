@@ -702,13 +702,13 @@ export default function App() {
         <AddAccountModal
           onClose={() => setAddAccountOpen(false)}
           onConnect={addAccount}
-          onOpenSettings={() => {
+          onOpenSettings={(secao) => {
             setAddAccountOpen(false);
             setSettingsTabRequest({ tab: "contas", nonce: Date.now() });
             setView("settings");
             setTimeout(() => {
               document
-                .getElementById("settings-google-oauth")
+                .getElementById(secao)
                 ?.scrollIntoView({ behavior: "smooth", block: "start" });
             }, 80);
           }}
