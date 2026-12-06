@@ -659,9 +659,14 @@ fn comando_do_daemon(binary: &Path, usuario: &str, senha: &str, proxy: &str) -> 
         // o rclone leva 403 em cascata e o “pacer” passa a dormir 8 s, 16 s por
         // tentativa — a sincronização anda a poucos KB/s mesmo com banda sobrando.
         // Pedir menos por segundo evita o castigo e o resultado é mais rápido.
-        .arg("--tpslimit")
-        .arg("10")
-        .arg("--tpslimit-burst")
+        // O teto vale só para o Drive: um `--tpslimit` global também segurava
+        // OneDrive, Dropbox e Nextcloud, que têm limites próprios. Vale por
+        // conta: duas contas Google ao mesmo tempo têm 10 pedidos por segundo
+        // cada, contra 10 somados antes. Aceito, porque a cota do Google é por
+        // usuário dentro do projeto.
+        .arg("--drive-pacer-min-sleep")
+        .arg("100ms")
+        .arg("--drive-pacer-burst")
         .arg("20")
         // Arquivos menores que o corte sobem em uma única requisição (em vez de
         // uma por pedaço); os maiores usam pedaços de 32 MiB, o que reduz de ~13
@@ -946,6 +951,29 @@ mod tests {
                 "{variavel} não foi removida: {removidas:?}"
             );
         }
+    }
+
+    /// O teto de pedidos vale só para o Google Drive: um `--tpslimit` global
+    /// também segurava OneDrive, Dropbox e Nextcloud, que têm limites próprios.
+    #[test]
+    fn teto_de_pedidos_so_no_google() {
+        let cmd = comando_do_daemon(Path::new("/bin/true"), "u", "s", "");
+        let args: Vec<String> = cmd
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into())
+            .collect();
+        assert!(!args.iter().any(|a| a.starts_with("--tpslimit")));
+        let pos = args
+            .iter()
+            .position(|a| a == "--drive-pacer-min-sleep")
+            .expect("pacer do drive");
+        assert_eq!(args[pos + 1], "100ms");
+        let pos = args
+            .iter()
+            .position(|a| a == "--drive-pacer-burst")
+            .expect("rajada do drive");
+        assert_eq!(args[pos + 1], "20");
     }
 
     /// Prontidão só conta com uma resposta de `core/version` que tenha versão:
