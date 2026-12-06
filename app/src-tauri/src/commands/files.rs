@@ -414,6 +414,41 @@ pub(crate) fn original_igual_a_copia(original: Option<&Value>, copia: Option<&Va
     !comuns.is_empty() && comuns.iter().all(|&igual| igual)
 }
 
+/// `_config` do envio. Sem nada no destino, `IgnoreExisting` impede que o
+/// rclone sobrescreva o que outro programa criar ali durante a transferência;
+/// com backup, o que for substituído vai para `BackupDir`.
+pub(crate) fn config_do_envio(existia: bool, backup: Option<String>) -> Value {
+    match (existia, backup) {
+        (_, Some(dir)) => json!({ "BackupDir": dir }),
+        (false, None) => json!({ "IgnoreExisting": true }),
+        (true, None) => json!({}),
+    }
+}
+
+/// O que está na nuvem depois do envio é o que enviamos? Com hash comum, vale
+/// `original_igual_a_copia`; sem hash comparável (WebDAV sem sha1/md5), só o
+/// tamanho: divergindo, outro programa pôs outro arquivo ali.
+pub(crate) fn envio_confere(local: Option<&Value>, remoto: Option<&Value>) -> bool {
+    let (Some(local), Some(remoto)) = (local, remoto) else {
+        return false;
+    };
+    if original_igual_a_copia(Some(local), Some(remoto)) {
+        return true;
+    }
+    let hashes = |item: &Value| item.get("Hashes").and_then(Value::as_object).cloned();
+    let (a, b) = (hashes(local), hashes(remoto));
+    let comum = match (&a, &b) {
+        (Some(a), Some(b)) => a.iter().any(|(tipo, valor)| {
+            let nao_vazio =
+                |v: Option<&Value>| v.and_then(Value::as_str).is_some_and(|s| !s.is_empty());
+            nao_vazio(Some(valor)) && nao_vazio(b.get(tipo))
+        }),
+        _ => false,
+    };
+    let tamanho = |item: &Value| item.get("Size").and_then(Value::as_i64);
+    !comum && tamanho(local).is_some() && tamanho(local) == tamanho(remoto)
+}
+
 /// Onde fica, dentro da conta, a cópia de segurança de um envio que
 /// substituiu algo: na lixeira da nuvem do app (`.brisasync-lixeira/envios`).
 /// Fora de qualquer pasta sincronizada — com a raiz da conta sincronizada, a
@@ -566,20 +601,23 @@ pub async fn upload_file(
             let mut corpo = json!({ "srcFs": local_path, "dstFs": dst_fs });
             let existente = tipo_na_nuvem(&state, &format!("{account}:"), &remote_path).await?;
             colisao_de_tipo(existente, true)?;
-            if existente.is_some() {
-                if !overwrite.unwrap_or(false) {
-                    return Err(AppError::com_codigo(
-                        "pasta_existe",
-                        crate::idioma::escolhe(
-                            format!("já existe a pasta \"{name}\" na nuvem"),
-                            format!("the folder \"{name}\" already exists in the cloud"),
-                        ),
-                    ));
-                }
-                corpo["_config"] = json!({
-                    "BackupDir": backup_do_envio(&account, &remote_path, now_ms())
-                });
+            if existente.is_some() && !overwrite.unwrap_or(false) {
+                return Err(AppError::com_codigo(
+                    "pasta_existe",
+                    crate::idioma::escolhe(
+                        format!("já existe a pasta \"{name}\" na nuvem"),
+                        format!("the folder \"{name}\" already exists in the cloud"),
+                    ),
+                ));
             }
+            // Sem destino prévio, `IgnoreExisting`: não há conferência por arquivo;
+            // o efeito é só não sobrescrever o que outro programa criar no meio.
+            corpo["_config"] = config_do_envio(
+                existente.is_some(),
+                existente
+                    .is_some()
+                    .then(|| backup_do_envio(&account, &remote_path, now_ms())),
+            );
             state
                 .rclone
                 .call("sync/copy", corpo, Duration::from_secs(3600))
@@ -636,16 +674,20 @@ pub async fn upload_file(
                 anterior = Some(copia);
             }
 
+            let mut corpo = json!({
+                "srcFs": parent,
+                "srcRemote": name,
+                "dstFs": destination,
+                "dstRemote": name
+            });
+            if existente.is_none() {
+                corpo["_config"] = config_do_envio(false, None);
+            }
             let envio = state
                 .rclone
                 .call(
                     "operations/copyfile",
-                    json!({
-                        "srcFs": parent,
-                        "srcRemote": name,
-                        "dstFs": destination,
-                        "dstRemote": name
-                    }),
+                    corpo,
                     Duration::from_secs(3600),
                 )
                 .await;
@@ -674,6 +716,21 @@ pub async fn upload_file(
                     format!("{erro}. A versão anterior está guardada em {account}:{copia}."),
                     format!("{erro}. The previous version is kept at {account}:{copia}."),
                 )));
+            }
+            if existente.is_none() {
+                // Sobra uma janela dentro do provedor (entre o `IgnoreExisting`
+                // checar e gravar); aqui só se acusa o que já aconteceu.
+                let local = ler_stat(&state, &parent, &name).await;
+                let remoto = ler_stat(&state, &conta_fs, &remote_path).await;
+                if !envio_confere(local.as_ref(), remoto.as_ref()) {
+                    return Err(AppError::com_codigo(
+                        "arquivo_apareceu",
+                        crate::idioma::escolhe(
+                            format!("outro programa criou \"{name}\" na nuvem durante o envio; nada foi substituído — confira as duas versões"),
+                            format!("another program created \"{name}\" in the cloud during the upload; nothing was replaced — check both versions"),
+                        ),
+                    ));
+                }
             }
         }
         Ok(())
@@ -1869,6 +1926,32 @@ pub async fn empty_trash(state: State<'_, AppState>) -> AppResult<()> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn envio_sem_destino_nao_sobrescreve() {
+        assert_eq!(
+            config_do_envio(false, None),
+            json!({ "IgnoreExisting": true })
+        );
+        assert_eq!(
+            config_do_envio(true, Some("c:.b/x".into())),
+            json!({ "BackupDir": "c:.b/x" })
+        );
+    }
+
+    #[test]
+    fn envio_confere_por_hash_ou_tamanho() {
+        let local = json!({"Size": 3, "IsDir": false, "Hashes": {"md5": "aa", "sha1": "s"}});
+        let igual = json!({"Size": 3, "IsDir": false, "Hashes": {"md5": "aa"}});
+        let outro = json!({"Size": 3, "IsDir": false, "Hashes": {"md5": "bb"}});
+        let sem_hash_igual = json!({"Size": 3, "IsDir": false});
+        let sem_hash_outro = json!({"Size": 9, "IsDir": false});
+        assert!(envio_confere(Some(&local), Some(&igual)));
+        assert!(!envio_confere(Some(&local), Some(&outro)));
+        assert!(envio_confere(Some(&local), Some(&sem_hash_igual)));
+        assert!(!envio_confere(Some(&local), Some(&sem_hash_outro)));
+        assert!(!envio_confere(Some(&local), None));
+    }
     use super::*;
 
     #[test]

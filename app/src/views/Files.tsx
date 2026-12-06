@@ -213,6 +213,9 @@ export function Files({
             "ok",
           );
           await recarregarSeAberta();
+        } else if (errorCode(cause) === "arquivo_apareceu") {
+          // O arquivo novo na nuvem não estava na listagem aberta.
+          await recarregarSeAberta();
         }
       } finally {
         if (montado.current) {

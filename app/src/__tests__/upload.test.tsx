@@ -115,6 +115,20 @@ describe("Files: toasts de envio honestos", () => {
     expect(notify.mock.calls.every((c) => c[1] !== "ok")).toBe(true);
   });
 
+  it("arquivo_apareceu mostra a mensagem do backend e recarrega a listagem", async () => {
+    open.mockResolvedValue(["/h/a.txt"]);
+    vi.spyOn(api, "uploadFile").mockRejectedValue({
+      code: "arquivo_apareceu",
+      message: "outro programa criou a.txt",
+    });
+    const notify = vi.fn();
+    montar(notify);
+    const listar = vi.mocked(api.listRemote);
+    fireEvent.click(await screen.findByRole("button", { name: /^Enviar$/ }));
+    await waitFor(() => expect(notify).toHaveBeenCalledWith("outro programa criou a.txt", "error"));
+    await waitFor(() => expect(listar.mock.calls.length).toBeGreaterThan(1));
+  });
+
   it("tipo_diferente avisa, pula o arquivo e segue com o próximo", async () => {
     open.mockResolvedValue(["/h/a", "/h/b.txt"]);
     const enviar = vi
