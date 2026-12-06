@@ -113,6 +113,10 @@ pub struct AppState {
     /// Pastas que a última varredura de conflitos não conseguiu ler; só
     /// avisa de novo quando esse conjunto muda.
     pub conflitos_incompletos: Mutex<Vec<String>>,
+    /// Serializa `scan_conflicts_inner` (varredura recursiva das pastas): duas
+    /// chamadas simultâneas esperam em fila em vez de varrer em dobro.
+    /// Ordem: esta trava vem antes de `profiles` e `conflitos_incompletos`.
+    pub varredura_conflitos: Mutex<()>,
     /// Job do `operations/size` em andamento, `(jobid, geracao)`. Um pedido
     /// novo para o anterior; fica fora de `jobs`, então nunca conta como
     /// sincronização.
@@ -178,6 +182,7 @@ impl AppState {
             conexao: Mutex::new(()),
             lixeira_trava: Mutex::new(()),
             conflitos_incompletos: Mutex::new(Vec::new()),
+            varredura_conflitos: Mutex::new(()),
             tamanho_em_curso: Mutex::new(None),
             em_manutencao: AtomicBool::new(false),
             transferencias: AtomicUsize::new(0),

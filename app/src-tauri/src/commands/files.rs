@@ -155,6 +155,7 @@ pub(super) fn conflito_valido(slot: &ConflictSlot) -> bool {
 }
 
 async fn scan_conflicts_inner(state: &AppState) -> Vec<Conflict> {
+    let _varredura = state.varredura_conflitos.lock().await;
     let profiles = state.profiles.lock().await.clone();
     let mut conflicts = Vec::new();
     let mut incompletas_geral: Vec<String> = Vec::new();

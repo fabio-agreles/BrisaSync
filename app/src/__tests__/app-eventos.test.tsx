@@ -194,6 +194,39 @@ describe("App: eventos", () => {
   });
 });
 
+describe("App: varredura de conflitos", () => {
+  it("abertura não espera a varredura de conflitos", async () => {
+    api.scanConflicts.mockReturnValue(new Promise(() => undefined));
+    render(<App />);
+    // Os passos finais da abertura (uso da conta) rodam com a varredura pendurada.
+    await waitFor(() => expect(api.accountUsage).toHaveBeenCalled());
+    expect(api.scanConflicts).toHaveBeenCalledTimes(1);
+  });
+
+  it("conclusões durante uma varredura geram só mais uma", async () => {
+    await abrir();
+    vi.useFakeTimers();
+    let liberar: (v: never[]) => void = () => undefined;
+    api.scanConflicts.mockReset();
+    api.scanConflicts.mockImplementation(() => new Promise((r) => (liberar = r)));
+    for (let i = 0; i < 3; i++) {
+      emitir("sync://changed", { concluidas: 1 });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1100);
+      });
+    }
+    expect(api.scanConflicts).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      liberar([]);
+    });
+    expect(api.scanConflicts).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      liberar([]);
+    });
+    expect(api.scanConflicts).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("App: polling", () => {
   it("polling_para_com_janela_oculta", async () => {
     configurar([perfil("p1")], { ...SNAP, running: true, jobs: 1 });
