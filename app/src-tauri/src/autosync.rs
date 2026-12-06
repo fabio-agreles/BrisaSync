@@ -28,7 +28,7 @@ use notify::{
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::{atomic::Ordering, Arc, Mutex},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, Manager};
@@ -128,6 +128,9 @@ struct Shared {
     /// consulta achou a mudança, ela fica guardada aqui em vez de se perder
     /// até a próxima rodada por intervalo.
     nuvem: Mutex<HashSet<String>>,
+    /// Perfis cujas marcas já voltaram à fila depois de uma preparação que
+    /// falhou: uma vez por sequência de falhas, para não girar sem fim.
+    restauradas: Mutex<HashSet<String>>,
 }
 
 /// Uma pasta que passou a não poder ser observada em tempo real.
@@ -190,6 +193,7 @@ impl Shared {
     /// A rodada do perfil acabou: se sobrou evento que não foi do rclone, a
     /// pasta fica marcada e roda de novo depois do silêncio e da carência.
     fn terminou(&self, profile_id: &str, escritas: Option<&[String]>) {
+        self.rodada_comecou(profile_id);
         let Some(registro) = self
             .durante
             .lock()
@@ -225,10 +229,93 @@ impl Shared {
             .unwrap_or(false)
     }
 
+    #[cfg(test)]
     fn take_nuvem(&self, profile_id: &str) {
         if let Ok(mut nuvem) = self.nuvem.lock() {
             nuvem.remove(profile_id);
         }
+    }
+
+    /// A preparação falhou antes de a rodada começar: devolve as marcas que o
+    /// agendador consumiu, uma vez por sequência de falhas. `attempted` fica
+    /// como está, então a nova tentativa ainda espera o COOLDOWN.
+    fn restaurar_marcas(&self, profile_id: &str, nuvem: bool, mudanca: Option<Instant>) -> bool {
+        // Rodada só por intervalo não tem marca; não gasta a restauração.
+        if !nuvem && mudanca.is_none() {
+            return false;
+        }
+        let primeira = self
+            .restauradas
+            .lock()
+            .map(|mut restauradas| restauradas.insert(profile_id.to_string()))
+            .unwrap_or(false);
+        if !primeira {
+            return false;
+        }
+        if nuvem {
+            self.marcar_nuvem(profile_id);
+        }
+        if let Some(instante) = mudanca {
+            // Volta com o instante original (já cumpriu a quietude); um evento
+            // que chegou durante a preparação fica com o dele (e a quietude dele).
+            if let Ok(mut dirty) = self.dirty.lock() {
+                dirty.entry(profile_id.to_string()).or_insert(instante);
+            }
+        }
+        true
+    }
+
+    /// Consome só as marcas que dispararam a rodada e devolve o que consumiu
+    /// `(nuvem, instante da mudança local)`, para `restaurar_marcas` devolver
+    /// exatamente isso se a preparação falhar. A marca local só sai se ainda
+    /// estiver pronta agora, sob a trava: um evento que chegou depois da
+    /// decisão renova o instante e continua marcado (com a quietude dele). Uma
+    /// mudança local ainda em quietude não é levada por uma rodada da nuvem.
+    fn consumir_marcas(
+        &self,
+        profile_id: &str,
+        por_mudanca: bool,
+        por_nuvem: bool,
+    ) -> (bool, Option<Instant>) {
+        let mudanca = if por_mudanca {
+            self.dirty.lock().ok().and_then(|mut dirty| {
+                let pronta = dirty.get(profile_id).is_some_and(|t| t.elapsed() >= QUIET);
+                if pronta {
+                    dirty.remove(profile_id)
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
+        let nuvem = por_nuvem
+            && self
+                .nuvem
+                .lock()
+                .map(|mut nuvem| nuvem.remove(profile_id))
+                .unwrap_or(false);
+        (nuvem, mudanca)
+    }
+
+    /// A rodada começou (ou terminou): a próxima falha pode restaurar de novo.
+    fn rodada_comecou(&self, profile_id: &str) {
+        if let Ok(mut restauradas) = self.restauradas.lock() {
+            restauradas.remove(profile_id);
+        }
+    }
+
+    /// `(por_mudanca, por_nuvem)`: o que pede rodada, dado o tempo `ocioso`
+    /// desde a última rodada ou tentativa.
+    fn gatilhos(&self, profile_id: &str, ocioso: Duration) -> (bool, bool) {
+        let por_mudanca = self
+            .dirty_for(profile_id)
+            .map(|parado| parado >= QUIET && ocioso >= COOLDOWN)
+            .unwrap_or(false);
+        // Só a pasta que contém a mudança: um arquivo novo em outro canto da
+        // conta não acorda todas as pastas dela.
+        let por_nuvem = self.tem_nuvem(profile_id) && ocioso >= COOLDOWN;
+        (por_mudanca, por_nuvem)
     }
 
     fn note_attempt(&self, profile_id: &str) {
@@ -310,6 +397,8 @@ fn ignored(path: &Path) -> bool {
         || name.ends_with(".tmp")
         || name.ends_with(".swp")
         || name.ends_with(".lck")
+        // Arquivo parcial do rclone durante um download da aba Arquivos.
+        || name.ends_with(".partial")
         || name == ".brisasync_check"
         || path.components().any(|part| part.as_os_str() == ".git")
 }
@@ -951,11 +1040,11 @@ async fn avisar_falha_de_watch(state: &AppState, falha: &WatchFalhou) {
 async fn supervise<W: Watcher + ?Sized>(
     app: &AppHandle,
     state: &AppState,
-    shared: &Shared,
+    shared: &Arc<Shared>,
     mut watcher: Option<&mut W>,
     nuvem: &mut Nuvem,
 ) {
-    if state.paused.load(Ordering::SeqCst) {
+    if crate::commands::rodadas_suspensas(state) {
         shared.clear_dirty();
         nuvem.publicar(HashSet::new());
         return;
@@ -1046,45 +1135,55 @@ async fn supervise<W: Watcher + ?Sized>(
         };
 
         let por_intervalo = ocioso >= profile_interval;
-        let por_mudanca = shared
-            .dirty_for(&profile.id)
-            .map(|parado| parado >= QUIET && ocioso >= COOLDOWN)
-            .unwrap_or(false);
-        // Só a pasta que contém a mudança: um arquivo novo em outro canto da
-        // conta não acorda todas as pastas dela.
-        let por_nuvem = shared.tem_nuvem(&profile.id) && ocioso >= COOLDOWN;
+        let (por_mudanca, por_nuvem) = shared.gatilhos(&profile.id, ocioso);
 
         if !por_intervalo && !por_mudanca && !por_nuvem {
             continue;
         }
 
-        shared.take_dirty(&profile.id);
-        shared.take_nuvem(&profile.id);
+        let marcas = shared.consumir_marcas(&profile.id, por_mudanca, por_nuvem);
         shared.note_attempt(&profile.id);
 
         // Cada pasta prepara a própria rodada em tarefa separada: a conferência
         // de segurança de uma árvore lenta não atrasa as outras pastas.
         let app = app.clone();
+        let shared = Arc::clone(shared);
         let id = profile.id.clone();
         let local_path = profile.local_path.clone();
         tauri::async_runtime::spawn(async move {
             let state = app.state::<AppState>();
-            iniciar_automatica(&app, &state, &id, &local_path).await;
+            iniciar_automatica(&app, &state, &shared, &id, &local_path, marcas).await;
         });
     }
 }
 
 /// Uma rodada pedida pelo agendador. Erro vira aviso na pasta e na atividade.
-async fn iniciar_automatica(app: &AppHandle, state: &AppState, id: &str, local_path: &str) {
+/// `marcas`: `(por_nuvem, por_mudanca)` que o agendador consumiu para pedi-la.
+async fn iniciar_automatica(
+    app: &AppHandle,
+    state: &AppState,
+    shared: &Shared,
+    id: &str,
+    local_path: &str,
+    (por_nuvem, por_mudanca): (bool, Option<Instant>),
+) {
     let Err(error) = start_profile_auto(state, id).await else {
+        shared.rodada_comecou(id);
         return;
     };
     // Pausa que chegou durante a preparação não é falha da pasta, nem a pasta
-    // ter sido editada, desativada ou removida no meio do caminho.
-    if state.paused.load(Ordering::SeqCst)
-        || error.code.as_deref() == Some(crate::commands::PASTA_ALTERADA)
-    {
+    // ter sido editada, desativada ou removida no meio do caminho: a retomada
+    // e a próxima leitura das pastas já pedem a rodada de novo.
+    if crate::commands::rodadas_suspensas(state) || !deve_restaurar(&error) {
         return;
+    }
+    // Falhou antes de a rodada existir (listagem, rede, rclone recusou): a
+    // mudança volta à fila em vez de esperar o intervalo inteiro.
+    shared.restaurar_marcas(id, por_nuvem, por_mudanca);
+    // Token recusado na preparação: o mesmo reparo de contas que o monitor
+    // faz quando uma rodada falha assim (no máximo a cada 10 minutos).
+    if crate::monitor::texto::falha_de_token(&error.message) {
+        crate::monitor::reparar_contas_em_segundo_plano(app);
     }
     // Se o pedido nem chegou ao rclone, a pasta precisa mostrar o erro —
     // senão o cartão continua “em dia” enquanto a atividade diz o contrário.
@@ -1100,12 +1199,23 @@ async fn iniciar_automatica(app: &AppHandle, state: &AppState, id: &str, local_p
     let _ = app.emit("sync://changed", ());
 }
 
+/// Falha de preparação que devolve as marcas e vira erro na pasta. Pausa
+/// (inclusive manutenção), pasta alterada e pasta já ocupada não: quem as
+/// causou dispara a pasta de novo.
+fn deve_restaurar(error: &crate::error::AppError) -> bool {
+    use crate::commands::{PASTA_ALTERADA, PASTA_SINCRONIZANDO, PAUSADA};
+    !matches!(
+        error.code.as_deref(),
+        Some(PAUSADA | PASTA_ALTERADA | PASTA_SINCRONIZANDO)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        desde_a_ultima_rodada, handle_event, ignored, ocupada, relevant, sobrou_mudanca,
-        sync_watches, Alvo, Durante, FiltroGuardado, Observada, Shared, MAX_EVENTOS_DURANTE,
-        RETRY_WATCH,
+        desde_a_ultima_rodada, deve_restaurar, handle_event, ignored, ocupada, relevant,
+        sobrou_mudanca, sync_watches, Alvo, Durante, FiltroGuardado, Observada, Shared, COOLDOWN,
+        MAX_EVENTOS_DURANTE, QUIET, RETRY_WATCH,
     };
     use crate::filtro::Filtro;
     use notify::{
@@ -1741,6 +1851,9 @@ mod tests {
     #[test]
     fn ignora_lixo_de_editor_e_de_escritorio() {
         assert!(ignored(Path::new("/p/.~TABELA.xls")));
+        assert!(ignored(Path::new(
+            "/p/.brisasync-0123456789abcdef.tmp.a1b2.partial"
+        )));
         assert!(ignored(Path::new("/p/~$contrato.docx")));
         assert!(ignored(Path::new("/p/.goutputstream-ABC123")));
         assert!(ignored(Path::new("/p/nota.tmp")));
@@ -1796,5 +1909,111 @@ mod tests {
         p.resync_needed = false;
         p.last_sync = None;
         assert_eq!(desde_a_ultima_rodada(&p, intervalo, 61_000), intervalo);
+    }
+
+    #[test]
+    fn restaurar_marcas_devolve_a_mudanca_da_nuvem_uma_vez_por_sequencia_de_falhas() {
+        let shared = Shared::default();
+        shared.marcar_nuvem("p");
+        shared.take_nuvem("p");
+        assert!(shared.restaurar_marcas("p", true, None));
+        assert!(shared.tem_nuvem("p"));
+        shared.take_nuvem("p");
+        assert!(!shared.restaurar_marcas("p", true, None));
+        assert!(!shared.tem_nuvem("p"));
+        shared.terminou("p", None);
+        assert!(shared.restaurar_marcas("p", true, None));
+        assert!(shared.tem_nuvem("p"));
+    }
+
+    #[test]
+    fn restaurar_marcas_da_mudanca_local_fica_pronta_depois_da_quietude() {
+        let shared = Shared::default();
+        assert!(shared.restaurar_marcas("p", false, Some(pronta())));
+        assert!(shared.dirty_for("p").is_some_and(|d| d >= QUIET));
+    }
+
+    #[test]
+    fn restaurar_marcas_sem_marca_nao_gasta_a_restauracao() {
+        let shared = Shared::default();
+        assert!(!shared.restaurar_marcas("p", false, None));
+        assert!(shared.restaurar_marcas("p", false, Some(pronta())));
+    }
+
+    #[test]
+    fn restaurar_marcas_nao_atropela_marca_nova_concorrente() {
+        let shared = Shared::default();
+        // Evento novo chegou durante a preparação que falhou.
+        shared.mark_dirty("p", Path::new("/x/a"));
+        shared.marcar_nuvem("p");
+        assert!(shared.restaurar_marcas("p", true, Some(pronta())));
+        // A marca nova mantém a quietude dela (não vira "pronta").
+        assert!(shared.dirty_for("p").is_some_and(|d| d < QUIET));
+        // A nuvem não duplica: um take basta.
+        shared.take_nuvem("p");
+        assert!(!shared.tem_nuvem("p"));
+    }
+
+    #[test]
+    fn restaurar_marcas_respeita_backoff() {
+        let shared = Shared::default();
+        shared.note_attempt("p");
+        assert!(shared.restaurar_marcas("p", true, Some(pronta())));
+        let ocioso = shared.idle_since_attempt("p").unwrap();
+        assert_eq!(shared.gatilhos("p", ocioso), (false, false));
+        assert_eq!(shared.gatilhos("p", COOLDOWN), (true, true));
+    }
+
+    #[test]
+    fn restaurar_marcas_limpa_quando_a_rodada_comeca() {
+        let shared = Shared::default();
+        assert!(shared.restaurar_marcas("p", true, None));
+        shared.rodada_comecou("p");
+        assert!(shared.restaurar_marcas("p", true, None));
+    }
+
+    fn pronta() -> Instant {
+        Instant::now()
+            .checked_sub(QUIET)
+            .unwrap_or_else(Instant::now)
+    }
+
+    #[test]
+    fn consumir_marcas_so_leva_o_que_disparou_e_devolve_o_consumido() {
+        let shared = Shared::default();
+        // Rodada da nuvem com mudança local ainda em quietude: a local fica.
+        shared.mark_dirty("p", Path::new("/x/a"));
+        shared.marcar_nuvem("p");
+        let (nuvem, mudanca) = shared.consumir_marcas("p", false, true);
+        assert!(nuvem && mudanca.is_none());
+        assert!(shared.dirty_for("p").is_some());
+        assert!(!shared.tem_nuvem("p"));
+        // Decidiu pela mudança, mas um evento novo renovou o instante antes do
+        // consumo: a marca nova não é levada.
+        let (_, mudanca) = shared.consumir_marcas("p", true, false);
+        assert!(mudanca.is_none());
+        assert!(shared.dirty_for("p").is_some());
+        // Mudança pronta: consumida e devolvida com o instante original.
+        let antigo = pronta();
+        shared.dirty.lock().unwrap().insert("p".into(), antigo);
+        let (_, mudanca) = shared.consumir_marcas("p", true, false);
+        assert_eq!(mudanca, Some(antigo));
+        assert!(shared.dirty_for("p").is_none());
+        assert!(shared.restaurar_marcas("p", false, mudanca));
+        assert!(shared.dirty_for("p").is_some_and(|d| d >= QUIET));
+    }
+
+    #[test]
+    fn deve_restaurar_so_falha_antes_do_registro() {
+        use crate::commands::{PASTA_ALTERADA, PASTA_SINCRONIZANDO, PAUSADA};
+        use crate::error::AppError;
+        assert!(!deve_restaurar(&AppError::com_codigo(PAUSADA, "x")));
+        assert!(!deve_restaurar(&AppError::com_codigo(PASTA_ALTERADA, "x")));
+        assert!(!deve_restaurar(&AppError::com_codigo(
+            PASTA_SINCRONIZANDO,
+            "x"
+        )));
+        assert!(deve_restaurar(&AppError::new("falha de rede na listagem")));
+        assert!(deve_restaurar(&AppError::com_codigo("outro", "x")));
     }
 }

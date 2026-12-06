@@ -1118,3 +1118,231 @@ async fn filtro_da_trava_bate_com_o_rclone() {
     assert_eq!(do_app, do_rclone);
     let _ = fs::remove_dir_all(&raiz);
 }
+
+/// T1 contra o rclone real: o `job/stop` só cancela o contexto e responde; a
+/// parada só pode contar quando o próprio rclone diz que a tarefa terminou.
+#[tokio::test]
+async fn parar_tarefa_real_so_confirma_com_a_tarefa_terminada() {
+    if !achar_rclone() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "rclone não encontrado no CI: rode scripts/fetch-rclone.sh"
+        );
+        eprintln!("rclone não encontrado: teste de parada real pulado");
+        return;
+    }
+    let raiz = pasta_temporaria("parada");
+    let (origem, destino) = (raiz.join("origem"), raiz.join("destino"));
+    fs::create_dir_all(&origem).unwrap();
+    fs::create_dir_all(&destino).unwrap();
+    // 20 MB a 1 MB/s: a cópia dura bem mais que o teste.
+    fs::write(origem.join("grande.bin"), vec![7u8; 20 * 1024 * 1024]).unwrap();
+
+    let state = crate::state::AppState::load(raiz.join("dados"));
+    state.rclone.ensure().await.expect("daemon do rclone");
+    state
+        .rclone
+        .call(
+            "core/bwlimit",
+            json!({ "rate": "1M" }),
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("core/bwlimit");
+    let resposta = state
+        .rclone
+        .call(
+            "sync/copy",
+            json!({
+                "srcFs": origem.to_string_lossy(),
+                "dstFs": destino.to_string_lossy(),
+                "_async": true,
+            }),
+            Duration::from_secs(10),
+        )
+        .await
+        .expect("sync/copy");
+    let job = resposta["jobid"].as_u64().expect("jobid");
+    state
+        .registrar_job(
+            job,
+            crate::state::JobRecord {
+                profile_id: "p".into(),
+                profile_name: "p".into(),
+                started_at: 0,
+                resync: false,
+                done: false,
+                misses: 0,
+                manual: false,
+                filtros: String::new(),
+                escritas_locais: None,
+                parada_pedida: false,
+                geracao: state.rclone.geracao(),
+                alvo: ("c:".into(), destino.to_string_lossy().to_string()),
+            },
+        )
+        .await;
+    assert!(state.running_job_ids().await.contains(&job));
+
+    assert!(
+        super::parar_tarefa_em(
+            &state,
+            (job, state.rclone.geracao()),
+            super::PRAZO_DA_PARADA
+        )
+        .await,
+        "parada não confirmada"
+    );
+    let status = state
+        .rclone
+        .call(
+            "job/status",
+            json!({ "jobid": job }),
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("job/status");
+    assert_eq!(status["finished"].as_bool(), Some(true), "{status}");
+    assert!(!state.running_job_ids().await.contains(&job));
+    // Cancelada no meio: o arquivo não chegou inteiro.
+    let copiado = fs::metadata(destino.join("grande.bin"))
+        .map(|m| m.len())
+        .unwrap_or(0);
+    assert!(copiado < 20 * 1024 * 1024);
+
+    state.rclone.stop().await;
+    let _ = fs::remove_dir_all(&raiz);
+}
+
+/// Conta de teste definida só por variáveis de ambiente (`alias` para uma
+/// pasta temporária): o `rclone.conf` do usuário não é lido nem alterado
+/// para ela. Devolve o nome da conta.
+fn conta_de_teste(nome: &str, base: &Path) -> String {
+    let conta = format!("brisateste{nome}{}", std::process::id());
+    let prefixo = format!("RCLONE_CONFIG_{}", conta.to_uppercase());
+    std::env::set_var(format!("{prefixo}_TYPE"), "alias");
+    std::env::set_var(format!("{prefixo}_REMOTE"), base);
+    conta
+}
+
+fn perfil_real(id: &str, conta: &str, local: &Path) -> crate::models::Profile {
+    crate::models::Profile {
+        id: id.into(),
+        account: conta.into(),
+        remote_path: "nuvem".into(),
+        local_path: local.to_string_lossy().to_string(),
+        enabled: true,
+        resync_needed: false,
+        // Já sincronizou: a conferência de lados sempre roda.
+        last_sync: Some(1),
+        last_error: None,
+        last_bytes: 0,
+        excluded_folders: vec![],
+        sync_interval_min: None,
+        filters_applied: None,
+        deletes_blocked: false,
+    }
+}
+
+/// Remove do cache do rclone as listas e travas deste teste ao sair do escopo,
+/// inclusive se o teste falhar no meio (o fluxo real não passa `workdir`, então
+/// o bisync grava no cache padrão). O rclone nomeia a sessão pelo caminho real
+/// por trás do `alias`: casa pelo nome único da pasta temporária do teste.
+struct LimpezaDoCache {
+    dir: PathBuf,
+    marca: String,
+}
+
+impl LimpezaDoCache {
+    async fn preparar(state: &crate::state::AppState, raiz: &Path) -> Self {
+        state.rclone.ensure().await.expect("daemon do rclone");
+        let caminhos = state
+            .rclone
+            .call("config/paths", json!({}), Duration::from_secs(5))
+            .await
+            .expect("config/paths");
+        Self {
+            dir: Path::new(caminhos["cache"].as_str().expect("cache")).join("bisync"),
+            marca: raiz.file_name().unwrap().to_string_lossy().to_string(),
+        }
+    }
+}
+
+impl Drop for LimpezaDoCache {
+    fn drop(&mut self) {
+        if let Ok(entradas) = fs::read_dir(&self.dir) {
+            for entrada in entradas.flatten() {
+                if entrada.file_name().to_string_lossy().contains(&self.marca) {
+                    let _ = fs::remove_file(entrada.path());
+                }
+            }
+        }
+    }
+}
+
+// Sem teste de ponta a ponta da T10 aqui: o backend local do rclone 1.75.2
+// lista uma pasta sem permissão como **vazia** (HTTP 200, `list: []`), não como
+// erro, então não há como simular offline uma listagem que falha. A pasta
+// "vazia" cai na trava de lado vazio. A T10 é coberta por
+// `listagem_que_falha_adia_a_rodada_e_guarda_o_erro_bruto` (sincronia.rs).
+
+/// Fluxo completo de `start_profile_inner` com rclone real: admissão, `_group`
+/// da rodada (para reencontrá-la se a resposta se perder) e registro.
+#[tokio::test]
+async fn rodada_real_comeca_registrada_e_com_o_grupo_da_rodada() {
+    if !achar_rclone() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "rclone não encontrado no CI"
+        );
+        eprintln!("rclone não encontrado: teste pulado");
+        return;
+    }
+    let raiz = pasta_temporaria("fluxo");
+    let (base, local) = (raiz.join("base"), raiz.join("local"));
+    escrever(&base.join("nuvem"), "da-nuvem.txt", "n");
+    escrever(&local, "do-computador.txt", "l");
+
+    let conta = conta_de_teste("fluxo", &base);
+    let state = crate::state::AppState::load(raiz.join("dados"));
+    let _limpeza = LimpezaDoCache::preparar(&state, &raiz).await;
+    state
+        .profiles
+        .lock()
+        .await
+        .push(perfil_real("p-fluxo", &conta, &local));
+    super::start_profile_inner(&state, "p-fluxo", false, false, false)
+        .await
+        .expect("rodada");
+
+    let ids = state.running_job_ids().await;
+    assert_eq!(ids.len(), 1, "a rodada fica registrada");
+    let mut status = Value::Null;
+    for _ in 0..240 {
+        status = state
+            .rclone
+            .call(
+                "job/status",
+                json!({ "jobid": ids[0] }),
+                Duration::from_secs(5),
+            )
+            .await
+            .expect("job/status");
+        if status["finished"].as_bool() == Some(true) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(
+        status["group"]
+            .as_str()
+            .is_some_and(|g| g.starts_with("brisasync/p-fluxo/")),
+        "{status}"
+    );
+    assert_eq!(status["success"].as_bool(), Some(true), "{status}");
+    assert!(local.join("da-nuvem.txt").is_file());
+    assert!(base.join("nuvem").join("do-computador.txt").is_file());
+
+    state.rclone.stop().await;
+    let _ = fs::remove_dir_all(&raiz);
+}

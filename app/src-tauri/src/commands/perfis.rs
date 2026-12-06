@@ -287,38 +287,37 @@ pub async fn update_profile(
         )?;
     }
 
-    let (updated, desativou, mudou) = {
-        let mut profiles = state.profiles.lock().await;
-        // A sobreposição é conferida sob o lock que grava, contra a lista atual.
-        if revalidar {
-            validar_sem_sobreposicao_em(
-                &profiles,
-                Some(profile.id.as_str()),
-                &profile.account,
-                &remote_norm,
-                &profile.local_path,
-            )?;
-        }
-        // Edita uma cópia e grava; a memória só muda se o disco aceitar.
-        let mut nova = profiles.clone();
-        let stored = nova
-            .iter_mut()
-            .find(|stored| stored.id == profile.id)
-            .ok_or_else(|| {
-                AppError::new(crate::idioma::texto(
-                    "pasta não encontrada",
-                    "folder not found",
-                ))
-            })?;
+    // Grava sob a trava de admissão (ver `AppState::admissao`): uma rodada em
+    // admissão termina de registrar a tarefa antes, e a parada abaixo a vê.
+    let (updated, desativou, mudou) = state
+        .editar_perfis(|nova| {
+            // A sobreposição é conferida sob o lock que grava, contra a lista atual.
+            if revalidar {
+                validar_sem_sobreposicao_em(
+                    nova,
+                    Some(profile.id.as_str()),
+                    &profile.account,
+                    &remote_norm,
+                    &profile.local_path,
+                )?;
+            }
+            let stored = nova
+                .iter_mut()
+                .find(|stored| stored.id == profile.id)
+                .ok_or_else(|| {
+                    AppError::new(crate::idioma::texto(
+                        "pasta não encontrada",
+                        "folder not found",
+                    ))
+                })?;
 
-        let estava_ativa = stored.enabled;
-        let paths_changed = aplicar_edicao(stored, profile, &remote_norm);
-        let updated = stored.clone();
-        state.save_profiles(&nova)?;
-        *profiles = nova;
-        let desativou = estava_ativa && !updated.enabled;
-        (updated, desativou, paths_changed)
-    };
+            let estava_ativa = stored.enabled;
+            let paths_changed = aplicar_edicao(stored, profile, &remote_norm);
+            let updated = stored.clone();
+            let desativou = estava_ativa && !updated.enabled;
+            Ok((updated, desativou, paths_changed))
+        })
+        .await?;
 
     // Desativar precisa parar o que já está em andamento — mudar `enabled` no
     // cadastro, por si, não interrompe o bisync em curso. O mesmo vale para
@@ -339,13 +338,12 @@ pub async fn delete_profile(
     state: State<'_, AppState>,
     id: String,
 ) -> AppResult<()> {
-    {
-        let mut profiles = state.profiles.lock().await;
-        let mut nova = profiles.clone();
-        nova.retain(|profile| profile.id != id);
-        state.save_profiles(&nova)?;
-        *profiles = nova;
-    }
+    state
+        .editar_perfis(|nova| {
+            nova.retain(|profile| profile.id != id);
+            Ok(())
+        })
+        .await?;
     // O cadastro sumiu; agora interrompe a sincronização que porventura esteja
     // rodando para essa pasta, senão o rclone continuaria enviando arquivos.
     let falhas = stop_profile_jobs(&state, &id).await;

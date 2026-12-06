@@ -283,28 +283,78 @@ where
     false
 }
 
+/// Prazo da listagem do topo da pasta na conferência. Maior que o das
+/// subpastas: sem o topo a rodada é adiada, então uma pasta grande e lenta não
+/// pode cair nisso por pouco.
+const PRAZO_DA_LISTAGEM_DO_TOPO: Duration = Duration::from_secs(120);
+
+/// Código do erro de uma rodada adiada porque a pasta na nuvem não pôde ser
+/// listada (rede, token, permissão, prazo): sem saber se ela está vazia, a
+/// trava de lado vazio não tem como opinar, e o bisync não começa.
+pub(crate) const LISTAGEM_ADIADA: &str = "listagem_adiada";
+
+/// Erro da rodada adiada. Leva o texto bruto do rclone: `invalid_grant` segue
+/// pedindo nova autorização e erros de rede seguem transitórios (`retry`).
+pub(crate) fn erro_listagem_adiada(bruto: Option<&AppError>) -> AppError {
+    // Token recusado (OneDrive `invalid_grant`, `couldn't fetch token`): o que
+    // resolve é reautorizar, não "Ressincronizar". Volta o erro bruto, que o
+    // resto do app já reconhece (`falha_de_token`, `friendly_error`).
+    if let Some(erro) = bruto.filter(|e| crate::monitor::texto::falha_de_token(&e.message)) {
+        return erro.clone();
+    }
+    let bruto = bruto
+        .map(|erro| erro.message.as_str())
+        .unwrap_or(crate::idioma::texto(
+            "resposta inesperada do rclone",
+            "unexpected rclone response",
+        ));
+    AppError::com_codigo(
+        LISTAGEM_ADIADA,
+        crate::idioma::escolhe(
+            format!("não foi possível conferir a pasta na nuvem; a rodada foi adiada e nada foi apagado. Se persistir numa pasta muito grande, \"Ressincronizar\" dispensa a conferência e nunca apaga: {bruto}"),
+            format!("could not check the cloud folder; the run was postponed and nothing was deleted. If it persists on a very large folder, \"Resync\" skips the check and never deletes: {bruto}"),
+        ),
+    )
+}
+
 /// Conta os itens do topo da pasta remota que têm conteúdo (ver
-/// `contar_itens_por_listagem`). `None` quando não deu para saber (sem rede,
-/// por exemplo) — nesse caso a trava não opina.
+/// `contar_itens_por_listagem`). Se o topo não pôde ser listado, o estado é
+/// incerto (pasta vazia ou inacessível?) e devolve `erro_listagem_adiada`.
 pub(super) async fn contar_itens_remotos(
     state: &AppState,
     account: &str,
     remote: &str,
     filtro: &Filtro,
-) -> Option<usize> {
+) -> AppResult<usize> {
     let fs = format!("{account}:");
-    contar_itens_por_listagem(remote, filtro, |caminho| {
+    // O topo é a primeira listagem: o primeiro erro guardado é o dele.
+    let primeiro_erro: std::sync::Mutex<Option<AppError>> = std::sync::Mutex::new(None);
+    let primeiro_erro_ref = &primeiro_erro;
+    let total = contar_itens_por_listagem(remote, filtro, |caminho| {
         let fs = fs.clone();
+        let prazo = if caminho == remote {
+            PRAZO_DA_LISTAGEM_DO_TOPO
+        } else {
+            Duration::from_secs(30)
+        };
         async move {
-            let resposta = state
+            let resposta = match state
                 .rclone
                 .call(
                     "operations/list",
                     json!({ "fs": fs, "remote": caminho }),
-                    Duration::from_secs(30),
+                    prazo,
                 )
                 .await
-                .ok()?;
+            {
+                Ok(resposta) => resposta,
+                Err(erro) => {
+                    if let Ok(mut guardado) = primeiro_erro_ref.lock() {
+                        guardado.get_or_insert(erro);
+                    }
+                    return None;
+                }
+            };
             let lista = resposta.get("list").and_then(Value::as_array)?;
             Some(
                 lista
@@ -326,7 +376,11 @@ pub(super) async fn contar_itens_remotos(
             )
         }
     })
-    .await
+    .await;
+    total.ok_or_else(|| {
+        let guardado = primeiro_erro.lock().ok().and_then(|mut g| g.take());
+        erro_listagem_adiada(guardado.as_ref())
+    })
 }
 
 /// Remove travas (`*.lck`) que sobraram de uma execução interrompida.
@@ -543,72 +597,174 @@ pub(super) fn remover_travas_antigas(
     removidas
 }
 
+/// Quanto `parar_tarefa_em` espera o rclone informar o fim depois do `job/stop`.
+pub(crate) const PRAZO_DA_PARADA: Duration = Duration::from_secs(4);
+const PASSO_DA_PARADA: Duration = Duration::from_millis(200);
+
+/// Consulta `terminou` (ao menos uma vez) até ela confirmar ou o prazo passar.
+pub(crate) async fn aguardar_fim<F, Fut>(mut terminou: F, prazo: Duration, passo: Duration) -> bool
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let limite = tokio::time::Instant::now() + prazo;
+    loop {
+        if terminou().await {
+            return true;
+        }
+        if tokio::time::Instant::now() >= limite {
+            return false;
+        }
+        tokio::time::sleep(passo).await;
+    }
+}
+
 /// Pede ao rclone que pare a tarefa e só a dá por encerrada quando ele
-/// confirma. `true` = parou (ou já tinha terminado). `false` = o daemon não
-/// confirmou: a tarefa continua pendente e visível como ativa, marcada com
-/// `parada_pedida`, e o monitor segue insistindo a cada tique. Em qualquer
-/// caso o resultado dela é descartado (ver `AppState::concluir_job`).
-pub(crate) async fn parar_tarefa(state: &AppState, job_id: u64) -> bool {
+/// informa que ela terminou. `true` = o `job/status` disse `finished` (ou a
+/// tarefa já tinha terminado, ver `tarefa_ja_terminou`). O `job/stop` sozinho
+/// não basta: o rclone só cancela o contexto da tarefa e responde, e o bisync
+/// ainda pode estar gravando. `false` = sem confirmação no prazo: a tarefa
+/// continua pendente e visível como ativa, marcada com `parada_pedida`, e o
+/// monitor segue insistindo a cada tique. Em qualquer caso o resultado dela é
+/// descartado (ver `AppState::concluir_job`). Pedidos concorrentes da mesma
+/// tarefa (pausa + monitor) são inócuos: `mark_job_done` só conclui uma vez.
+/// Para a tarefa `(id, geração)`, com prazo próprio para a
+/// confirmação. A geração acompanha a operação inteira: marcar, pedir, consultar
+/// e concluir valem só para a tarefa daquele daemon (os ids recomeçam a cada
+/// daemon). O monitor, que insiste a cada tique, usa prazo zero.
+pub(crate) async fn parar_tarefa_em(
+    state: &AppState,
+    (job_id, geracao): (u64, u64),
+    prazo: Duration,
+) -> bool {
     // Marca antes de pedir: se o monitor ler o fim da tarefa no meio do
     // caminho, já sabe que não deve tratá-lo como resultado da rodada.
-    state.pedir_parada(job_id).await;
+    state.pedir_parada(job_id, geracao).await;
+    // Tarefa de um daemon que já morreu: ela morreu com ele.
+    if geracao != state.rclone.geracao() {
+        state.mark_job_done(job_id, geracao).await;
+        return true;
+    }
     let parou = match state
         .rclone
-        .call(
+        .call_na_geracao(
+            geracao,
             "job/stop",
             json!({ "jobid": job_id }),
             Duration::from_secs(5),
         )
         .await
     {
-        Ok(_) => true,
+        Ok(_) => {
+            aguardar_fim(
+                || tarefa_ja_terminou(state, job_id, geracao),
+                prazo,
+                PASSO_DA_PARADA,
+            )
+            .await
+        }
         Err(erro) => {
             eprintln!("não foi possível parar a tarefa {job_id}: {erro}");
-            tarefa_ja_terminou(state, job_id).await
+            tarefa_ja_terminou(state, job_id, geracao).await
         }
     };
     if parou {
-        state.mark_job_done(job_id).await;
+        state.mark_job_done(job_id, geracao).await;
     }
     parou
 }
 
-/// O `job/stop` falhou: a tarefa talvez já tivesse terminado (ou sumido do
-/// daemon). Só nesses casos ela conta como parada.
-async fn tarefa_ja_terminou(state: &AppState, job_id: u64) -> bool {
-    // Sem daemon não há tarefa rodando: ela morreu junto com ele.
-    if !state.rclone.is_running().await {
+/// A tarefa já terminou? Só conta o que prova o fim: o daemon dela não existe
+/// mais, ou o daemon dela diz `finished` / `job not found`.
+async fn tarefa_ja_terminou(state: &AppState, job_id: u64, geracao: u64) -> bool {
+    // `is_running` só diz que *algum* processo filho do rclone está vivo; a
+    // geração diz se é o mesmo daemon que recebeu a tarefa.
+    if !state.rclone.is_running().await || geracao != state.rclone.geracao() {
         return true;
     }
-    match state
-        .rclone
-        .call(
-            "job/status",
-            json!({ "jobid": job_id }),
-            Duration::from_secs(5),
-        )
-        .await
-    {
+    fim_pelo_status(
+        &state
+            .rclone
+            .call_na_geracao(
+                geracao,
+                "job/status",
+                json!({ "jobid": job_id }),
+                Duration::from_secs(5),
+            )
+            .await,
+    )
+}
+
+/// Lê a resposta do `job/status` do mesmo daemon. `job not found` prova o fim:
+/// no rclone uma tarefa em execução nunca expira; só as terminadas somem da
+/// lista, depois de `--rc-job-expire-duration` (60 s por padrão). Falha de
+/// comunicação (prazo, conexão, outro erro) não prova nada.
+fn fim_pelo_status(resposta: &AppResult<Value>) -> bool {
+    match resposta {
         Ok(status) => status
             .get("finished")
             .and_then(Value::as_bool)
             .unwrap_or(false),
-        Err(erro) => erro.message.to_ascii_lowercase().contains("not found"),
+        // O daemon foi trocado: a tarefa morreu com o dela.
+        Err(erro) if erro.code.as_deref() == Some(crate::rclone::OUTRA_GERACAO) => true,
+        Err(erro) => erro.message.to_ascii_lowercase().contains("job not found"),
     }
+}
+
+/// Espera todas as paradas ao mesmo tempo (cada uma pode levar até
+/// `PRAZO_DA_PARADA`; em série, várias estourariam o prazo da saída) e devolve
+/// quantas não confirmaram.
+pub(crate) async fn contar_falhas<F>(paradas: Vec<F>) -> usize
+where
+    F: std::future::Future<Output = bool>,
+{
+    use std::task::Poll;
+    let mut pendentes: Vec<_> = paradas.into_iter().map(Box::pin).collect();
+    let mut falhas = 0;
+    std::future::poll_fn(|cx| {
+        pendentes.retain_mut(|parada| match parada.as_mut().poll(cx) {
+            Poll::Ready(parou) => {
+                falhas += usize::from(!parou);
+                false
+            }
+            Poll::Pending => true,
+        });
+        if pendentes.is_empty() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+    falhas
+}
+
+/// Para as tarefas dadas, ao mesmo tempo. Devolve quantas não confirmaram.
+pub(crate) async fn parar_tarefas(state: &AppState, tarefas: Vec<(u64, u64)>) -> usize {
+    parar_tarefas_em(state, tarefas, PRAZO_DA_PARADA).await
+}
+
+/// `parar_tarefas` com o prazo de confirmação de `parar_tarefa_em`.
+pub(crate) async fn parar_tarefas_em(
+    state: &AppState,
+    tarefas: Vec<(u64, u64)>,
+    prazo: Duration,
+) -> usize {
+    contar_falhas(
+        tarefas
+            .into_iter()
+            .map(|tarefa| parar_tarefa_em(state, tarefa, prazo))
+            .collect(),
+    )
+    .await
 }
 
 /// Para as tarefas que o app disparou. Devolve quantas o rclone não confirmou.
 pub(super) async fn stop_running_jobs(state: &AppState) -> usize {
     // Só as tarefas que o app disparou: o `job/list` do rclone inclui as próprias
     // chamadas RC (inclusive esta), então parar tudo por ele derrubava o daemon.
-    let ids = state.running_job_ids().await;
-    let mut falhas = 0;
-    for id in ids {
-        if !parar_tarefa(state, id).await {
-            falhas += 1;
-        }
-    }
-    falhas
+    let tarefas = state.tarefas_ativas().await;
+    parar_tarefas(state, tarefas).await
 }
 
 /// Para as tarefas de **uma** pasta, sem tocar nas das outras. Usada quando a
@@ -616,20 +772,14 @@ pub(super) async fn stop_running_jobs(state: &AppState) -> usize {
 /// arquivos mesmo depois de o cartão sumir da tela. Devolve quantas o rclone
 /// não confirmou (o monitor continua tentando).
 pub async fn stop_profile_jobs(state: &AppState, profile_id: &str) -> usize {
-    let ids: Vec<u64> = {
+    let tarefas: Vec<(u64, u64)> = {
         let jobs = state.jobs.lock().await;
         jobs.iter()
             .filter(|(_, record)| !record.done && record.profile_id == profile_id)
-            .map(|(id, _)| *id)
+            .map(|(id, record)| (*id, record.geracao))
             .collect()
     };
-    let mut falhas = 0;
-    for id in ids {
-        if !parar_tarefa(state, id).await {
-            falhas += 1;
-        }
-    }
-    falhas
+    parar_tarefas(state, tarefas).await
 }
 
 /// Registra na atividade que algumas tarefas não confirmaram a parada.
@@ -653,6 +803,13 @@ pub(crate) async fn avisar_parada_pendente(state: &AppState, falhas: usize, past
 /// Código do erro de uma rodada recusada ou abandonada porque o app está pausado.
 pub(crate) const PAUSADA: &str = "pausada";
 
+/// Nenhuma rodada pode começar: pausa ou atualização/saída em curso. As duas
+/// respondem com o mesmo código `PAUSADA`, que o agendador já trata sem
+/// registrar falha.
+pub(crate) fn rodadas_suspensas(state: &AppState) -> bool {
+    state.paused.load(Ordering::SeqCst) || state.em_manutencao.load(Ordering::SeqCst)
+}
+
 pub(crate) fn erro_pausada() -> AppError {
     AppError::com_codigo(
         PAUSADA,
@@ -671,6 +828,96 @@ pub(crate) fn mesma_configuracao(antes: &Profile, agora: &Profile) -> bool {
         && antes.remote_path == agora.remote_path
         && antes.local_path == agora.local_path
         && antes.excluded_folders == agora.excluded_folders
+}
+
+/// Grupo de estatísticas da rodada (`_group`): o `job/status` o devolve, e é
+/// como uma rodada cuja resposta ao `sync/bisync` se perdeu é reencontrada.
+/// Conferido no rclone 1.75.2. O app só lê estatísticas globais (`core/stats`
+/// sem grupo), então o grupo não muda o progresso exibido.
+pub(crate) fn grupo_da_rodada(profile_id: &str, agora: u64) -> String {
+    format!("brisasync/{profile_id}/{agora}")
+}
+
+/// Id da tarefa do `grupo` entre os `job/status` lidos, se houver.
+pub(crate) fn id_do_grupo(respostas: &[(u64, Value)], grupo: &str) -> Option<u64> {
+    respostas
+        .iter()
+        .find(|(_, status)| status.get("group").and_then(Value::as_str) == Some(grupo))
+        .map(|(id, _)| *id)
+}
+
+/// Procura, entre as tarefas do daemon que o app não registrou, a do `grupo`.
+/// `Ok(None)` = a rodada não começou; `Err` = não deu para saber.
+async fn procurar_rodada_do_grupo(
+    state: &AppState,
+    grupo: &str,
+    geracao: u64,
+) -> AppResult<Option<u64>> {
+    // No daemon que recebeu o pedido: num daemon novo a rodada não existe.
+    let lista = state
+        .rclone
+        .call_na_geracao(geracao, "job/list", json!({}), Duration::from_secs(10))
+        .await?;
+    // Só os registros dessa geração: as ids recomeçam a cada daemon, e um
+    // registro antigo com a mesma id esconderia a rodada que se quer achar.
+    let conhecidas: HashSet<u64> = state
+        .jobs
+        .lock()
+        .await
+        .iter()
+        .filter(|(_, registro)| registro.geracao == geracao)
+        .map(|(id, _)| *id)
+        .collect();
+    let ids: Vec<u64> = lista
+        .get("jobids")
+        .and_then(Value::as_array)
+        .map(|ids| ids.iter().filter_map(Value::as_u64).collect())
+        .unwrap_or_default();
+    let mut respostas = Vec::new();
+    for id in ids.into_iter().filter(|id| !conhecidas.contains(id)) {
+        match state
+            .rclone
+            .call_na_geracao(
+                geracao,
+                "job/status",
+                json!({ "jobid": id }),
+                Duration::from_secs(10),
+            )
+            .await
+        {
+            Ok(status) => respostas.push((id, status)),
+            // Expirou entre a lista e a consulta: terminou, não é a rodada viva.
+            Err(erro) if erro.message.to_ascii_lowercase().contains("job not found") => {}
+            Err(erro) => return Err(erro),
+        }
+    }
+    Ok(id_do_grupo(&respostas, grupo))
+}
+
+/// Última conferência antes do `sync/bisync`, feita sob `AppState::admissao`.
+async fn conferir_admissao(
+    state: &AppState,
+    profile: &Profile,
+    regras_da_preparacao: &[String],
+) -> AppResult<()> {
+    // A pausa pode ter chegado durante a preparação (listagem remota lenta,
+    // criação de pastas, limpeza de travas). Sem reconferir aqui, uma rodada
+    // começaria logo depois de "Todas as tarefas foram paradas".
+    if rodadas_suspensas(state) {
+        return Err(erro_pausada());
+    }
+    // A preparação usa uma cópia da pasta e pode esperar várias chamadas de
+    // rede. Se nesse tempo ela foi desativada, removida ou trocou de conta,
+    // caminho ou excluídas, a rodada é da configuração antiga: desiste.
+    if !perfil_continua_igual(state, profile).await {
+        return Err(erro_pasta_alterada());
+    }
+    // As regras de ignorar dos Ajustes entram no filtro da rodada: mudaram na
+    // preparação, o filtro montado é o antigo (incluiria o recém-excluído).
+    if state.settings.lock().await.ignore_rules != regras_da_preparacao {
+        return Err(erro_pasta_alterada());
+    }
+    Ok(())
 }
 
 async fn perfil_continua_igual(state: &AppState, profile: &Profile) -> bool {
@@ -771,8 +1018,9 @@ pub(super) async fn start_profile_with(
 /// job nasceria depois de "Todas as tarefas foram paradas" e rodaria escondido.
 /// Registra primeiro e confere depois, para que quem pausar em seguida já
 /// enxergue a tarefa; se a pausa está ligada, pede a parada por
-/// `parar_tarefa`, que marca a tarefa antes do `job/stop` para o monitor não
+/// `parar_tarefa_em`, que marca a tarefa antes do `job/stop` para o monitor não
 /// tratar a parada como resultado da rodada.
+#[cfg(test)]
 pub(crate) async fn registrar_ou_parar(
     state: &AppState,
     job_id: u64,
@@ -780,13 +1028,26 @@ pub(crate) async fn registrar_ou_parar(
 ) -> AppResult<()> {
     // Id reaproveitado por um daemon novo antes de o monitor reconciliar o
     // registro antigo: dá o desfecho dele agora, em vez de perdê-lo.
-    if let Some(orfao) = state.registrar_job(job_id, record).await {
+    let geracao = record.geracao;
+    let orfao = state.registrar_job(job_id, record).await;
+    depois_do_registro(state, (job_id, geracao), orfao).await
+}
+
+/// Segunda metade de `registrar_ou_parar`, fora da trava de admissão: a
+/// tarefa já está registrada (pausa e edição a enxergam), então a espera da
+/// parada (até ~14 s) não prende quem espera a admissão.
+async fn depois_do_registro(
+    state: &AppState,
+    tarefa: (u64, u64),
+    orfao: Option<JobRecord>,
+) -> AppResult<()> {
+    if let Some(orfao) = orfao {
         crate::monitor::desfecho_de_orfao(state, &orfao).await;
     }
-    if state.paused.load(Ordering::SeqCst) {
+    if rodadas_suspensas(state) {
         // Sem confirmação do daemon a tarefa segue pendente (e visível); o
         // monitor insiste na parada.
-        parar_tarefa(state, job_id).await;
+        parar_tarefa_em(state, tarefa, PRAZO_DA_PARADA).await;
         return Err(erro_pausada());
     }
     Ok(())
@@ -803,14 +1064,24 @@ pub(super) async fn start_profile_inner(
 
     // O proxy mudou enquanto havia tarefa rodando: o daemon ficou com o antigo
     // (ele vai por variável de ambiente). Com tudo parado, reinicia.
-    if state.pending_jobs().await.is_empty() && state.rclone.proxy_desatualizado().await {
-        state.rclone.stop().await;
+    // Sob a admissão (nenhuma outra rodada entre conferência e registro) e sem
+    // envio/download em curso: o reinício não corta nada ainda sem registro.
+    {
+        let _admissao = state.admissao.lock().await;
+        if state.pending_jobs().await.is_empty()
+            && state.transferencias.load(Ordering::SeqCst) == 0
+            && state.rclone.proxy_desatualizado().await
+        {
+            state.rclone.stop().await;
+        }
     }
     state.rclone.ensure().await?;
 
     validar_tamanho_da_sessao(&profile.remote(), &profile.local_path)?;
     let remote = preparar_pastas(state, &profile).await?;
-    let filters = regras_de_filtro(state, &profile).await?;
+    // Antes de montar o filtro: se mudarem daqui até a admissão, desiste.
+    let regras_da_preparacao = state.settings.lock().await.ignore_rules.clone();
+    let filters = regras_de_filtro_com(state, &profile, &regras_da_preparacao).await?;
     let filtros = filters.join("\n");
     let resync = precisa_ressincronizar(
         force_resync,
@@ -831,7 +1102,7 @@ pub(super) async fn start_profile_inner(
     let trash_dir = state.dir.join("lixeira").join(&profile.id);
     let _ = std::fs::create_dir_all(&trash_dir);
 
-    let params = parametros_do_bisync(
+    let mut params = parametros_do_bisync(
         &remote,
         &profile.local_path,
         resync,
@@ -842,63 +1113,101 @@ pub(super) async fn start_profile_inner(
         confirmar_exclusoes && !resync,
     );
 
-    // A pausa pode ter chegado durante a preparação (listagem remota lenta,
-    // criação de pastas, limpeza de travas). Sem reconferir aqui, uma rodada
-    // começaria logo depois de "Todas as tarefas foram paradas". Como ainda não
-    // registramos nenhuma tarefa, basta desistir antes de disparar o bisync.
-    if state.paused.load(Ordering::SeqCst) {
-        return Err(erro_pausada());
-    }
-    // A preparação usa uma cópia da pasta e pode esperar várias chamadas de
-    // rede. Se nesse tempo ela foi desativada, removida ou trocou de conta,
-    // caminho ou excluídas, a rodada é da configuração antiga: desiste.
-    if !perfil_continua_igual(state, &profile).await {
-        return Err(erro_pasta_alterada());
-    }
+    // Admissão: da última conferência até registrar a tarefa, ninguém grava
+    // a pasta nem coleta as tarefas para pausar (ver `AppState::admissao`).
+    // Dura pouco: com `_async` o rclone devolve o `jobid` sem esperar a rodada.
+    let admissao = state.admissao.lock().await;
+    conferir_admissao(state, &profile, &regras_da_preparacao).await?;
 
-    let response = state
+    let grupo = grupo_da_rodada(&profile.id, now_ms());
+    params["_group"] = json!(grupo);
+    // A geração do daemon que recebe o pedido acompanha a tarefa: registro,
+    // busca pelo grupo e parada valem só para ele.
+    let geracao = state.rclone.geracao();
+    let resposta = state
         .rclone
-        .call("sync/bisync", params, Duration::from_secs(60))
-        .await?;
+        .call_na_geracao(geracao, "sync/bisync", params, Duration::from_secs(60))
+        .await;
+    let jobid = resposta
+        .as_ref()
+        .ok()
+        .and_then(|r| r.get("jobid"))
+        .and_then(Value::as_u64);
+    let job_id = match jobid {
+        Some(id) => id,
+        // Sem id (resposta perdida, prazo, ou 2xx sem `jobid`): a rodada pode
+        // ter começado sem registro — invisível para pausa e atualização.
+        // Procura pelo grupo.
+        None => {
+            let erro = resposta.err().unwrap_or_else(|| {
+                AppError::new(crate::idioma::texto(
+                    "o rclone não retornou um identificador de tarefa",
+                    "rclone did not return a job identifier",
+                ))
+            });
+            match match procurar_rodada_do_grupo(state, &grupo, geracao).await {
+                // Uma falha passageira não basta para reiniciar o motor (o que
+                // interrompe as outras pastas): consulta de novo antes.
+                Err(_) => procurar_rodada_do_grupo(state, &grupo, geracao).await,
+                achada => achada,
+            } {
+                Ok(Some(id)) => id,
+                Ok(None) => return Err(erro),
+                // Com outra rodada ou transferência no mesmo daemon, não o
+                // derruba (cortaria o trabalho delas). A rodada incerta, se
+                // existir, fica protegida pela trava `.lck` do bisync, que
+                // só é limpa quando o daemon não tem tarefa (`daemon_tem_job`).
+                Err(_)
+                    if !state.pending_jobs().await.is_empty()
+                        || state.transferencias.load(Ordering::SeqCst) > 0 =>
+                {
+                    return Err(erro);
+                }
+                Err(_) => {
+                    // Daemon que não responde nem ao `job/list` e não atende mais
+                    // ninguém: reiniciá-lo encerra qualquer rodada órfã (vira o
+                    // caso conhecido de execução interrompida, com a trava de PID
+                    // morto limpa depois). A admissão segura novas transferências.
+                    state.rclone.stop().await;
+                    return Err(AppError::new(crate::idioma::escolhe(
+                    format!("o motor não respondeu ao iniciar a rodada e foi reiniciado: {erro}"),
+                    format!("the engine did not respond when starting the run and was restarted: {erro}"),
+                )));
+                }
+            }
+        }
+    };
 
-    let job_id = response
-        .get("jobid")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| {
-            AppError::new(crate::idioma::texto(
-                "o rclone não retornou um identificador de tarefa",
-                "rclone did not return a job identifier",
-            ))
-        })?;
-
-    registrar_ou_parar(
-        state,
-        job_id,
-        JobRecord {
-            profile_id: profile.id.clone(),
-            profile_name: if profile.remote_path.is_empty() {
-                profile.account.clone()
-            } else {
-                profile.remote()
+    let orfao = state
+        .registrar_job(
+            job_id,
+            JobRecord {
+                profile_id: profile.id.clone(),
+                profile_name: if profile.remote_path.is_empty() {
+                    profile.account.clone()
+                } else {
+                    profile.remote()
+                },
+                started_at: now_ms(),
+                resync,
+                done: false,
+                misses: 0,
+                manual,
+                filtros,
+                escritas_locais: None,
+                parada_pedida: false,
+                geracao,
+                alvo: (profile.remote(), profile.local_path.clone()),
             },
-            started_at: now_ms(),
-            resync,
-            done: false,
-            misses: 0,
-            manual,
-            filtros,
-            escritas_locais: None,
-            parada_pedida: false,
-            geracao: state.rclone.geracao(),
-            alvo: (profile.remote(), profile.local_path.clone()),
-        },
-    )
-    .await?;
-    // A edição pode ter chegado durante o `sync/bisync`. Quem edita grava o
-    // perfil e depois para as tarefas registradas; como a tarefa já está
-    // registrada, ou a edição a encontra, ou esta reconferência a encontra.
+        )
+        .await;
+    drop(admissao);
+    depois_do_registro(state, (job_id, geracao), orfao).await?;
+    // Defesa em profundidade: com a admissão a edição não passa no meio, mas
+    // se passar, ou a edição encontra a tarefa registrada, ou esta
+    // reconferência a encontra.
     if !perfil_continua_igual(state, &profile).await {
-        parar_tarefa(state, job_id).await;
+        parar_tarefa_em(state, (job_id, geracao), PRAZO_DA_PARADA).await;
         return Err(erro_pasta_alterada());
     }
 
@@ -927,7 +1236,7 @@ pub(super) async fn start_profile_inner(
 
 /// A pasta existe, está ativa e o app não está pausado.
 async fn perfil_pronto_para_rodar(state: &AppState, id: &str) -> AppResult<Profile> {
-    if state.paused.load(Ordering::SeqCst) {
+    if rodadas_suspensas(state) {
         return Err(erro_pausada());
     }
 
@@ -1207,14 +1516,18 @@ pub(crate) async fn regras_de_filtro(
     state: &AppState,
     profile: &Profile,
 ) -> AppResult<Vec<String>> {
-    let mut filters: Vec<String> = state
-        .settings
-        .lock()
-        .await
-        .ignore_rules
-        .iter()
-        .map(|rule| format!("- {rule}"))
-        .collect();
+    let ignorar = state.settings.lock().await.ignore_rules.clone();
+    regras_de_filtro_com(state, profile, &ignorar).await
+}
+
+/// `regras_de_filtro` com as regras de ignorar dadas: a rodada usa a mesma
+/// cópia que a admissão confere com os Ajustes vigentes.
+async fn regras_de_filtro_com(
+    state: &AppState,
+    profile: &Profile,
+    ignorar: &[String],
+) -> AppResult<Vec<String>> {
+    let mut filters: Vec<String> = ignorar.iter().map(|rule| format!("- {rule}")).collect();
     for folder in &profile.excluded_folders {
         let clean = folder.trim().trim_matches('/');
         if !clean.is_empty() {
@@ -1362,11 +1675,10 @@ async fn conferir_lados(
     filters: &[String],
 ) -> AppResult<()> {
     let filtro = Filtro::novo(filters);
-    let Some(remotos) =
-        contar_itens_remotos(state, &profile.account, &profile.remote_path, &filtro).await
-    else {
-        return Ok(());
-    };
+    // Listagem que falhou não prova pasta vazia nem cheia: a rodada é adiada
+    // (decisão de 2026-12-05) em vez de seguir só com o `maxDelete`.
+    let remotos =
+        contar_itens_remotos(state, &profile.account, &profile.remote_path, &filtro).await?;
     // Percorrer a árvore local é I/O que bloqueia (pode levar segundos numa
     // pasta grande ou num disco de rede): fora do executor assíncrono, para não
     // travar o monitor, a bandeja e as outras pastas.
@@ -1930,6 +2242,11 @@ pub async fn set_paused(
     paused: bool,
     duration_min: Option<u64>,
 ) -> AppResult<Snapshot> {
+    // Sob a admissão: a checagem da manutenção e a gravação da pausa não podem
+    // se intercalar com `parar_tudo_para_atualizar`, e uma rodada em admissão
+    // termina de registrar a tarefa antes (para ser parada abaixo).
+    let admissao = state.admissao.lock().await;
+    pausa_pode_mudar(state.em_manutencao.load(Ordering::SeqCst))?;
     state.paused.store(paused, Ordering::SeqCst);
     let until = if paused {
         duration_min
@@ -1940,6 +2257,7 @@ pub async fn set_paused(
         0
     };
     state.pause_until.store(until, Ordering::SeqCst);
+    drop(admissao);
 
     if paused {
         let falhas = stop_running_jobs(&state).await;
@@ -1971,6 +2289,19 @@ pub async fn set_paused(
     let snapshot = snapshot(&state).await;
     let _ = app.emit("sync://snapshot", snapshot.clone());
     Ok(snapshot)
+}
+
+/// Durante a atualização a pausa é dela: retomar furaria a parada, e pausar
+/// de novo trocaria o estado que a falha da atualização vai devolver. As duas
+/// são recusadas sem mexer em nada.
+fn pausa_pode_mudar(em_manutencao: bool) -> AppResult<()> {
+    if em_manutencao {
+        return Err(AppError::new(crate::idioma::texto(
+            "o app está se atualizando; a pausa não pode ser mudada agora",
+            "the app is updating; the pause can't be changed now",
+        )));
+    }
+    Ok(())
 }
 
 /// Pastas que voltam a rodar quando a pausa acaba: as ativas que não estão
@@ -2092,6 +2423,45 @@ mod tests {
     use super::{contar_itens_por_listagem, ItemRemoto};
     use crate::filtro::Filtro;
     use std::collections::HashMap;
+
+    #[test]
+    fn rodada_sem_resposta_e_reencontrada_pelo_grupo() {
+        use serde_json::json;
+        let grupo = super::grupo_da_rodada("p1", 42);
+        let outro = super::grupo_da_rodada("p2", 42);
+        assert_ne!(grupo, outro);
+        let respostas = vec![
+            (3, json!({ "group": "job/3", "finished": false })),
+            (4, json!({ "group": outro, "finished": false })),
+            (5, json!({ "group": grupo, "finished": false })),
+        ];
+        assert_eq!(super::id_do_grupo(&respostas, &grupo), Some(5));
+        assert_eq!(super::id_do_grupo(&respostas[..2], &grupo), None);
+        assert_eq!(super::id_do_grupo(&[], &grupo), None);
+    }
+
+    #[test]
+    fn listagem_que_falha_adia_a_rodada_e_guarda_o_erro_bruto() {
+        let bruto = crate::error::AppError::new("couldn't fetch token: invalid_grant");
+        let erro = super::erro_listagem_adiada(Some(&bruto));
+        // Token vencido: volta o erro bruto (pede reautorização, não resync),
+        // ainda definitivo, e a rodada continua sem começar.
+        assert_eq!(erro.code, None);
+        assert_eq!(erro.message, bruto.message);
+        assert!(!crate::retry::is_transient(&erro.message));
+        let rede = super::erro_listagem_adiada(Some(&crate::error::AppError::new(
+            "dial tcp: lookup graph.microsoft.com: no such host",
+        )));
+        assert_eq!(rede.code.as_deref(), Some(super::LISTAGEM_ADIADA));
+        let prazo = super::erro_listagem_adiada(Some(&crate::error::AppError::new(
+            "error sending request: operation timed out",
+        )));
+        assert!(crate::retry::is_transient(&prazo.message));
+        assert_eq!(
+            super::erro_listagem_adiada(None).code.as_deref(),
+            Some(super::LISTAGEM_ADIADA)
+        );
+    }
 
     fn nuvem_falsa(
         arvore: &[(&str, &[(&str, bool)])],
@@ -2697,11 +3067,11 @@ mod tests {
             },
         );
         // O app pediu a parada, mas o daemon não confirmou: segue ativa.
-        state.pedir_parada(3).await;
+        state.pedir_parada(3, 0).await;
         assert_eq!(state.running_job_ids().await, vec![3]);
-        assert_eq!(state.paradas_pendentes().await, vec![3]);
+        assert_eq!(state.paradas_pendentes().await, vec![(3, 0)]);
         // Quando o monitor vê o fim, o resultado não vale para a pasta.
-        assert!(!state.concluir_job(3, None).await);
+        assert!(!state.concluir_job(3, 0, None).await);
         assert!(state.running_job_ids().await.is_empty());
         assert!(state.paradas_pendentes().await.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
@@ -3028,5 +3398,268 @@ mod tests {
         ));
         assert!(!falha_de_retomada(&AppError::new("qualquer"), true));
         assert!(falha_de_retomada(&AppError::new("sem rede"), false));
+    }
+
+    fn estado_de_teste(nome: &str) -> (crate::state::AppState, std::path::PathBuf) {
+        let carimbo = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|tempo| tempo.as_nanos())
+            .unwrap_or_default();
+        let dir = std::env::temp_dir().join(format!(
+            "brisasync-teste-{nome}-{}-{carimbo}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        (crate::state::AppState::load(dir.clone()), dir)
+    }
+
+    fn registro_de_teste(perfil: &str) -> crate::state::JobRecord {
+        crate::state::JobRecord {
+            profile_id: perfil.to_string(),
+            profile_name: perfil.to_string(),
+            started_at: 0,
+            resync: false,
+            done: false,
+            misses: 0,
+            manual: false,
+            filtros: String::new(),
+            escritas_locais: None,
+            parada_pedida: false,
+            geracao: 0,
+            alvo: ("c:".to_string(), "/x".to_string()),
+        }
+    }
+
+    fn perfil_de_teste(id: &str) -> crate::models::Profile {
+        crate::models::Profile {
+            id: id.into(),
+            account: "A".into(),
+            remote_path: "Docs".into(),
+            local_path: "/home/a".into(),
+            enabled: true,
+            resync_needed: false,
+            last_sync: None,
+            last_error: None,
+            last_bytes: 0,
+            excluded_folders: vec![],
+            sync_interval_min: None,
+            filters_applied: None,
+            deletes_blocked: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn aguardar_fim_devolve_true_assim_que_a_consulta_confirma() {
+        let chamadas = std::cell::Cell::new(0);
+        let terminou = super::aguardar_fim(
+            || {
+                chamadas.set(chamadas.get() + 1);
+                std::future::ready(chamadas.get() >= 3)
+            },
+            std::time::Duration::from_secs(5),
+            std::time::Duration::from_millis(1),
+        )
+        .await;
+        assert!(terminou);
+        assert_eq!(chamadas.get(), 3);
+    }
+
+    #[tokio::test]
+    async fn aguardar_fim_com_prazo_zero_consulta_uma_vez_sem_dormir() {
+        // Usado pelo monitor: insiste sem prender o tique.
+        let chamadas = std::cell::Cell::new(0);
+        let inicio = std::time::Instant::now();
+        let terminou = super::aguardar_fim(
+            || {
+                chamadas.set(chamadas.get() + 1);
+                std::future::ready(false)
+            },
+            std::time::Duration::ZERO,
+            std::time::Duration::from_secs(5),
+        )
+        .await;
+        assert!(!terminou);
+        assert_eq!(chamadas.get(), 1);
+        assert!(inicio.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn aguardar_fim_nao_espera_se_ja_terminou() {
+        let chamadas = std::cell::Cell::new(0);
+        let inicio = std::time::Instant::now();
+        let terminou = super::aguardar_fim(
+            || {
+                chamadas.set(chamadas.get() + 1);
+                std::future::ready(true)
+            },
+            std::time::Duration::from_secs(5),
+            std::time::Duration::from_secs(5),
+        )
+        .await;
+        assert!(terminou);
+        assert_eq!(chamadas.get(), 1);
+        assert!(inicio.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn aguardar_fim_desiste_no_prazo() {
+        let chamadas = std::cell::Cell::new(0);
+        let inicio = std::time::Instant::now();
+        let terminou = super::aguardar_fim(
+            || {
+                chamadas.set(chamadas.get() + 1);
+                std::future::ready(false)
+            },
+            std::time::Duration::from_millis(60),
+            std::time::Duration::from_millis(10),
+        )
+        .await;
+        assert!(!terminou);
+        assert!(chamadas.get() >= 2);
+        assert!(inicio.elapsed() < std::time::Duration::from_millis(500));
+    }
+
+    #[test]
+    fn so_finished_ou_job_not_found_confirmam_o_fim() {
+        use super::fim_pelo_status;
+        use crate::error::AppError;
+        assert!(fim_pelo_status(&Ok(
+            serde_json::json!({ "finished": true })
+        )));
+        assert!(!fim_pelo_status(&Ok(
+            serde_json::json!({ "finished": false })
+        )));
+        assert!(!fim_pelo_status(&Ok(serde_json::json!({}))));
+        assert!(fim_pelo_status(&Err(AppError::new(
+            "rclone job/status: job not found"
+        ))));
+        // Falha de comunicação não prova nada.
+        assert!(!fim_pelo_status(&Err(AppError::new(
+            "error sending request for url (http://127.0.0.1:1/job/status): timed out"
+        ))));
+        assert!(!fim_pelo_status(&Err(AppError::new(
+            "rclone job/status: couldn't find method \"job/status\""
+        ))));
+    }
+
+    #[tokio::test]
+    async fn parada_nao_confirmada_continua_em_running_job_ids() {
+        let (state, dir) = estado_de_teste("parada-nao-confirmada");
+        state.registrar_job(5, registro_de_teste("p")).await;
+        state.pedir_parada(5, 0).await;
+        // Sem `mark_job_done`: o daemon não confirmou o fim.
+        assert_eq!(state.running_job_ids().await, vec![5]);
+        assert_eq!(state.paradas_pendentes().await, vec![(5, 0)]);
+        // Monitor e pausa confirmando a mesma parada: a segunda é inócua.
+        state.mark_job_done(5, 0).await;
+        state.mark_job_done(5, 0).await;
+        assert!(state.running_job_ids().await.is_empty());
+        assert!(state.paradas_pendentes().await.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn paradas_rodam_ao_mesmo_tempo_e_contam_as_falhas() {
+        // Cada parada só termina quando as três chegaram à barreira: em série,
+        // a primeira nunca passaria dela.
+        let barreira = tokio::sync::Barrier::new(3);
+        let parar = |parou: bool| {
+            let barreira = &barreira;
+            async move {
+                barreira.wait().await;
+                parou
+            }
+        };
+        let falhas = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            super::contar_falhas(vec![parar(true), parar(false), parar(false)]),
+        )
+        .await
+        .expect("as paradas rodaram em série");
+        assert_eq!(falhas, 2);
+        assert_eq!(
+            super::contar_falhas(Vec::<std::future::Ready<bool>>::new()).await,
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn manutencao_recusa_rodada_com_o_codigo_da_pausa() {
+        use std::sync::atomic::Ordering;
+        let (state, dir) = estado_de_teste("manutencao-recusa");
+        state.profiles.lock().await.push(perfil_de_teste("p"));
+        state.em_manutencao.store(true, Ordering::SeqCst);
+        let erro = super::perfil_pronto_para_rodar(&state, "p")
+            .await
+            .unwrap_err();
+        assert_eq!(erro.code.as_deref(), Some(super::PAUSADA));
+        assert!(super::registrar_ou_parar(&state, 9, registro_de_teste("p"))
+            .await
+            .is_err());
+        state.em_manutencao.store(false, Ordering::SeqCst);
+        assert!(super::perfil_pronto_para_rodar(&state, "p").await.is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manutencao_recusa_mudar_a_pausa() {
+        let erro = super::pausa_pode_mudar(true).unwrap_err();
+        assert!(!erro.message.is_empty());
+        assert!(super::pausa_pode_mudar(false).is_ok());
+    }
+
+    #[tokio::test]
+    async fn edicao_espera_a_admissao_e_a_reconferencia_ve_a_mudanca() {
+        use std::future::Future;
+        use std::task::Poll;
+        let (state, dir) = estado_de_teste("admissao");
+        let perfil = perfil_de_teste("p");
+        state.profiles.lock().await.push(perfil.clone());
+        let regras = state.settings.lock().await.ignore_rules.clone();
+
+        // Uma rodada está sendo admitida (o teste segura a trava).
+        let admissao = state.admissao.lock().await;
+        let mut edicao = Box::pin(state.editar_perfis(|perfis| {
+            perfis[0].remote_path = "Outra".into();
+            Ok(())
+        }));
+        let pendente =
+            std::future::poll_fn(|cx| Poll::Ready(edicao.as_mut().poll(cx).is_pending())).await;
+        assert!(pendente, "a edição não esperou a admissão");
+        // Dentro da admissão a configuração ainda é a lida no início.
+        assert!(super::conferir_admissao(&state, &perfil, &regras)
+            .await
+            .is_ok());
+        drop(admissao);
+
+        edicao.await.unwrap();
+        let erro = super::conferir_admissao(&state, &perfil, &regras)
+            .await
+            .unwrap_err();
+        assert_eq!(erro.code.as_deref(), Some(super::PASTA_ALTERADA));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn regra_de_ignorar_mudada_na_preparacao_invalida_a_admissao() {
+        let (state, dir) = estado_de_teste("admissao-regras");
+        let perfil = perfil_de_teste("p");
+        state.profiles.lock().await.push(perfil.clone());
+        let regras = state.settings.lock().await.ignore_rules.clone();
+        assert!(super::conferir_admissao(&state, &perfil, &regras)
+            .await
+            .is_ok());
+        // O usuário acrescenta uma regra enquanto a rodada se prepara.
+        state
+            .settings
+            .lock()
+            .await
+            .ignore_rules
+            .push("*.iso".into());
+        let erro = super::conferir_admissao(&state, &perfil, &regras)
+            .await
+            .unwrap_err();
+        assert_eq!(erro.code.as_deref(), Some(super::PASTA_ALTERADA));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

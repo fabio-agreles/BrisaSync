@@ -42,14 +42,17 @@ async fn tick(app: &AppHandle) {
     }
     // Um daemon novo já de pé, mas com tarefas de uma geração anterior: os ids
     // delas não existem mais (ou, pior, foram reaproveitados por outra tarefa).
+    // Geração lida ANTES de ver o daemon parado: um daemon novo que suba
+    // depois (com uma rodada já registrada nele) tem geração maior e não entra.
+    let vista = state.rclone.geracao();
     if state.rclone.is_running().await {
-        reconciliar_jobs_orfaos(app, &state, Some(state.rclone.geracao())).await;
+        reconciliar_jobs_orfaos(app, &state, vista.saturating_sub(1)).await;
     }
     if !state.rclone.is_running().await {
         // O daemon caiu (OOM, encerrado por fora) com tarefas ainda pendentes:
         // sem isto elas nunca mais seriam lidas e o autosync manteria os perfis
         // como ocupados para sempre. Encerra os órfãos e libera os perfis.
-        reconciliar_jobs_orfaos(app, &state, None).await;
+        reconciliar_jobs_orfaos(app, &state, vista).await;
         set_status(
             app,
             Estado::Offline,
@@ -76,7 +79,7 @@ async fn tick(app: &AppHandle) {
 
     let mut concluidas = 0usize;
     for (job_id, record) in pending {
-        let Some(resultado) = ler_tarefa(&state, job_id).await else {
+        let Some(resultado) = ler_tarefa(&state, job_id, record.geracao).await else {
             continue;
         };
         if !resultado.finished {
@@ -85,7 +88,7 @@ async fn tick(app: &AppHandle) {
         // Se a tarefa foi parada enquanto o monitor a lia (pasta editada ou
         // desativada), o resultado é da configuração antiga: descarta.
         if !state
-            .concluir_job(job_id, escritas_locais(&resultado.log))
+            .concluir_job(job_id, record.geracao, escritas_locais(&resultado.log))
             .await
         {
             continue;
@@ -190,18 +193,42 @@ pub(crate) fn eventos_do_ciclo(concluidas: usize) -> &'static [&'static str] {
     }
 }
 
+/// A pausa temporizada venceu e pode acabar? Nunca durante a atualização:
+/// a pausa é dela até ela terminar ou devolver o estado anterior.
+fn pausa_deve_acabar(pausado: bool, ate: u64, agora: u64, em_manutencao: bool) -> bool {
+    pausado && !em_manutencao && ate != 0 && agora >= ate
+}
+
 /// Encerra uma pausa temporizada que venceu. Devolve `false` se o app segue
-/// pausado.
+/// pausado (ou em manutenção).
 async fn retomar_pausa_vencida(app: &AppHandle, state: &AppState) -> bool {
-    if !state.paused.load(Ordering::SeqCst) {
+    let decidir = || {
+        let pausado = state.paused.load(Ordering::SeqCst);
+        let em_manutencao = state.em_manutencao.load(Ordering::SeqCst);
+        let acabar = pausa_deve_acabar(
+            pausado,
+            state.pause_until.load(Ordering::SeqCst),
+            now_ms(),
+            em_manutencao,
+        );
+        (pausado || em_manutencao, acabar)
+    };
+    let (suspenso, acabar) = decidir();
+    if !suspenso {
         return true;
     }
-    let until = state.pause_until.load(Ordering::SeqCst);
-    if until == 0 || now_ms() < until {
+    if !acabar {
+        return false;
+    }
+    // Só quando vai retomar toma a admissão e decide de novo, como `set_paused`:
+    // não intercala com o início da manutenção, e o tique comum não espera trava.
+    let admissao = state.admissao.lock().await;
+    if !decidir().1 {
         return false;
     }
     state.paused.store(false, Ordering::SeqCst);
     state.pause_until.store(0, Ordering::SeqCst);
+    drop(admissao);
     state
         .push_activity(
             "info",
@@ -252,20 +279,20 @@ async fn mostrar_status_ocioso(app: &AppHandle, state: &AppState) {
 /// registra o erro e libera o perfil. A recuperação é do autosync: o próximo
 /// `start` religa o daemon (`ensure`) e limpa a trava `.lck` que ficou.
 ///
-/// `geracao_atual = Some(g)` só reconcilia as tarefas de gerações diferentes de
-/// `g`; `None` reconcilia todas (o daemon não existe mais).
-async fn reconciliar_jobs_orfaos(app: &AppHandle, state: &AppState, geracao_atual: Option<u64>) {
+/// Só reconcilia as tarefas de geração `<= ate`, cujo daemon já se sabe morto:
+/// a do daemon vivo e a de um daemon que subiu depois da checagem ficam.
+async fn reconciliar_jobs_orfaos(app: &AppHandle, state: &AppState, ate: u64) {
     let pendentes: Vec<_> = state
         .pending_jobs()
         .await
         .into_iter()
-        .filter(|(_, record)| geracao_atual.is_none_or(|atual| record.geracao != atual))
+        .filter(|(_, record)| record.geracao <= ate)
         .collect();
     if pendentes.is_empty() {
         return;
     }
     for (job_id, record) in pendentes {
-        state.mark_job_done(job_id).await;
+        state.mark_job_done(job_id, record.geracao).await;
         desfecho_de_orfao(state, &record).await;
     }
     let _ = app.emit("sync://changed", ());
@@ -316,13 +343,9 @@ async fn insistir_nas_paradas(app: &AppHandle, state: &AppState) {
     if ids.is_empty() {
         return;
     }
-    let mut paradas = 0;
-    for id in ids {
-        if crate::commands::parar_tarefa(state, id).await {
-            paradas += 1;
-        }
-    }
-    if paradas > 0 {
+    let total = ids.len();
+    let falhas = crate::commands::parar_tarefas_em(state, ids, Duration::ZERO).await;
+    if falhas < total {
         let _ = app.emit("sync://changed", ());
         let _ = app.emit("sync://snapshot", snapshot(state).await);
     }
@@ -339,10 +362,13 @@ struct Resultado {
 
 /// Lê o estado de uma tarefa no rclone. `None` = não deu para ler agora; tenta
 /// de novo no próximo tique (até desistir, ver abaixo).
-async fn ler_tarefa(state: &AppState, job_id: u64) -> Option<Resultado> {
+async fn ler_tarefa(state: &AppState, job_id: u64, geracao: u64) -> Option<Resultado> {
+    // Do daemon da tarefa: num daemon novo a mesma id seria de outra rodada.
+    // Daemon trocado = erro aqui; a reconciliação de órfãos cuida dela.
     let fetched = state
         .rclone
-        .call(
+        .call_na_geracao(
+            geracao,
             "job/status",
             json!({ "jobid": job_id }),
             Duration::from_secs(5),
@@ -354,7 +380,7 @@ async fn ler_tarefa(state: &AppState, job_id: u64) -> Option<Resultado> {
             // Leitura boa: zera o contador de falhas seguidas; senão timeouts
             // espaçados (intercalados com leituras normais) somariam até o
             // limite e encerrariam uma tarefa que ainda está rodando.
-            state.reset_job_miss(job_id).await;
+            state.reset_job_miss(job_id, geracao).await;
             // O bisync devolve o log da execução em `output.output`; é por ele
             // que sabemos se a verificação automática moveu algum arquivo.
             let log = status
@@ -395,7 +421,7 @@ async fn ler_tarefa(state: &AppState, job_id: u64) -> Option<Resultado> {
             // Falha de transporte (timeout, daemon ocupado): estado desconhecido.
             // Tenta de novo nos próximos tiques; só desiste após várias seguidas,
             // em vez de confundir uma consulta que falhou com o fim da tarefa.
-            if state.record_job_miss(job_id).await < MAX_LEITURAS_FALHAS {
+            if state.record_job_miss(job_id, geracao).await < MAX_LEITURAS_FALHAS {
                 return None;
             }
             // Daemon vivo mas lento (disco ocupado, rodada enorme): a tarefa
@@ -403,7 +429,7 @@ async fn ler_tarefa(state: &AppState, job_id: u64) -> Option<Resultado> {
             // próximo disparo bater na trava do bisync. Só desiste de vez se
             // o processo morreu.
             if state.rclone.is_running().await {
-                state.reset_job_miss(job_id).await;
+                state.reset_job_miss(job_id, geracao).await;
                 avisar_daemon_lento(state, job_id).await;
                 return None;
             }
@@ -996,5 +1022,14 @@ mod tests {
         assert!(faxina_vencida(None, 5));
         assert!(!faxina_vencida(Some(1000), 1000 + dia - 1));
         assert!(faxina_vencida(Some(1000), 1000 + dia));
+    }
+
+    #[test]
+    fn pausa_vencida_nao_retoma_em_manutencao() {
+        use super::pausa_deve_acabar;
+        assert!(pausa_deve_acabar(true, 100, 100, false));
+        assert!(!pausa_deve_acabar(true, 100, 99, false));
+        assert!(!pausa_deve_acabar(true, 0, 1_000, false));
+        assert!(!pausa_deve_acabar(true, 100, 1_000, true));
     }
 }

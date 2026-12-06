@@ -42,6 +42,17 @@ export function Files({
   const [query, setQuery] = useState("");
   /// Cada pedido de listagem ganha um número; só a resposta do último vale.
   const pedidoAtual = useRef(0);
+  /// Conta e pasta abertas agora (atualizado a cada renderização) e se a tela
+  /// ainda existe: o fim de um envio e as respostas de listagem consultam isto.
+  const aberta = useRef({ account, path });
+  aberta.current = { account, path };
+  const montado = useRef(true);
+  useEffect(() => {
+    montado.current = true;
+    return () => {
+      montado.current = false;
+    };
+  }, []);
   const atual = listagem && listagem.account === account && listagem.path === path ? listagem : null;
   const entries = useMemo(() => atual?.entries ?? [], [atual]);
   const size = atual?.size ?? null;
@@ -60,9 +71,19 @@ export function Files({
   const [selected, setSelected] = useState<Set<string>>(new Set());
 
   const load = useCallback(async () => {
-    if (!account) return;
     const pedido = ++pedidoAtual.current;
-    const vale = () => pedido === pedidoAtual.current;
+    if (!account) {
+      setLoading(false);
+      return;
+    }
+    // Só a resposta do último pedido, da conta e pasta ainda abertas, com a tela
+    // montada, vale. Descartar não prende o "carregando": quem invalidou um
+    // pedido (troca de pasta) dispara outro, que o encerra.
+    const vale = () =>
+      montado.current &&
+      pedido === pedidoAtual.current &&
+      aberta.current.account === account &&
+      aberta.current.path === path;
     setLoading(true);
     setError(null);
     let listing: RemoteEntry[];
@@ -95,6 +116,13 @@ export function Files({
     }
   }, [account, path]);
 
+  /// Recarrega só se a conta e a pasta do envio ainda forem as abertas: senão o
+  /// pedido novo invalidaria a listagem da pasta aberta agora.
+  const recarregarSeAberta = useCallback(async () => {
+    const agora = aberta.current;
+    if (montado.current && agora.account === account && agora.path === path) await load();
+  }, [account, path, load]);
+
   const uploadPaths = useCallback(
     async (files: string[]) => {
       if (!account || files.length === 0 || busyRef.current !== null) return;
@@ -122,19 +150,19 @@ export function Files({
             }
             if (codigo !== "arquivo_existe" && codigo !== "pasta_existe") throw cause;
             // Pasta: o envio mescla e sobrescreve arquivos iguais, então a pergunta
-            // avisa que os substituídos vão para uma pasta "{nome}.anterior-…".
+            // avisa que os substituídos vão para a lixeira da nuvem (`.brisasync-lixeira/envios`).
             const substituir =
               codigo === "pasta_existe"
                 ? await ask(
                     t(
-                      `Já existe a pasta "{nome}" na nuvem. Substituir os arquivos iguais? Os substituídos ficam em "{nome}.anterior-…".`,
+                      `Já existe a pasta "{nome}" na nuvem. Substituir os arquivos iguais? Os substituídos ficam guardados por 30 dias em ".brisasync-lixeira/envios/", na raiz da conta, numa subpasta com a data de hoje. A aba Arquivos não mostra essa pasta: para recuperá-los, use o site ou o app do provedor.`,
                       { nome },
                     ),
                     { title: t("Pasta já existe"), kind: "warning" },
                   )
                 : await ask(
                     t(
-                      `Já existe "{nome}" nessa pasta da nuvem. Substituir? A versão atual fica guardada com sufixo ".anterior-…".`,
+                      `Já existe "{nome}" nessa pasta da nuvem. Substituir? Uma cópia da versão atual fica guardada por 30 dias em ".brisasync-lixeira/envios/", na raiz da conta, numa subpasta com a data de hoje. A aba Arquivos não mostra essa pasta: para recuperar a cópia, use o site ou o app do provedor.`,
                       { nome },
                     ),
                     { title: t("Arquivo já existe"), kind: "warning" },
@@ -166,7 +194,7 @@ export function Files({
             "ok",
           );
         }
-        await load();
+        await recarregarSeAberta();
       } catch (cause) {
         notify(
           errorCode(cause) === "pasta_sincronizando"
@@ -184,14 +212,16 @@ export function Files({
             }),
             "ok",
           );
-          await load();
+          await recarregarSeAberta();
         }
       } finally {
-        setUploadProgress(null);
-        setBusy(null);
+        if (montado.current) {
+          setUploadProgress(null);
+          setBusy(null);
+        }
       }
     },
-    [account, path, load, notify, setBusy, t],
+    [account, path, recarregarSeAberta, notify, setBusy, t],
   );
 
   const upload = useCallback(async () => {
@@ -218,14 +248,14 @@ export function Files({
           `/tmp/demonstracao/arquivo-${Date.now()}.txt`,
         );
         notify(t("Demonstração: {caminho} entrou na lista.", { caminho: remote }), "ok");
-        await load();
+        await recarregarSeAberta();
       } catch (cause) {
         notify(errorMessage(cause), "error");
       } finally {
         setBusy(null);
       }
     }
-  }, [account, path, load, notify, t, uploadPaths]);
+  }, [account, path, recarregarSeAberta, notify, t, uploadPaths]);
 
   useEffect(() => {
     if (!isDesktop || !account) return;
