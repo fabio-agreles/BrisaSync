@@ -215,7 +215,7 @@ pub async fn snapshot(state: &AppState) -> Snapshot {
     } else {
         None
     };
-    if !state.rclone.is_running().await {
+    if !state.rclone.provavelmente_rodando() {
         return Snapshot {
             pause_until,
             ..Snapshot::stopped(paused)

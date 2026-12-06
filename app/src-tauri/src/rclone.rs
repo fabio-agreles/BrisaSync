@@ -124,6 +124,9 @@ struct Inner {
     /// O app está saindo: nenhum daemon novo sobe, e a subida em curso (que
     /// segura a trava do daemon por até ~20 s) é interrompida pelo `fim`.
     encerrando: AtomicBool,
+    /// Espelho de `daemon.is_some()` que se lê sem a trava (a subida a segura
+    /// por até ~20 s). Só serve a exibição; quem decide algo usa `is_running`.
+    rodando: AtomicBool,
     fim: tokio::sync::Notify,
 }
 
@@ -140,6 +143,7 @@ impl Rclone {
                 client,
                 proxy: std::sync::Mutex::new(String::new()),
                 encerrando: AtomicBool::new(false),
+                rodando: AtomicBool::new(false),
                 fim: tokio::sync::Notify::new(),
                 geracao: AtomicU64::new(0),
             }),
@@ -281,11 +285,18 @@ impl Rclone {
                 Ok(None) => true,
                 _ => {
                     *guard = None;
+                    self.inner.rodando.store(false, Ordering::SeqCst);
                     false
                 }
             },
             None => false,
         }
+    }
+
+    /// Há um daemon publicado? Lê sem a trava, então não espera a subida do
+    /// rclone; pode atrasar até a próxima `is_running` se o processo morreu.
+    pub fn provavelmente_rodando(&self) -> bool {
+        self.inner.rodando.load(Ordering::SeqCst)
     }
 
     /// Geração do daemon atual: começa em 0 e sobe a cada daemon novo que fica
@@ -324,7 +335,10 @@ impl Rclone {
         if let Some(daemon) = guard.as_mut() {
             match daemon.child.try_wait() {
                 Ok(None) => return Ok(daemon.port),
-                _ => *guard = None,
+                _ => {
+                    *guard = None;
+                    self.inner.rodando.store(false, Ordering::SeqCst);
+                }
             }
         }
 
@@ -444,6 +458,7 @@ impl Rclone {
             senha,
             proxy,
         });
+        self.inner.rodando.store(true, Ordering::SeqCst);
         Ok(port)
     }
 
@@ -589,6 +604,7 @@ impl Rclone {
         let Some(mut daemon) = guard.take() else {
             return;
         };
+        self.inner.rodando.store(false, Ordering::SeqCst);
         let limite = tokio::time::Instant::now() + prazo;
         if matches!(daemon.child.try_wait(), Ok(None)) {
             let (usuario, senha) = daemon.credenciais();
@@ -1001,7 +1017,9 @@ mod tests {
 
         let rclone = Rclone::new();
         assert_eq!(rclone.geracao(), 0);
+        assert!(!rclone.provavelmente_rodando());
         let primeira = rclone.ensure().await.expect("primeiro daemon");
+        assert!(rclone.provavelmente_rodando());
         assert_eq!(rclone.geracao(), 1);
         // Reaproveitar o daemon vivo não muda a geração.
         assert_eq!(rclone.ensure().await.expect("mesmo daemon"), primeira);
@@ -1014,6 +1032,7 @@ mod tests {
             "o rclone não saiu pelo core/quit"
         );
         assert!(!rclone.is_running().await);
+        assert!(!rclone.provavelmente_rodando());
 
         rclone.ensure().await.expect("segundo daemon");
         assert_eq!(rclone.geracao(), 2);
