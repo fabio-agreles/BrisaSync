@@ -110,6 +110,9 @@ pub struct AppState {
     /// Ordem: `admissao` antes de `profiles`/`jobs`; nunca tomá-la segurando
     /// uma dessas.
     pub admissao: Mutex<()>,
+    /// Pastas que a última varredura de conflitos não conseguiu ler; só
+    /// avisa de novo quando esse conjunto muda.
+    pub conflitos_incompletos: Mutex<Vec<String>>,
 }
 
 impl AppState {
@@ -170,6 +173,7 @@ impl AppState {
             usage_lido_em: Mutex::new(HashMap::new()),
             conexao: Mutex::new(()),
             lixeira_trava: Mutex::new(()),
+            conflitos_incompletos: Mutex::new(Vec::new()),
             em_manutencao: AtomicBool::new(false),
             transferencias: AtomicUsize::new(0),
             saindo: AtomicBool::new(false),

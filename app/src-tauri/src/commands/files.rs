@@ -129,11 +129,21 @@ pub(super) struct ConflictSlot {
     pub(super) base: String,
     pub(super) path1: Option<String>,
     pub(super) path2: Option<String>,
+    /// Veio do sufixo antigo (`.conflictN`): só vale com os dois lados.
+    pub(super) legado: bool,
+}
+
+/// Um `.conflict1` ou `.conflict2` sozinho é só um arquivo com esse nome (o
+/// usuário apagou o outro à mão), não um conflito. O par atual (`..pathN`)
+/// vale mesmo com um lado só.
+pub(super) fn conflito_valido(slot: &ConflictSlot) -> bool {
+    !slot.legado || (slot.path1.is_some() && slot.path2.is_some())
 }
 
 async fn scan_conflicts_inner(state: &AppState) -> Vec<Conflict> {
     let profiles = state.profiles.lock().await.clone();
     let mut conflicts = Vec::new();
+    let mut incompletas_geral: Vec<String> = Vec::new();
 
     for profile in profiles {
         // A varredura é E/S síncrona e recursiva: fora do executor async, para
@@ -141,18 +151,23 @@ async fn scan_conflicts_inner(state: &AppState) -> Vec<Conflict> {
         let local = profile.local_path.clone();
         let varrida = tokio::task::spawn_blocking(move || {
             let mut found = HashMap::<String, ConflictSlot>::new();
-            collect_conflict_files(&local, 0, &mut found);
-            found
+            let mut incompletas = Vec::new();
+            collect_conflict_files(&local, 0, &mut found, &mut incompletas);
+            let achados = found
                 .into_values()
+                .filter(conflito_valido)
                 .map(|slot| {
                     let p1 = file_meta(&slot.path1);
                     let p2 = file_meta(&slot.path2);
                     (slot, p1, p2)
                 })
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            (achados, incompletas)
         })
         .await
         .unwrap_or_default();
+        incompletas_geral.extend(varrida.1);
+        let varrida = varrida.0;
 
         for (slot, (path1_size, path1_modified), (path2_size, path2_modified)) in varrida {
             conflicts.push(Conflict {
@@ -174,8 +189,49 @@ async fn scan_conflicts_inner(state: &AppState) -> Vec<Conflict> {
         }
     }
 
+    avisar_varredura_incompleta(state, incompletas_geral).await;
     conflicts.sort_by(|left, right| left.base_name.cmp(&right.base_name));
     conflicts
+}
+
+/// Registra uma atividade quando o conjunto de pastas que a varredura não
+/// conseguiu ler muda; varreduras iguais em seguida não repetem o aviso.
+async fn avisar_varredura_incompleta(state: &AppState, mut incompletas: Vec<String>) {
+    incompletas.sort();
+    incompletas.dedup();
+    {
+        let mut anterior = state.conflitos_incompletos.lock().await;
+        if *anterior == incompletas {
+            return;
+        }
+        anterior.clone_from(&incompletas);
+    }
+    if incompletas.is_empty() {
+        return;
+    }
+    let mut detalhe = incompletas
+        .iter()
+        .take(5)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n");
+    if incompletas.len() > 5 {
+        detalhe.push_str(&crate::idioma::escolhe(
+            format!("\ne outras {}", incompletas.len() - 5),
+            format!("\nand {} more", incompletas.len() - 5),
+        ));
+    }
+    state
+        .push_activity(
+            "info",
+            crate::idioma::texto(
+                "Conflitos: parte das pastas não pôde ser verificada",
+                "Conflicts: some folders could not be checked",
+            ),
+            &detalhe,
+            None,
+        )
+        .await;
 }
 
 fn file_meta(path: &Option<String>) -> (Option<u64>, Option<u64>) {
@@ -231,14 +287,26 @@ pub(super) fn collect_conflict_files(
     dir: &str,
     depth: usize,
     found: &mut HashMap<String, ConflictSlot>,
+    incompletas: &mut Vec<String>,
 ) {
     if depth > PROFUNDIDADE_MAXIMA {
+        incompletas.push(dir.to_string());
         return;
     }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(erro) => {
+            if erro.kind() != std::io::ErrorKind::NotFound {
+                incompletas.push(dir.to_string());
+            }
+            return;
+        }
     };
-    for entry in entries.flatten() {
+    for entry in entries {
+        let Ok(entry) = entry else {
+            incompletas.push(dir.to_string());
+            continue;
+        };
         // `file_type()` não segue links. Links (a pasta sincronizada pode ter um
         // apontando para fora ou para um ancestral) são ignorados por inteiro:
         // não entram, não listam — também evita laços infinitos.
@@ -252,16 +320,17 @@ pub(super) fn collect_conflict_files(
         if tipo.is_dir() {
             let name = entry.file_name().to_string_lossy().to_string();
             if name != ".git" && name != "node_modules" {
-                collect_conflict_files(&path.to_string_lossy(), depth + 1, found);
+                collect_conflict_files(&path.to_string_lossy(), depth + 1, found, incompletas);
             }
             continue;
         }
 
         let name = entry.file_name().to_string_lossy().to_string();
         let full = path.to_string_lossy().to_string();
-        for (lado, suffix) in SUFIXOS_DE_CONFLITO
+        for (lado, suffix, legado) in SUFIXOS_DE_CONFLITO
             .iter()
-            .flat_map(|(nuvem, local)| [("nuvem", *nuvem), ("local", *local)])
+            .enumerate()
+            .flat_map(|(i, (nuvem, local))| [("nuvem", *nuvem, i > 0), ("local", *local, i > 0)])
         {
             if let Some(base) = name.strip_suffix(suffix) {
                 let key = format!("{dir}\u{0}{base}");
@@ -270,6 +339,7 @@ pub(super) fn collect_conflict_files(
                     base: base.to_string(),
                     ..Default::default()
                 });
+                slot.legado |= legado;
                 if lado == "nuvem" {
                     slot.path1 = Some(full.clone());
                 } else {
@@ -1264,6 +1334,16 @@ async fn resolver_com_a_pasta_reservada(
                 "arquivo de conflito inesperado",
                 "unexpected conflict file",
             )));
+        }
+        // Sufixo legado só vale com o par completo: `.conflictN` avulso não é conflito.
+        if name.ends_with(".conflict1") || name.ends_with(".conflict2") {
+            let outro = |c: &Option<String>| c.as_ref().is_some_and(|r| Path::new(r).exists());
+            if !(outro(&path1) && outro(&path2)) {
+                return Err(AppError::new(crate::idioma::texto(
+                    "a versão escolhida não está mais disponível",
+                    "the chosen version is no longer available",
+                )));
+            }
         }
         Ok(path)
     };
@@ -2573,7 +2653,7 @@ mod tests {
         std::os::unix::fs::symlink(&fora, root.join("link")).expect("criar link");
 
         let mut found = HashMap::new();
-        collect_conflict_files(&root.to_string_lossy(), 0, &mut found);
+        collect_conflict_files(&root.to_string_lossy(), 0, &mut found, &mut Vec::new());
 
         assert!(found.is_empty(), "conflito atrás de link não deve aparecer");
 
@@ -2594,6 +2674,89 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    fn varrer(pasta: &Path) -> HashMap<String, ConflictSlot> {
+        let mut achados = HashMap::new();
+        collect_conflict_files(&pasta.to_string_lossy(), 0, &mut achados, &mut Vec::new());
+        achados
+    }
+
+    #[test]
+    fn arquivo_conflict1_sozinho_nao_e_conflito() {
+        let root = pasta_temporaria("conflict1-sozinho");
+        std::fs::write(root.join("relatorio.conflict1"), b"x").expect("escrever");
+        let achados = varrer(&root);
+        assert_eq!(achados.values().filter(|s| conflito_valido(s)).count(), 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn par_legado_completo_continua_conflito() {
+        let root = pasta_temporaria("par-legado");
+        std::fs::write(root.join("nota.txt.conflict1"), b"x").expect("escrever");
+        std::fs::write(root.join("nota.txt.conflict2"), b"y").expect("escrever");
+        let achados = varrer(&root);
+        assert_eq!(achados.values().filter(|s| conflito_valido(s)).count(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn par_atual_com_um_lado_so_continua_conflito() {
+        let root = pasta_temporaria("par-atual-um-lado");
+        std::fs::write(root.join("nota.txt..path1"), b"x").expect("escrever");
+        let achados = varrer(&root);
+        assert_eq!(achados.values().filter(|s| conflito_valido(s)).count(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn varredura_alem_do_limite_fica_incompleta() {
+        let root = pasta_temporaria("alem-do-limite");
+        let mut fundo = root.clone();
+        for _ in 0..66 {
+            fundo.push("d");
+        }
+        std::fs::create_dir_all(&fundo).expect("criar");
+        std::fs::write(fundo.join("x..path1"), b"x").expect("escrever");
+        std::fs::write(fundo.join("x..path2"), b"y").expect("escrever");
+
+        let mut incompletas = Vec::new();
+        collect_conflict_files(
+            root.to_str().unwrap(),
+            0,
+            &mut HashMap::new(),
+            &mut incompletas,
+        );
+        assert_eq!(incompletas.len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pasta_ilegivel_entra_como_incompleta() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = pasta_temporaria("pasta-ilegivel");
+        let sub = root.join("fechada");
+        std::fs::create_dir(&sub).expect("criar");
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+        // Como root a leitura passa mesmo com 000: o teste não se aplica.
+        if std::fs::read_dir(&sub).is_ok() {
+            std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o755)).ok();
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
+
+        let mut incompletas = Vec::new();
+        collect_conflict_files(
+            &root.to_string_lossy(),
+            0,
+            &mut HashMap::new(),
+            &mut incompletas,
+        );
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o755)).ok();
+        assert_eq!(incompletas, vec![sub.to_string_lossy().to_string()]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn conflito_a_sete_niveis_aparece() {
         let root = pasta_temporaria("sete-niveis");
@@ -2602,7 +2765,7 @@ mod tests {
         std::fs::write(fundo.join("x.txt..path1"), b"x").expect("escrever");
 
         let mut found = HashMap::new();
-        collect_conflict_files(&root.to_string_lossy(), 0, &mut found);
+        collect_conflict_files(&root.to_string_lossy(), 0, &mut found, &mut Vec::new());
 
         assert_eq!(found.len(), 1);
         let _ = std::fs::remove_dir_all(&root);

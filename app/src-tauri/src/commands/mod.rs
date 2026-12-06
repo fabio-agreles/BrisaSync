@@ -828,7 +828,7 @@ mod tests {
         std::fs::write(dir.join("outra.txt"), "comum").expect("comum");
 
         let mut encontrados = HashMap::<String, ConflictSlot>::new();
-        collect_conflict_files(&dir.to_string_lossy(), 0, &mut encontrados);
+        collect_conflict_files(&dir.to_string_lossy(), 0, &mut encontrados, &mut Vec::new());
         assert_eq!(encontrados.len(), 2);
 
         let mut bases: Vec<String> = encontrados.values().map(|slot| slot.base.clone()).collect();
@@ -866,7 +866,7 @@ mod tests {
         std::fs::write(dir.join("anotacoes.conflict1.txt"), "x").expect("arquivo");
 
         let mut encontrados = HashMap::<String, ConflictSlot>::new();
-        collect_conflict_files(&dir.to_string_lossy(), 0, &mut encontrados);
+        collect_conflict_files(&dir.to_string_lossy(), 0, &mut encontrados, &mut Vec::new());
         assert!(encontrados.is_empty(), "{:?}", encontrados.len());
 
         let _ = std::fs::remove_dir_all(&dir);
