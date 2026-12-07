@@ -71,10 +71,12 @@ export function Dashboard({
   const lastSync = profiles
     .map((profile) => profile.lastSync ?? 0)
     .reduce((left, right) => Math.max(left, right), 0);
-  const percent =
-    snapshot.totalBytes > 0
-      ? Math.min(100, Math.round((snapshot.bytes / snapshot.totalBytes) * 100))
-      : 0;
+  // Sem total conhecido (o rclone ainda está contando) não existe porcentagem:
+  // "0%" parecia travado. A barra fica indeterminada e o texto diz o que falta.
+  const totalConhecido = snapshot.totalBytes > 0;
+  const percent = totalConhecido
+    ? Math.min(100, Math.round((snapshot.bytes / snapshot.totalBytes) * 100))
+    : 0;
 
   const sincronizando = geral === "sincronizando";
   const heroClass = snapshot.paused
@@ -83,7 +85,9 @@ export function Dashboard({
       ? ""
       : geral === "erro"
         ? "error"
-        : "idle";
+        : geral === "emDia"
+          ? "idle"
+          : "";
   const title =
     geral === "pausado"
       ? t("Sincronização pausada")
@@ -91,7 +95,13 @@ export function Dashboard({
         ? t("Sincronizando agora")
         : geral === "erro"
           ? textoDePastasComErro(profiles, t)
-          : t("Tudo em dia");
+          : geral === "semPastas"
+            ? t("Nenhuma pasta ainda")
+            : geral === "semAtivas"
+              ? t("Nenhuma pasta ativa")
+              : geral === "aguardando"
+                ? t("Aguardando a primeira sincronização")
+                : t("Tudo em dia");
   const subtitle = snapshot.paused
     ? snapshot.pauseUntil
       ? t("Retoma automaticamente às {hora}.", { hora: clock(snapshot.pauseUntil) })
@@ -105,7 +115,11 @@ export function Dashboard({
         ? t("Preparando a sincronização…")
         : geral === "erro"
           ? t("Veja o motivo em Pastas.")
-          : lastSync > 0
+          : geral === "semAtivas"
+            ? t("Ative uma pasta em Pastas para sincronizar.")
+            : geral === "aguardando"
+              ? t("Ela começa na próxima rodada, ou toque em Sincronizar agora.")
+              : lastSync > 0
             ? t("Última verificação {tempo}", { tempo: relativeTime(lastSync) })
             : t("Adicione uma pasta para começar.");
 
@@ -122,7 +136,11 @@ export function Dashboard({
                     ? "refresh"
                     : geral === "erro"
                       ? "alert"
-                      : "check"
+                      : geral === "emDia"
+                        ? "check"
+                        : geral === "aguardando"
+                          ? "clock"
+                          : "folder"
               }
               size={22}
               className={sincronizando ? "spin" : undefined}
@@ -207,13 +225,23 @@ export function Dashboard({
 
         {snapshot.running ? (
           <div className="hero-bar">
-            <div className={`hero-track ${percent === 0 ? "indeterminate" : ""}`}>
+            <div
+              className={`hero-track ${totalConhecido && percent > 0 ? "" : "indeterminate"}`}
+              role="progressbar"
+              aria-label={t("Progresso da sincronização")}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={totalConhecido ? percent : undefined}
+              aria-valuetext={totalConhecido ? `${percent}%` : t("Calculando o total…")}
+            >
               <span
-                className={percent > 0 ? "active" : undefined}
+                className={totalConhecido && percent > 0 ? "active" : undefined}
                 style={fracao(percent)}
               />
             </div>
-            <span className="hero-percent">{percent}%</span>
+            <span className="hero-percent">
+              {totalConhecido ? `${percent}%` : t("Calculando o total…")}
+            </span>
           </div>
         ) : null}
       </section>
@@ -227,10 +255,12 @@ export function Dashboard({
               <span className="spacer" />
               {snapshot.running ? (
                 <span className="muted" style={{ fontSize: "var(--fs-sm)" }}>
-                  {t("{a} de {b}", {
-                    a: formatBytes(snapshot.bytes),
-                    b: formatBytes(snapshot.totalBytes),
-                  })}
+                  {totalConhecido
+                    ? t("{a} de {b}", {
+                        a: formatBytes(snapshot.bytes),
+                        b: formatBytes(snapshot.totalBytes),
+                      })
+                    : formatBytes(snapshot.bytes)}
                 </span>
               ) : null}
             </div>

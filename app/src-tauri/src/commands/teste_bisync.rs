@@ -1236,6 +1236,7 @@ fn perfil_real(id: &str, conta: &str, local: &Path) -> crate::models::Profile {
         // Já sincronizou: a conferência de lados sempre roda.
         last_sync: Some(1),
         last_error: None,
+        last_error_code: None,
         last_bytes: 0,
         excluded_folders: vec![],
         sync_interval_min: None,

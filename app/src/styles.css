@@ -353,19 +353,6 @@ a {
   padding: 6px 28px 32px;
 }
 
-.content > * {
-  animation: rise var(--dur-base) var(--ease-out) both;
-}
-
-@keyframes rise {
-  from {
-    transform: translateY(6px);
-  }
-  to {
-    transform: none;
-  }
-}
-
 /* ---------- primitives ---------- */
 
 .btn {
@@ -440,14 +427,16 @@ a {
   font-weight: 600;
 }
 
+/* Fundo escuro translúcido: o branco do rótulo mantém >= 4,5:1 em repouso e no
+   hover, mesmo no ponto mais claro do degradê do banner (testado em contraste.test). */
 .btn.on-hero {
-  background: rgba(255, 255, 255, 0.16);
+  background: rgba(0, 0, 0, 0.28);
   color: #fff;
-  border-color: rgba(255, 255, 255, 0.28);
+  border-color: rgba(255, 255, 255, 0.4);
 }
 
 .btn.on-hero:hover {
-  background: rgba(255, 255, 255, 0.24);
+  background: rgba(0, 0, 0, 0.38);
 }
 
 
@@ -544,6 +533,11 @@ a {
 .dot.ok {
   background: var(--ok);
   box-shadow: 0 0 0 3px var(--ok-soft);
+}
+
+.dot.idle {
+  background: var(--muted);
+  box-shadow: 0 0 0 3px var(--surface-3);
 }
 
 .dot.busy {
@@ -2205,7 +2199,7 @@ a {
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  padding: 12vh 20px 20px;
+  padding: min(12vh, 72px) 20px 20px;
   background: rgba(9, 12, 20, 0.5);
   animation: fade var(--dur-base) var(--ease-out) both;
 }
@@ -2223,6 +2217,10 @@ a {
   border: 1px solid var(--border);
   box-shadow: 0 30px 80px -30px rgba(0, 0, 0, 0.55);
   overflow: hidden;
+  /* Nunca passa da janela: o corpo rola e o cabeçalho e os botões ficam à vista. */
+  display: flex;
+  flex-direction: column;
+  max-height: 100%;
   animation: pop var(--dur-base) var(--ease-out) both;
 }
 
@@ -2261,6 +2259,13 @@ a {
   flex-direction: column;
   gap: 14px;
   padding: 16px 20px 20px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.modal-head,
+.modal-foot {
+  flex: none;
 }
 
 .modal-foot {
@@ -2328,7 +2333,11 @@ a {
   border: 1px solid var(--border);
   box-shadow: 0 30px 80px -30px rgba(0, 0, 0, 0.55);
   overflow: hidden;
-  animation: pop var(--dur-base) var(--ease-out) both;
+}
+
+/* A paleta abre e fecha o tempo todo (Ctrl+K): sem entrada animada. */
+.overlay.palette-overlay {
+  animation: none;
 }
 
 .palette-input {

@@ -321,6 +321,7 @@ pub(crate) async fn desfecho_de_orfao(state: &AppState, record: &JobRecord) {
                 )
                 .to_string(),
             );
+            profile.last_error_code = Some("motor_parou".to_string());
         }
         if let Err(erro) = state.save_profiles(&profiles) {
             eprintln!("monitor: não foi possível salvar as pastas: {erro}");
@@ -630,6 +631,7 @@ pub(crate) fn aplicar_resultado(
         if success {
             profile.last_sync = Some(now_ms());
             profile.last_error = None;
+            profile.last_error_code = None;
             profile.resync_needed = false;
             profile.deletes_blocked = false;
             profile.filters_applied = Some(record.filtros.clone());
@@ -639,6 +641,7 @@ pub(crate) fn aplicar_resultado(
             } else {
                 error.to_string()
             });
+            profile.last_error_code = codigo_do_erro(raw_error).map(str::to_string);
             // "too many deletes" não é caso de --resync: o resync junta os
             // dois lados e traria de volta justamente os arquivos que o
             // usuário apagou. A pasta espera a escolha dele.
@@ -912,6 +915,7 @@ mod tests {
             resync_needed: true,
             last_sync: None,
             last_error: None,
+            last_error_code: None,
             last_bytes: 0,
             excluded_folders: Vec::new(),
             sync_interval_min: None,

@@ -283,6 +283,40 @@ describe("App: atalhos e sincronizar tudo", () => {
     expect(document.querySelector(".topbar-titles h1")).toHaveTextContent("Ajustes");
   });
 
+  it("Ctrl+K não abre a paleta por cima de outro diálogo", async () => {
+    await abrir();
+    const dialogo = document.createElement("div");
+    dialogo.setAttribute("role", "dialog");
+    document.body.appendChild(dialogo);
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    expect(screen.queryByRole("dialog", { name: "Paleta de comandos" })).toBeNull();
+    dialogo.remove();
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    expect(await screen.findByRole("dialog", { name: "Paleta de comandos" })).toBeInTheDocument();
+  });
+
+  it("paleta: combobox com opção ativa, Tab preso no campo e foco devolvido ao fechar", async () => {
+    await abrir();
+    const origem = screen.getByTitle("Pastas (Alt+3)");
+    origem.focus();
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const paleta = await screen.findByRole("dialog", { name: "Paleta de comandos" });
+    const campo = within(paleta).getByRole("combobox");
+    await waitFor(() => expect(campo).toHaveFocus());
+    expect(within(paleta).getByRole("listbox")).toBeInTheDocument();
+    const opcoes = within(paleta).getAllByRole("option");
+    expect(opcoes[0]).toHaveAttribute("aria-selected", "true");
+    expect(campo).toHaveAttribute("aria-activedescendant", opcoes[0].id);
+    fireEvent.keyDown(campo, { key: "ArrowDown" });
+    expect(campo).toHaveAttribute("aria-activedescendant", opcoes[1].id);
+    expect(opcoes[1]).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(campo, { key: "Tab" });
+    expect(campo).toHaveFocus();
+    fireEvent.keyDown(campo, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Paleta de comandos" })).toBeNull());
+    expect(origem).toHaveFocus();
+  });
+
   it("tecla 6 abre a Lixeira e 7 abre Ajustes", async () => {
     await abrir();
     fireEvent.keyDown(window, { key: "6", code: "Digit6", altKey: true });

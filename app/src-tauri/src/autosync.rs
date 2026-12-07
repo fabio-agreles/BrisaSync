@@ -1893,6 +1893,7 @@ mod tests {
             resync_needed: false,
             last_sync: Some(1_000),
             last_error: None,
+            last_error_code: None,
             last_bytes: 0,
             excluded_folders: vec![],
             sync_interval_min: None,

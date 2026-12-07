@@ -149,6 +149,7 @@ pub async fn create_profile(
         resync_needed: true,
         last_sync: None,
         last_error: None,
+        last_error_code: None,
         last_bytes: 0,
         excluded_folders: input.excluded_folders,
         sync_interval_min: None,
@@ -232,6 +233,7 @@ pub(crate) fn aplicar_edicao(stored: &mut Profile, profile: Profile, remote_norm
         stored.resync_needed = true;
         stored.deletes_blocked = false;
         stored.last_error = None;
+        stored.last_error_code = None;
         if local_mudou {
             stored.last_sync = None;
         }
@@ -369,6 +371,7 @@ mod testes_caminhos {
             resync_needed: false,
             last_sync: None,
             last_error: None,
+            last_error_code: None,
             last_bytes: 0,
             excluded_folders: vec![],
             sync_interval_min: None,

@@ -39,14 +39,27 @@ describe("TopBar: selo de status", () => {
     expect(screen.queryByText("Tudo em dia")).toBeNull();
   });
 
-  it("sem erro continua 'Tudo em dia'", () => {
-    montar([perfil]);
+  it("sem erro e já sincronizada: 'Tudo em dia'", () => {
+    montar([{ ...perfil, lastSync: 1 }]);
     expect(screen.getByText("Tudo em dia")).toBeInTheDocument();
   });
 
-  it("pasta desativada com erro não conta", () => {
+  it("pasta desativada com erro não conta, mas também não é 'Tudo em dia'", () => {
     montar([{ ...perfil, enabled: false, lastError: "falhou" }]);
-    expect(screen.getByText("Tudo em dia")).toBeInTheDocument();
+    expect(screen.getByText("Nenhuma pasta ativa")).toBeInTheDocument();
+    expect(screen.queryByText("Tudo em dia")).toBeNull();
+  });
+
+  it("sem pastas: 'Nenhuma pasta'", () => {
+    montar([]);
+    expect(screen.getByText("Nenhuma pasta")).toBeInTheDocument();
+    expect(screen.queryByText("Tudo em dia")).toBeNull();
+  });
+
+  it("pasta que nunca sincronizou: aguardando a 1ª sincronização", () => {
+    montar([perfil]);
+    expect(screen.getByText("Aguardando a 1ª sincronização")).toBeInTheDocument();
+    expect(screen.queryByText("Tudo em dia")).toBeNull();
   });
 });
 
@@ -64,6 +77,10 @@ describe("estadoGeral: mesma regra na TopBar e na Visão geral", () => {
     expect(estadoGeral({ ...snap, running: true }, comErro)).toBe("sincronizando");
     expect(estadoGeral({ ...snap, runningProfiles: ["p1"] }, comErro)).toBe("sincronizando");
     expect(estadoGeral(snap, comErro)).toBe("erro");
-    expect(estadoGeral(snap, [perfil])).toBe("emDia");
+    expect(estadoGeral(snap, [{ ...perfil, lastSync: 1 }])).toBe("emDia");
+    expect(estadoGeral(snap, [])).toBe("semPastas");
+    expect(estadoGeral(snap, [{ ...perfil, enabled: false }])).toBe("semAtivas");
+    expect(estadoGeral(snap, [perfil])).toBe("aguardando");
+    expect(estadoGeral(snap, [perfil, { ...perfil, id: "p2", lastSync: 5 }])).toBe("emDia");
   });
 });

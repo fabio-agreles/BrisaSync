@@ -266,7 +266,7 @@ Paleta fria e serena: neutros cinza-azulados, um acento índigo-violeta e três 
 **Body Font:** Inter (com Cantarell e a fonte do sistema como reserva)
 **Label/Mono Font:** JetBrains Mono (com Cascadia Code e monospace do sistema)
 
-**Character:** Uma única família sem serifa, neutra e legível, que deixa o conteúdo falar; a hierarquia vem do peso e do tamanho, não de fontes diferentes. A mono aparece só para caminhos, IDs e valores técnicos. A Inter não é embutida no app: no Linux, a Cantarell assume quando a Inter não está instalada.
+**Character:** Uma única família sem serifa, neutra e legível, que deixa o conteúdo falar; a hierarquia vem do peso e do tamanho, não de fontes diferentes. A mono aparece só para caminhos, IDs e valores técnicos. A Inter variável vai embutida no app (veja Movimento e fontes); a Cantarell e a fonte do sistema só entram como reserva.
 
 ### Hierarchy
 - **Display** (680, 25 px, -0.5 px): título do destaque da Visão geral.
@@ -336,13 +336,18 @@ Macios e confiantes: o principal tem presença sem tamanho.
 - **Atalhos** de ir para uma tela são `Alt+1…7`; a paleta é `Ctrl K`. Nenhum atalho usa tecla de caractere único sem modificador (WCAG 2.1.4).
 - **Menus** ("⋯" das pastas, "Pausar por…") usam `MenuAcoes`: `aria-haspopup`, foco no primeiro item, setas/Home/End, Esc devolve o foco ao botão.
 - **Selects** nativos usam `.select` com seta própria, para não variar entre GTK, WebKitGTK e Windows.
-- **Erros do motor** viram causa + o que fazer (`lib/erros.ts`); o texto bruto fica no tooltip.
+- **Erros do motor** viram causa + o que fazer (`lib/erros.ts`). A causa vem do `lastErrorCode` que o backend grava (`monitor::texto::codigo_do_erro`); só erros antigos, sem código, são reconhecidos pelo texto. O texto bruto fica no tooltip. Erro de autorização leva à tela de Contas, não a uma ressincronização; a dica de rede só promete nova tentativa quando a repetição ou a sincronização automática está ligada.
+- **Estado geral** (`estadoGeral`, igual na TopBar e na Visão geral): pausado, sincronizando, erro, e então "Nenhuma pasta", "Nenhuma pasta ativa" ou "Aguardando a primeira sincronização" (selo neutro, banner azul). "Tudo em dia" só aparece quando alguma pasta ativa já sincronizou.
+- **Botões sobre o banner** (`.btn.on-hero`) usam fundo escuro translúcido; o teste confere ≥4,5:1 no ponto mais claro de cada degradê, em repouso e no hover.
+- **Modais** nunca passam da janela: o corpo rola e o cabeçalho e os botões ficam à vista. A **paleta** é um combobox (foco no campo, opção ativa por `aria-activedescendant`), devolve o foco ao fechar e não abre por cima de outro diálogo.
+- **Progresso** sem total conhecido é indeterminado ("Calculando o total…"), sem `0%`.
 
 ### Movimento
 
 - Curvas e tempos são tokens: `--ease-out` (entradas e hover), `--ease-in-out`, `--dur-fast` 0,12 s, `--dur-base` 0,18 s, `--dur-slow` 0,28 s. Nada passa de 0,3 s, e `ease` solto não entra no CSS (o teste confere).
 - Barras de progresso animam `transform: scaleX`, nunca `width`. Sem `backdrop-filter`.
 - `prefers-reduced-motion` zera transições, limita animações a uma iteração e desliga a rolagem suave.
+- Troca de tela e paleta (uso frequente) não têm entrada animada; só modais e avisos.
 - A Inter variável (subconjunto latino, OFL) vem embutida em `src/assets/fonts`.
 
 ### Chips / Badges

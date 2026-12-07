@@ -16,6 +16,8 @@ export type Profile = {
   resyncNeeded: boolean;
   lastSync: number | null;
   lastError: string | null;
+  /** Causa estável de `lastError`, gravada pelo backend; ausente em erros de versões anteriores. */
+  lastErrorCode?: string | null;
   lastBytes: number;
   excludedFolders?: string[];
   syncIntervalMin?: number | null;

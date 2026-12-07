@@ -110,6 +110,45 @@ describe("banner da Visão geral: texto branco em todo o degradê", () => {
   }
 });
 
+describe("botões sobre o banner: branco ≥ 4,5:1 no pior ponto do fundo", () => {
+  const alfaDoBotao = (seletor: string) =>
+    Number(bloco(seletor).match(/background: rgba\(0, 0, 0, ([0-9.]+)\)/)![1]);
+
+  for (const seletor of [".hero", ".hero.idle", ".hero.paused", ".hero.error"]) {
+    const b = bloco(seletor);
+    const paradas = [...b.matchAll(/linear-gradient\(125deg,([^;]+)\)/g)].flatMap((m) =>
+      [...m[1].matchAll(/#[0-9a-f]{6}/gi)].map((x) => x[0]),
+    );
+    // Pior caso: todos os brilhos radiais somados sobre a parada mais clara.
+    const brilho = [...b.matchAll(/radial-gradient\([^;]*?rgba\(255, 255, 255, ([0-9.]+)\)/g)].reduce(
+      (soma, m) => soma + Number(m[1]),
+      0,
+    );
+
+    it.each([".btn.on-hero", ".btn.on-hero:hover"])(`${seletor}: %s`, (botao) => {
+      for (const hex of paradas) {
+        const fundo = sobre([255, 255, 255, Math.min(brilho, 1)], cor(hex));
+        const comBotao = sobre([0, 0, 0, alfaDoBotao(botao)], fundo);
+        expect(razao(BRANCO, comBotao)).toBeGreaterThanOrEqual(4.5);
+      }
+    });
+  }
+});
+
+describe("modal em janela baixa", () => {
+  it("limita a altura à janela e rola só o corpo", () => {
+    expect(bloco(".modal")).toMatch(/max-height:\s*100%/);
+    expect(bloco(".modal")).toMatch(/flex-direction:\s*column/);
+    expect(bloco(".modal-body")).toMatch(/overflow-y:\s*auto/);
+    expect(bloco(".modal-body")).toMatch(/min-height:\s*0/);
+    expect(bloco(".modal-head,\n.modal-foot")).toMatch(/flex:\s*none/);
+  });
+
+  it("o recuo do topo tem teto, para não roubar altura de janelas altas", () => {
+    expect(bloco(".overlay")).toMatch(/padding:\s*min\(12vh,\s*72px\)/);
+  });
+});
+
 describe("escala de tokens: nada de tamanho ou raio solto no CSS", () => {
   const linhas = css.split("\n");
 
@@ -153,6 +192,12 @@ describe("movimento", () => {
       (m) => m[0].trim(),
     );
     expect(soltas).toEqual([]);
+  });
+
+  it("troca de tela e paleta (uso frequente) não têm entrada animada", () => {
+    expect(css).not.toMatch(/\.content > \*\s*\{[^}]*animation/);
+    expect(bloco(".palette")).not.toMatch(/animation/);
+    expect(bloco(".overlay.palette-overlay")).toMatch(/animation:\s*none/);
   });
 
   it("as barras de progresso animam transform, não width", () => {

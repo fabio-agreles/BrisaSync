@@ -388,3 +388,23 @@ Régua: Emil (frequência × movimento, curvas, GPU-only) + impeccable (reduced-
 ---
 
 *Este relatório foi escrito em modo somente leitura. A Etapa 1 foi aprovada e implementada em seguida no branch `ui/etapa-1-correcoes-rc` (P0-1, P1-3, P1-4, P2-1), sem commit.*
+
+## 22. Etapa 7: achados da auditoria do Codex (UX-01 a UX-11)
+
+Todos os 11 achados foram conferidos no código e confirmados; todos foram tratados.
+
+| Achado | Correção |
+|---|---|
+| UX-01 causa do erro por texto bruto, dica errada de autorização | O backend grava `lastErrorCode` (`monitor::texto::codigo_do_erro`, com testes). `lib/erros.ts` usa o código e só cai no texto (inclusive nas frases amigáveis PT/EN) para erros antigos. Autorização leva à tela de Contas com o passo certo. |
+| UX-02 "Tudo em dia" sem pastas, sem ativas ou antes da 1ª sincronização | `estadoGeral` ganhou `semPastas`, `semAtivas` e `aguardando`, iguais na TopBar e na Visão geral (selo neutro, banner azul). |
+| UX-03 modal cortado em janela baixa | `.modal` limitado à janela, corpo rolável, cabeçalho e botões sempre visíveis. |
+| UX-04 paleta sem foco preso, abria sobre outro diálogo | Combobox com `aria-activedescendant`, Tab preso no campo, foco devolvido ao fechar, Ctrl+K ignorado com outro diálogo aberto. |
+| UX-05 botões sobre o banner abaixo de 4,5:1 | Fundo escuro translúcido (0,28 e 0,38 no hover); teste calcula o pior ponto de cada degradê. |
+| UX-06 Lixeira e Conflitos confundiam falha com vazio | Estados carregando, vazio e erro separados; a última lista fica na tela numa falha; botão de tentar de novo. |
+| UX-07 Lixeira sem origem nem data completa | Linha com pasta de origem (`conta:caminho`), tempo relativo e data e hora completas. |
+| UX-08 dica de rede prometia nova tentativa automática | A dica depende de `autoRetry` e `autoSync`. |
+| UX-09 "0%" quando o total é desconhecido | Barra indeterminada, "Calculando o total…" e `role="progressbar"` com `aria-valuenow` só quando há total. |
+| UX-10 animação na paleta e na troca de telas | Removidas (`rise` e `pop` da paleta); modais e avisos mantêm a entrada. |
+| UX-11 DESIGN.md desatualizado (Inter) | Corrigido e documentadas as regras novas. |
+
+Verificação: `tsc` limpo, testes do front, `i18n:check` limpo, testes de Rust (2 da bandeja dependem de ícones que não foram copiados para o ambiente de compilação) e build do Vite. Segue pendente a conferência em Linux e Windows reais (WebKitGTK e WebView2), com leitor de tela e em janela larga.

@@ -167,7 +167,7 @@ describe("Folders: erro com causa conhecida", () => {
   it("mostra a causa e o que fazer; o clique só tenta de novo (sem resync forçado)", () => {
     const onSync = montar({ ...base, lastError: "dial tcp: lookup graph.microsoft.com: no such host" });
     expect(screen.getByText("Sem conexão com a nuvem")).toBeInTheDocument();
-    expect(screen.getByText("Confira a internet. O BrisaSync tenta de novo sozinho.")).toBeInTheDocument();
+    expect(screen.getByText("Confira a internet. O BrisaSync tenta de novo na próxima rodada automática.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Tentar de novo em/ }));
     expect(onSync).toHaveBeenCalledWith("p1", false);
   });
@@ -182,5 +182,62 @@ describe("Folders: erro com causa conhecida", () => {
   it("erro desconhecido mostra o começo do texto bruto", () => {
     montar({ ...base, lastError: "algo nunca visto antes pelo motor" });
     expect(screen.getByText("algo nunca visto antes pelo motor")).toBeInTheDocument();
+  });
+});
+
+describe("Folders: erro de autorização", () => {
+  function montarComContas(profile: Profile, extra: { repeticao?: boolean } = {}) {
+    const onSync = vi.fn();
+    const onOpenAccounts = vi.fn();
+    render(
+      <Folders
+        profiles={[profile]}
+        accounts={[
+          { name: "pessoal", provider: "drive", label: "Pessoal", clientOrigem: "brisasync" },
+        ]}
+        onAddFolder={() => {}}
+        onUpdate={async () => true}
+        onDelete={() => {}}
+        onSync={onSync}
+        notify={() => {}}
+        onOpenAccounts={onOpenAccounts}
+        repeticaoAutomatica={extra.repeticao}
+      />,
+    );
+    return { onSync, onOpenAccounts };
+  }
+
+  it("a frase amigável do backend abre Contas e nunca pede ressincronização", () => {
+    const { onSync, onOpenAccounts } = montarComContas({
+      ...base,
+      lastError:
+        "a autorização da conta expirou ou foi recusada. Remova as pastas que usam a conta, depois remova a conta em Visão geral → Contas e conecte de novo.",
+    });
+    expect(screen.getByText("Autorização expirada")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Abrir Contas/ }));
+    expect(onOpenAccounts).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Ir para Contas" }));
+    expect(onOpenAccounts).toHaveBeenCalledTimes(2);
+    expect(onSync).not.toHaveBeenCalled();
+  });
+
+  it("o código do backend vale mesmo com texto desconhecido", () => {
+    const { onSync, onOpenAccounts } = montarComContas({
+      ...base,
+      lastError: "mensagem que a tela nunca viu",
+      lastErrorCode: "autorizacao",
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Abrir Contas/ }));
+    expect(onOpenAccounts).toHaveBeenCalled();
+    expect(onSync).not.toHaveBeenCalled();
+  });
+
+  it("sem repetição automática a dica de rede não promete tentar sozinho", () => {
+    montarComContas(
+      { ...base, lastError: "x", lastErrorCode: "rede" },
+      { repeticao: false },
+    );
+    expect(screen.getByText("Confira a internet e toque em tentar de novo.")).toBeInTheDocument();
+    expect(screen.queryByText(/tenta de novo na próxima/)).toBeNull();
   });
 });

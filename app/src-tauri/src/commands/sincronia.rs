@@ -2434,6 +2434,9 @@ pub(crate) fn definir_ultimo_erro(perfis: &mut [Profile], id: &str, erro: &str) 
     match perfis.iter_mut().find(|item| item.id == id) {
         Some(perfil) => {
             perfil.last_error = Some(erro.to_string());
+            // O texto aqui já é o amigável: sem causa estável; a tela cai no
+            // reconhecimento pelo texto (`src/lib/erros.ts`).
+            perfil.last_error_code = None;
             true
         }
         None => false,
@@ -2805,6 +2808,7 @@ mod tests {
             resync_needed: false,
             last_sync: None,
             last_error: None,
+            last_error_code: None,
             last_bytes: 0,
             excluded_folders: Vec::new(),
             sync_interval_min: None,
@@ -3100,6 +3104,7 @@ mod tests {
             resync_needed: false,
             last_sync: None,
             last_error: None,
+            last_error_code: None,
             last_bytes: 0,
             excluded_folders: vec![],
             sync_interval_min: None,
@@ -3390,6 +3395,7 @@ mod tests {
             resync_needed: false,
             last_sync: None,
             last_error: None,
+            last_error_code: None,
             last_bytes: 0,
             excluded_folders: vec![],
             sync_interval_min: None,
@@ -3525,6 +3531,7 @@ mod tests {
             resync_needed: false,
             last_sync: None,
             last_error: None,
+            last_error_code: None,
             last_bytes: 0,
             excluded_folders: vec![],
             sync_interval_min: None,

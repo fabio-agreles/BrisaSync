@@ -466,6 +466,9 @@ export default function App() {
     const handler = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
+        // Com outro diálogo aberto a paleta não abre por cima dele; fechar a
+        // própria paleta continua valendo.
+        if (document.querySelector('[role="dialog"]:not([data-palette])')) return;
         setPaletteOpen((open) => !open);
         return;
       }
@@ -636,6 +639,8 @@ export default function App() {
               onUpdate={updateProfile}
               onDelete={(id) => void deleteProfile(id)}
               onSync={(id, resync, force) => void syncProfile(id, resync, force)}
+              onOpenAccounts={() => setView("dashboard")}
+              repeticaoAutomatica={settings.autoRetry || settings.autoSync}
               runningProfiles={snapshot.runningProfiles}
               notify={notify}
             />
@@ -651,7 +656,7 @@ export default function App() {
             />
           ) : null}
 
-          {view === "trash" ? <Trash notify={notify} onCountChange={setTrashCount} recarregar={lixeiraTick} /> : null}
+          {view === "trash" ? <Trash notify={notify} onCountChange={setTrashCount} recarregar={lixeiraTick} profiles={profiles} /> : null}
 
           {view === "settings" ? (
             <SettingsView

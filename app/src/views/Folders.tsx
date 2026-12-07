@@ -26,6 +26,8 @@ export function Folders({
   onSync,
   notify,
   runningProfiles,
+  onOpenAccounts,
+  repeticaoAutomatica = true,
 }: {
   profiles: Profile[];
   accounts: Account[];
@@ -36,6 +38,10 @@ export function Folders({
   /** Pastas com rodada em andamento, de `snapshot.runningProfiles`. */
   runningProfiles?: string[];
   notify: (message: string, kind?: "info" | "ok" | "error") => void;
+  /** Leva à tela onde as contas são geridas (cartão Contas da Visão geral). */
+  onOpenAccounts?: () => void;
+  /** Alguma coisa tenta de novo sozinha (repetição ou sincronização automática ligada). */
+  repeticaoAutomatica?: boolean;
 }) {
   const t = useT();
   const [confirming, setConfirming] = useState<Profile | null>(null);
@@ -171,11 +177,17 @@ export function Folders({
                   // conhecida de outro tipo (rede, cota, autorização…) só tenta de
                   // novo, sem pular a conferência de segurança.
                   (() => {
-                    const causa = causaDoErro(profile.lastError);
-                    const tentarDeNovo = causa !== null && !causa.pedeResync;
+                    const causa = causaDoErro(profile.lastError, profile.lastErrorCode);
+                    const naConta = causa?.naConta === true && onOpenAccounts !== undefined;
+                    const tentarDeNovo = causa !== null && !causa.pedeResync && !naConta;
+                    const textoDaAcao = causa
+                      ? t(
+                          !repeticaoAutomatica && causa.acaoManual ? causa.acaoManual : causa.acao,
+                        )
+                      : "";
                     const pasta = profile.remotePath || profile.account;
                     const dica = causa
-                      ? t(causa.acao)
+                      ? textoDaAcao
                       : t("Clique para Ressincronizar: aceita o estado atual das duas pastas e refaz a base de comparação.");
                     return (
                       <>
@@ -192,7 +204,12 @@ export function Folders({
                                   erro: profile.lastError,
                                   pasta,
                                 })
-                              : tentarDeNovo
+                              : naConta
+                                ? t("{erro} — Abrir Contas ({pasta})", {
+                                    erro: profile.lastError,
+                                    pasta,
+                                  })
+                                : tentarDeNovo
                                 ? t("{erro} — Tentar de novo em {pasta}", {
                                     erro: profile.lastError,
                                     pasta,
@@ -205,7 +222,9 @@ export function Folders({
                           onClick={() =>
                             profile.deletesBlocked
                               ? setBlocked(profile)
-                              : onSync(profile.id, !tentarDeNovo)
+                              : naConta
+                                ? onOpenAccounts?.()
+                                : onSync(profile.id, !tentarDeNovo)
                           }
                         >
                           <Icon name="alert" size={12} />
@@ -214,7 +233,17 @@ export function Folders({
                             : resumoDoErro(profile.lastError)}
                         </button>
                         {causa && !profile.deletesBlocked ? (
-                          <div className="folder-hint">{t(causa.acao)}</div>
+                          <div className="folder-hint">
+                            {textoDaAcao}
+                            {naConta ? (
+                              <>
+                                {" "}
+                                <button className="link" onClick={onOpenAccounts}>
+                                  {t("Ir para Contas")}
+                                </button>
+                              </>
+                            ) : null}
+                          </div>
                         ) : null}
                       </>
                     );

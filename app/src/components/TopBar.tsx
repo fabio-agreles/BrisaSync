@@ -25,6 +25,12 @@ function statusOf(snapshot: Snapshot, profiles: Profile[], tr: Tr) {
     case "erro":
       // "Tudo em dia" com uma pasta falhando enganava: o selo concorda com a lista.
       return { tone: "error", label: textoDePastasComErro(profiles, tr) };
+    case "semPastas":
+      return { tone: "idle", label: tr("Nenhuma pasta") };
+    case "semAtivas":
+      return { tone: "idle", label: tr("Nenhuma pasta ativa") };
+    case "aguardando":
+      return { tone: "idle", label: tr("Aguardando a 1ª sincronização") };
     default:
       return { tone: "ok", label: tr("Tudo em dia") };
   }

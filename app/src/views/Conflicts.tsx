@@ -110,7 +110,21 @@ export function Conflicts({
         </div>
       ) : null}
 
-      {conflicts.length === 0 ? (
+      {conflicts.length === 0 && error && !loading ? (
+        <section className="card">
+          <div className="empty">
+            <div className="empty-art">
+              <Icon name="alert" size={28} />
+            </div>
+            <h3>{t("Não foi possível verificar os conflitos")}</h3>
+            <p>{t("Nada foi alterado. Tente de novo em instantes.")}</p>
+            <button className="btn ghost sm" onClick={() => void load()}>
+              <Icon name="refresh" size={14} />
+              {t("Tentar de novo")}
+            </button>
+          </div>
+        </section>
+      ) : conflicts.length === 0 ? (
         <section className="card">
           <div className="empty">
             <div className="empty-art">
