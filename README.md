@@ -46,6 +46,6 @@ rclone ships inside every package: you don't need to install it separately.
 
 ## Status
 
-Runs on Linux (Flatpak, `.deb`, `.rpm`, Arch package, AppImage) and Windows. Current version: **1.2.0-rc.1** (release candidate). Known limitations: packages are not code-signed (SmartScreen warns on Windows), the AppImage does not bundle WebKitGTK, and the default Google OAuth project is unverified (capped at 100 accounts — you can use your own Google Cloud credentials in Settings → Advanced).
+Runs on Linux (Flatpak, `.deb`, `.rpm`, Arch package, AppImage) and Windows. Current version: **1.2.0-rc.3** (release candidate). Known limitations: packages are not code-signed (SmartScreen warns on Windows), the AppImage does not bundle WebKitGTK, and the default Google OAuth project is unverified (capped at 100 accounts — you can use your own Google Cloud credentials in Settings → Advanced).
 
 License: [MIT](LICENSE).

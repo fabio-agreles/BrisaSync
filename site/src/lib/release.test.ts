@@ -3,35 +3,35 @@ import { PACKAGES, PKGBUILD_URL, RELEASE_BASE, VERSION, archVersion, formatSize,
 
 describe("release", () => {
   it("converte a versão para o formato rpm", () => {
-    expect(rpmVersion("1.2.0-rc.1")).toBe("1.2.0-0.rc.1");
+    expect(rpmVersion("1.2.0-rc.3")).toBe("1.2.0-0.rc.3");
   });
   it("formata tamanhos por idioma", () => {
     expect(formatSize(34.2, "pt")).toBe("34,2 MB");
     expect(formatSize(34.2, "en")).toBe("34.2 MB");
   });
   it("lista os pacotes na ordem esperada", () => {
-    expect(VERSION).toBe("1.2.0-rc.1");
+    expect(VERSION).toBe("1.2.0-rc.3");
     expect(PACKAGES.map((p) => p.id)).toEqual(["exe", "deb", "rpm", "arch", "flatpak", "appimage"]);
   });
   it("usa os nomes de arquivo reais do release", () => {
     const f = (id: string) => PACKAGES.find((p) => p.id === id)!.file;
-    expect(f("exe")).toBe("BrisaSync_1.2.0-rc.1_x64-setup.exe");
-    expect(f("deb")).toBe("BrisaSync_1.2.0-rc.1_amd64.deb");
-    expect(f("rpm")).toBe("BrisaSync-1.2.0-0.rc.1.x86_64.rpm");
-    expect(f("flatpak")).toBe("BrisaSync-v1.2.0-rc.1-x86_64.flatpak");
-    expect(f("appimage")).toBe("BrisaSync_1.2.0-rc.1_amd64.AppImage");
+    expect(f("exe")).toBe("BrisaSync_1.2.0-rc.3_x64-setup.exe");
+    expect(f("deb")).toBe("BrisaSync_1.2.0-rc.3_amd64.deb");
+    expect(f("rpm")).toBe("BrisaSync-1.2.0-0.rc.3.x86_64.rpm");
+    expect(f("flatpak")).toBe("BrisaSync-v1.2.0-rc.3-x86_64.flatpak");
+    expect(f("appimage")).toBe("BrisaSync_1.2.0-rc.3_amd64.AppImage");
   });
   it("archVersion converte a versão para o pkgver do PKGBUILD", () => {
-    expect(archVersion("1.2.0-rc.1")).toBe("1.2.0rc1");
+    expect(archVersion("1.2.0-rc.3")).toBe("1.2.0rc3");
     expect(archVersion("1.2.0")).toBe("1.2.0");
-    expect(archVersion("1.3.0-rc.12")).toBe("1.3.0rc12");
+    expect(archVersion("1.3.0-rc.32")).toBe("1.3.0rc32");
   });
   it("arch aponta para o pacote pré-construído e usa pacman -U", () => {
     const arch = PACKAGES.find((p) => p.id === "arch")!;
-    expect(arch.file).toBe("brisasync-1.2.0rc1-1-x86_64.pkg.tar.zst");
-    expect(arch.href).toBe("https://github.com/fabio-agreles/BrisaSync/releases/download/v1.2.0-rc.1/brisasync-1.2.0rc1-1-x86_64.pkg.tar.zst");
+    expect(arch.file).toBe("brisasync-1.2.0rc3-1-x86_64.pkg.tar.zst");
+    expect(arch.href).toBe("https://github.com/fabio-agreles/BrisaSync/releases/download/v1.2.0-rc.3/brisasync-1.2.0rc3-1-x86_64.pkg.tar.zst");
     expect(arch.href.endsWith(".pkg.tar.zst")).toBe(true);
-    expect(arch.cmd).toBe("cd ~/Downloads && sudo pacman -U ./brisasync-1.2.0rc1-1-x86_64.pkg.tar.zst");
+    expect(arch.cmd).toBe("cd ~/Downloads && sudo pacman -U ./brisasync-1.2.0rc3-1-x86_64.pkg.tar.zst");
     expect(arch.cmd).not.toContain("makepkg");
   });
   it("PKGBUILD_URL fica como link secundário", () => {
@@ -41,7 +41,7 @@ describe("release", () => {
     for (const p of PACKAGES) expect(p.href.startsWith(RELEASE_BASE)).toBe(true);
   });
   it("tamanhos e comando do exe", () => {
-    expect(PACKAGES.map((p) => p.sizeMB)).toEqual([23.6, 34.2, 34.2, 26.5, 24.1, 109.1]);
+    expect(PACKAGES.map((p) => p.sizeMB)).toEqual([23.6, 34.2, 34.3, 32.6, 24.0, 109.2]);
     expect(PACKAGES[0].cmd).toBeNull();
   });
   it("nenhum campo contém beta", () => {
