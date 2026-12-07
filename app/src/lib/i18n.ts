@@ -473,6 +473,11 @@ const EN: Record<string, string> = {
   "Baixar para o computador": "Download to this computer",
   "Baixar arquivo": "Download file",
   "Copiar caminho": "Copy path",
+  "Copiar comando": "Copy command",
+  "Comando copiado.": "Command copied.",
+  "Não foi possível copiar o comando.": "Could not copy the command.",
+  "Instalado pelo gerenciador de pacotes: atualize pelo terminal com o comando abaixo.":
+    "Installed through the package manager: update from the terminal with the command below.",
   "Enviar e baixar arquivos avulsos não substitui uma pasta de sincronização: para manter tudo igual nos dois lados, crie um par em":
     "Uploading and downloading individual files is no substitute for a sync folder: to keep both sides identical, create a pair in",
   "Voltar um nível": "Go up one level",

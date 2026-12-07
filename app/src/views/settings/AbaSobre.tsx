@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { NOME, SELO, VERSAO } from "../../lib/marca";
-import { Doacoes } from "../../components/Doacoes";
+import { Doacoes, copiarTexto } from "../../components/Doacoes";
 import { Icon } from "../../components/Icons";
 import { api, errorCode, errorMessage, isDesktop } from "../../lib/bridge";
 import { useT } from "../../lib/i18n";
@@ -87,9 +87,31 @@ export function AbaSobre({
                   ? t("A versão {versao} já está publicada.", { versao: atualizacao.version })
                   : t("Consulta a última versão publicada no repositório do projeto.")}
               </div>
+              {atualizacao?.comando ? (
+                <div className="row-desc">
+                  {t("Instalado pelo gerenciador de pacotes: atualize pelo terminal com o comando abaixo.")}
+                  <br />
+                  <code>{atualizacao.comando}</code>
+                </div>
+              ) : null}
             </div>
             <div className="row-control">
-              {atualizacao ? (
+              {atualizacao?.comando ? (
+                <button
+                  className="btn sm primary"
+                  onClick={() => {
+                    void copiarTexto(atualizacao.comando!).then((copiou) =>
+                      notify(
+                        copiou ? t("Comando copiado.") : t("Não foi possível copiar o comando."),
+                        copiou ? "ok" : "error",
+                      ),
+                    );
+                  }}
+                >
+                  <Icon name="download" size={14} />
+                  {t("Copiar comando")}
+                </button>
+              ) : atualizacao ? (
                 atualizacao.assetUrl && atualizacao.assetName ? (
                   <button
                     className="btn sm primary"

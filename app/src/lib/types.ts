@@ -176,6 +176,8 @@ export type UpdateInfo = {
   assetUrl?: string | null;
   /** Nome do arquivo do pacote compatível. */
   assetName?: string | null;
+  /** Comando de terminal, quando o app veio de um gerenciador de pacotes. */
+  comando?: string | null;
 };
 
 /** Qual projeto OAuth do Google está em uso no Google Drive. */

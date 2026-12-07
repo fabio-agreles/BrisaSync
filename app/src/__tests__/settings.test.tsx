@@ -163,6 +163,24 @@ describe("Ajustes em abas", () => {
     fireEvent.click(chave);
     expect(onUpdate).toHaveBeenCalledWith({ checkUpdates: false });
   });
+
+  it("instalação por pacote mostra o comando e não oferece Atualizar agora", () => {
+    renderizar(
+      { tab: "sobre", nonce: 1 },
+      {
+        atualizacao: {
+          version: "1.2.0-rc.4",
+          url: "https://github.com/x",
+          assetUrl: null,
+          assetName: null,
+          comando: "sudo pacman -U https://github.com/x/c.zst",
+        },
+      },
+    );
+    expect(screen.getByText("sudo pacman -U https://github.com/x/c.zst")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copiar comando" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Atualizar agora" })).toBeNull();
+  });
 });
 
 function renderizarContas(

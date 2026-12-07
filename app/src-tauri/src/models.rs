@@ -192,6 +192,8 @@ pub struct UpdateInfo {
     pub asset_url: Option<String>,
     /// Nome do arquivo do pacote compatível.
     pub asset_name: Option<String>,
+    /// Comando de terminal, quando o app veio de um gerenciador de pacotes.
+    pub comando: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
