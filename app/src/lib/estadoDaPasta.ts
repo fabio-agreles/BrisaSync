@@ -49,3 +49,19 @@ export function estadoGeral(snapshot: Snapshot, profiles: readonly Profile[]): E
   if (profiles.some((profile) => profile.enabled && profile.lastError)) return "erro";
   return "emDia";
 }
+
+/// Quantas pastas ativas estão com erro (a mesma regra de `estadoGeral`).
+export function pastasComErro(profiles: readonly Profile[]): number {
+  return profiles.filter((profile) => profile.enabled && profile.lastError).length;
+}
+
+/// "Uma pasta com erro" / "3 pastas com erro", para o banner e o selo da barra.
+export function textoDePastasComErro(
+  profiles: readonly Profile[],
+  tr: (texto: string, valores?: Record<string, string | number>) => string,
+): string {
+  const quantas = pastasComErro(profiles);
+  return quantas > 1
+    ? tr("{n} pastas com erro", { n: quantas })
+    : tr("Uma pasta com erro");
+}

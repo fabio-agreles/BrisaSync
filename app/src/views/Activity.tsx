@@ -3,7 +3,7 @@ import { Icon } from "../components/Icons";
 import { Modal } from "../components/Modal";
 import { clock, dayLabel, relativeTime } from "../lib/format";
 import { grupos, resumoTexto } from "../lib/files";
-import { locale, useT } from "../lib/i18n";
+import { locale, useIdioma, useT } from "../lib/i18n";
 import type { ActivityEntry } from "../lib/types";
 
 const FILTERS = [
@@ -67,6 +67,9 @@ export function Activity({
     });
   }, [entries, filter, query]);
 
+  // "Hoje", "Ontem" e as datas dependem do idioma: sem ele aqui, trocar o idioma
+  // deixava os rótulos do dia no idioma antigo.
+  const lang = useIdioma();
   const groups = useMemo(() => {
     const buckets: { label: string; items: ActivityEntry[] }[] = [];
     for (const entry of filtered) {
@@ -79,7 +82,7 @@ export function Activity({
       bucket.items.push(entry);
     }
     return buckets;
-  }, [filtered]);
+  }, [filtered, lang]);
 
   return (
     <div>

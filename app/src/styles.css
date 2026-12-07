@@ -2633,8 +2633,11 @@ a {
   .folder-row {
     grid-template-columns: minmax(0, 1fr) auto;
   }
+  /* O estado (e o erro, com o que fazer) não some em janela estreita:
+     desce para uma linha própria, abaixo do nome e dos controles. */
   .folder-state {
-    display: none;
+    grid-column: 1 / -1;
+    grid-row: 2;
   }
 }
 

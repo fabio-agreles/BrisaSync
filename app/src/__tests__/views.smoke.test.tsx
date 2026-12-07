@@ -437,3 +437,18 @@ describe("Dashboard: sem ruído quando está tudo em dia", () => {
     expect(screen.getByText("atenção")).toBeInTheDocument();
   });
 });
+
+describe("Dashboard: plural do banner de erro", () => {
+  it("uma pasta com erro: singular; duas: contagem", () => {
+    montarDashboard({ profiles: [{ ...perfil, lastError: "falhou" }] });
+    expect(screen.getByText("Uma pasta com erro")).toBeInTheDocument();
+    cleanup();
+    montarDashboard({
+      profiles: [
+        { ...perfil, id: "a", lastError: "falhou" },
+        { ...perfil, id: "b", lastError: "falhou também" },
+      ],
+    });
+    expect(screen.getByText("2 pastas com erro")).toBeInTheDocument();
+  });
+});

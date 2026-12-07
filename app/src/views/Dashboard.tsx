@@ -4,7 +4,7 @@ import { MenuAcoes } from "../components/MenuAcoes";
 import { Modal } from "../components/Modal";
 import { resumoTexto } from "../lib/files";
 import { clock, formatBytes, formatEta, formatSpeed, relativeTime } from "../lib/format";
-import { estadoDaPasta, estadoGeral } from "../lib/estadoDaPasta";
+import { estadoDaPasta, estadoGeral, textoDePastasComErro } from "../lib/estadoDaPasta";
 import { useT } from "../lib/i18n";
 import type { Account, AccountUsage, ActivityEntry, Profile, Snapshot } from "../lib/types";
 
@@ -90,7 +90,7 @@ export function Dashboard({
       : sincronizando
         ? t("Sincronizando agora")
         : geral === "erro"
-          ? t("Uma pasta com erro")
+          ? textoDePastasComErro(profiles, t)
           : t("Tudo em dia");
   const subtitle = snapshot.paused
     ? snapshot.pauseUntil
@@ -388,7 +388,7 @@ export function Dashboard({
                               role="img"
                               aria-label={t("Conectada")}
                             >
-                              <span className="dot" />
+                              <span className="dot ok" />
                               <span className="dot-tip-text" aria-hidden="true">
                                 {t("Conectada")}
                               </span>
