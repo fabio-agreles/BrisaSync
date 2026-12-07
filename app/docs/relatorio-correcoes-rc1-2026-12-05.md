@@ -445,3 +445,26 @@ Preparação feita localmente, sem commit, tag, push nem publicação:
 Ficam para depois da publicação: `packaging/arch/PKGBUILD` (`_tag`, `pkgver=1.2.0rc3`, `sha256` do `.deb`) e o site (`site/src/lib/release.ts`, `release.test.ts` e o `docs/` gerado).
 
 Pendências antes de publicar: build real do Flatpak (as credenciais OAuth agora entram por `oauth.env`; não foi possível testar aqui) e o teste manual da Tarefa 15 do plano.
+
+## 21. Ajustes pós-rc.3 e preparação da 1.2.0-rc.4 (2026-12-07)
+
+Cinco ajustes pedidos depois da rc.3 (plano `superpowers/plans/2026-12-06-ajustes-pos-rc3.md`), cada um com revisão própria e revisão final do branch inteiro:
+- Aviso do limite do app no Dropbox ao conectar a conta; "Como contornar" leva à seção do provedor em Ajustes.
+- Lixeira com item próprio na barra lateral (atalho 6, Ajustes passa a 7), com contagem que acompanha conflitos resolvidos e a releitura pesada.
+- Teto de pedidos só no Google Drive (`--drive-pacer-min-sleep 100ms --drive-pacer-burst 20`), por conta, no lugar do `--tpslimit` global.
+- Pacote do Arch (`.zst`) gerado em toda release pelo workflow `arch-package.yml`; a rc.3 recebeu o dela (execução manual ok).
+- Site e READMEs na 1.2.0-rc.3 (já publicados).
+
+Medição do OneDrive: as pausas longas não vêm do teto de pedidos. Um download do SharePoint fica parado até o servidor cancelar o stream; `--timeout 30s` piorou (mais tentativas) e `--disable-http2` foi mais lento sem prova de ganho. Nenhuma das duas foi adotada.
+
+Incidente durante a medição: o `~/.config/rclone/rclone.conf` do usuário ficou vazio enquanto cópias de teste do rclone rodavam junto com o app aberto, e a conta OneDrive precisou ser reconectada. Fica para investigar se o app protege esse arquivo contra outro rclone rodando ao mesmo tempo.
+
+Preparação feita localmente, sem commit, tag, push nem publicação:
+- Versão `1.2.0-rc.4` em `app/package.json`, `app/package-lock.json`, `app/src-tauri/Cargo.toml`, `Cargo.lock` e `tauri.conf.json`.
+- Entrada `1.2.0-rc.4` no metainfo do Flatpak (`appstreamcli validate` ok).
+- Teste de atualização rc.3 → rc.4 em `comparacao_de_versao_ignora_prefixo_e_complemento`.
+- Verificação: fmt/clippy limpos, `cargo test` 373 ok / 3 ignorados, `tsc`, vitest 111/111, i18n e build ok.
+
+Ficam para depois da publicação: o site (`site/src/lib/release.ts`, `release.test.ts` e o `docs/` gerado) e o `packaging/arch/PKGBUILD` (o workflow já gera o `.zst` da release sozinho).
+
+Pendência antes de publicar: o bloco 10 do roteiro de teste manual (aviso do Dropbox, Lixeira na barra lateral, download do OneDrive).
