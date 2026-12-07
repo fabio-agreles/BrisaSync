@@ -454,6 +454,7 @@ Cinco ajustes pedidos depois da rc.3 (plano `superpowers/plans/2026-12-06-ajuste
 - Teto de pedidos só no Google Drive (`--drive-pacer-min-sleep 100ms --drive-pacer-burst 20`), por conta, no lugar do `--tpslimit` global.
 - Pacote do Arch (`.zst`) gerado em toda release pelo workflow `arch-package.yml`; a rc.3 recebeu o dela (execução manual ok).
 - Site e READMEs na 1.2.0-rc.3 (já publicados).
+- Atualizador por formato (plano `superpowers/plans/2026-12-07-atualizador-arch.md`): Arch (`.zst`) e rpm recebem o comando do terminal (`sudo pacman -U …`, `sudo dnf install …`) no lugar do "Atualizar agora", que rodaria `dpkg` ou abriria o pacote errado; no Windows, `.deb` e AppImage o app baixa primeiro, para o motor (rclone) e só então instala, para o `rclone.exe` não ficar preso na pasta que o instalador sobrescreve.
 
 Medição do OneDrive: as pausas longas não vêm do teto de pedidos. Um download do SharePoint fica parado até o servidor cancelar o stream; `--timeout 30s` piorou (mais tentativas) e `--disable-http2` foi mais lento sem prova de ganho. Nenhuma das duas foi adotada.
 

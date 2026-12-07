@@ -1184,12 +1184,26 @@ pub async fn install_update(
                 // substitui o app, e um bisync no meio deixaria trava e listas
                 // pela metade.
                 let anterior = parar_tudo_para_atualizar(&state, false).await?;
-                if let Err(erro) = update.download_and_install(|_, _| {}, || {}).await {
+                let falha = |anterior: &PausaAnterior, erro| {
                     anterior.restaurar(&state);
-                    return Err(AppError::new(crate::idioma::escolhe(
+                    AppError::new(crate::idioma::escolhe(
                         format!("falha ao instalar atualização: {erro}"),
                         format!("failed to install the update: {erro}"),
-                    )));
+                    ))
+                };
+                // Baixa antes de parar o motor: se o download falhar, ele segue intacto.
+                let pacote = match update.download(|_, _| {}, || {}).await {
+                    Ok(pacote) => pacote,
+                    Err(erro) => return Err(falha(&anterior, erro.to_string())),
+                };
+                // No Windows o plugin chama `process::exit` depois de abrir o
+                // instalador, o que pula o `RunEvent::ExitRequested`: sem parar o
+                // rclone aqui, o `rclone.exe` ficaria preso na pasta que o NSIS
+                // precisa sobrescrever. Se a instalação falhar, o motor volta
+                // sozinho no próximo uso (`Rclone::ensure`).
+                state.rclone.stop_gracioso(Duration::from_secs(5)).await;
+                if let Err(erro) = update.install(pacote) {
+                    return Err(falha(&anterior, erro.to_string()));
                 }
                 app.restart();
             }
@@ -1272,6 +1286,8 @@ pub async fn install_update(
     {
         // O instalador fecha o app: as rodadas param antes, não no meio.
         let anterior = parar_tudo_para_atualizar(&state, false).await?;
+        // O rclone.exe preso na pasta de instalação impediria o NSIS de sobrescrevê-lo.
+        state.rclone.stop_gracioso(Duration::from_secs(5)).await;
         std::process::Command::new(&dest).spawn().map_err(|erro| {
             anterior.restaurar(&state);
             AppError::new(crate::idioma::escolhe(
