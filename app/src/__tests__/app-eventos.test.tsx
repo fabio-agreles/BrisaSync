@@ -331,6 +331,20 @@ describe("App: atalhos e sincronizar tudo", () => {
     await waitFor(() => expect(botao.querySelector(".nav-count")).toHaveTextContent("1"));
   });
 
+  it("lixeira aberta recarrega a lista na releitura pesada", async () => {
+    api.listTrash.mockResolvedValue([]);
+    await abrir();
+    fireEvent.click(screen.getByTitle("Lixeira (6)"));
+    await waitFor(() => expect(document.querySelector(".topbar-titles h1")).toHaveTextContent("Lixeira"));
+    vi.useFakeTimers();
+    api.listTrash.mockResolvedValue([{ id: "t1", name: "novo.txt", relativePath: "x", size: 1, deletedAt: 1 }]);
+    emitir("sync://changed", { concluidas: 1 });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1100);
+    });
+    expect(screen.getByText("novo.txt")).toBeInTheDocument();
+  });
+
   it("syncAll_pula_pasta_barrada", async () => {
     configurar([perfil("p1", { deletesBlocked: true }), perfil("p2")]);
     await abrir();

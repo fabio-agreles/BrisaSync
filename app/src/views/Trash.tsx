@@ -10,10 +10,13 @@ import type { TrashItem } from "../lib/types";
 export function Trash({
   notify,
   onCountChange,
+  recarregar,
 }: {
   notify: (message: string, kind?: "info" | "ok" | "error") => void;
   // Mantém o contador da barra lateral em dia: abrir, restaurar e esvaziar mexem na mesma lista.
   onCountChange: (total: number) => void;
+  // Muda quando o App relê a lixeira (releitura pesada): a lista aberta acompanha a contagem.
+  recarregar?: number;
 }) {
   const t = useT();
   const [trash, setTrash] = useState<TrashItem[]>([]);
@@ -32,7 +35,7 @@ export function Trash({
 
   useEffect(() => {
     void loadTrash();
-  }, [loadTrash]);
+  }, [loadTrash, recarregar]);
 
   const restoreItem = useCallback(
     async (item: TrashItem) => {

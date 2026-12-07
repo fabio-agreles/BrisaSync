@@ -80,6 +80,7 @@ export default function App() {
   const [autostartBusy, setAutostartBusy] = useState(false);
   const [conflictCount, setConflictCount] = useState(0);
   const [trashCount, setTrashCount] = useState(0);
+  const [lixeiraTick, setLixeiraTick] = useState(0);
   // Versão nova achada pela procura automática (Rust): selo em Ajustes e o
   // botão de atualizar já pronto em Ajustes → Sobre.
   const [atualizacao, setAtualizacao] = useState<UpdateInfo | null>(null);
@@ -351,6 +352,7 @@ export default function App() {
           // conflito: o contador da barra lateral só era lido na abertura.
           varrerConflitos();
           lerLixeira();
+          setLixeiraTick((n) => n + 1);
         }, 1000);
       }),
       subscribe("update://available", (payload) => setAtualizacao(payload as UpdateInfo)),
@@ -662,7 +664,7 @@ export default function App() {
             />
           ) : null}
 
-          {view === "trash" ? <Trash notify={notify} onCountChange={setTrashCount} /> : null}
+          {view === "trash" ? <Trash notify={notify} onCountChange={setTrashCount} recarregar={lixeiraTick} /> : null}
 
           {view === "settings" ? (
             <SettingsView

@@ -27,7 +27,7 @@ o rclone embutido.
 
 | Área | Estado |
 | --- | --- |
-| UI (6 telas, tema claro/escuro, Ctrl+K, atalhos 1–6) | ✅ |
+| UI (7 telas, tema claro/escuro, Ctrl+K, atalhos 1–7) | ✅ |
 | Motor de sync com rclone (`sync/bisync`, jobs assíncronos) | ✅ |
 | Contas Google Drive/OneDrive via OAuth | ✅ (autorização no navegador; no Google quem recebe o retorno é o próprio app) |
 | Progresso ao vivo, pausar/retomar, sincronizar agora | ✅ |
