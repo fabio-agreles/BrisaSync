@@ -27,7 +27,7 @@ o rclone embutido.
 
 | Área | Estado |
 | --- | --- |
-| UI (6 telas, tema claro/escuro, Ctrl+K, atalhos 1–6) | ✅ |
+| UI (7 telas, tema claro/escuro, Ctrl+K, atalhos 1–7) | ✅ |
 | Motor de sync com rclone (`sync/bisync`, jobs assíncronos) | ✅ |
 | Contas Google Drive/OneDrive via OAuth | ✅ (autorização no navegador; no Google quem recebe o retorno é o próprio app) |
 | Progresso ao vivo, pausar/retomar, sincronizar agora | ✅ |
@@ -385,7 +385,7 @@ O daemon sobe com um ajuste pensado no limite do Google (em `rclone.rs`):
 
 | Opção | Valor | Por quê |
 | --- | --- | --- |
-| `--tpslimit` / `--tpslimit-burst` | 10 / 20 | o Google limita **requisições por minuto** no projeto OAuth compartilhado do rclone; sem teto, o rclone leva 403 em cascata e o *pacer* passa a dormir 8 s, 16 s por tentativa |
+| `--drive-pacer-min-sleep` / `--drive-pacer-burst` | 100ms / 20 | só no Google Drive (10 pedidos por segundo, rajada 20). O Google limita **requisições por minuto** no projeto OAuth compartilhado do rclone; sem teto, o rclone leva 403 em cascata e o *pacer* passa a dormir 8 s, 16 s por tentativa. O teto vale por conta: duas contas Google têm 10 pedidos por segundo cada |
 | `--drive-upload-cutoff` | 16M | arquivos até 16 MiB sobem em **uma** requisição |
 | `--drive-chunk-size` | 32M | um arquivo de 100 MiB vira 4 pedidos em vez de ~13 |
 | `--transfers` / `--checkers` | 6 / 8 | mais arquivos em paralelo sem multiplicar os 403 |
@@ -531,7 +531,7 @@ escopo `drive` terminar.
   real: 64 MiB em 27 s → **9 s**; 100 arquivos de 200 KiB em 349 s → 242 s (tabela
   acima). Os 403 de cota (`Queries per minute`, projeto
   `202264815644`) desapareceram do log na maior parte das execuções depois do
-  `--tpslimit 10`.
+  `--tpslimit 10` (hoje o teto é `--drive-pacer-min-sleep 100ms`, só no Drive).
 - **Trava do bisync depois de fechar o app no meio de uma sincronização**:
   `prior lock file found` deixava a pasta em erro para sempre. O app agora remove
   `.lck` com mais de um minuto quando não tem tarefa rodando (na prática: no
@@ -713,7 +713,7 @@ escopo `drive` terminar.
 - **Google Drive lento com barulho de 403 no log**: o `rclone` usa por padrão um
   `client_id` OAuth compartilhado por todos os usuários; a cota é “consultas por
   minuto” e vive estourada. O rclone reage com o *pacer* dormindo 8 s, 16 s por
-  tentativa — a sincronização parece travada. `--tpslimit 10`, pedaços maiores e
+  tentativa — a sincronização parece travada. `--drive-pacer-min-sleep 100ms`, pedaços maiores e
   `upload-cutoff` menor de pedidos resolvem a maior parte; o resto é a cota global.
   A mensagem no log (`This remote uses rclone's shared Google Drive client_id…`)
   aponta o caminho definitivo: um `client_id` próprio.

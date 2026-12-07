@@ -164,6 +164,7 @@ export type ViewId =
   | "folders"
   | "activity"
   | "conflicts"
+  | "trash"
   | "settings";
 
 export type UpdateInfo = {

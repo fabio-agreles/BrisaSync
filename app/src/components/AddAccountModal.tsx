@@ -15,7 +15,9 @@ export function AddAccountModal({
     name: string,
     extra?: { url?: string; user?: string; pass?: string },
   ) => Promise<void>;
-  onOpenSettings: () => void;
+  onOpenSettings: (
+    secao: "settings-google-oauth" | "settings-dropbox-oauth",
+  ) => void;
 }) {
   const t = useT();
   const [provider, setProvider] = useState("drive");
@@ -196,21 +198,31 @@ export function AddAccountModal({
         </div>
       )}
 
-      {/* O projeto OAuth do app não é verificado pelo Google: quem conecta vê o
-          aviso na tela de consentimento, e o projeto tem teto de 100 contas. O
-          caminho para quem esbarrar no teto é usar um projeto próprio em
-          Ajustes → Avançado — melhor dizer isso antes, e não depois do erro. */}
-      {provider === "drive" && !busy ? (
+      {/* O projeto OAuth do app não é verificado pelo Google (teto de 100
+          contas) nem aprovado em produção pelo Dropbox (teto de 500). O caminho
+          para quem esbarrar no teto é usar um app próprio em Ajustes →
+          Avançado — melhor dizer isso antes, e não depois do erro. */}
+      {(provider === "drive" || provider === "dropbox") && !busy ? (
         <div className="banner" style={{ alignItems: "flex-start" }}>
           <Icon name="alert" size={16} />
           <span>
-            {t(
-              "O Google ainda não verificou este app: na tela do Google, clique em “Continuar”. Se aparecer “acesso bloqueado” por limite de usuários, use um projeto OAuth seu em Ajustes → Avançado.",
-            )}{" "}
+            {provider === "drive"
+              ? t(
+                  "O Google ainda não verificou este app: na tela do Google, clique em “Continuar”. Se aparecer “acesso bloqueado” por limite de usuários, use um projeto OAuth seu em Ajustes → Avançado.",
+                )
+              : t(
+                  "O app do BrisaSync no Dropbox ainda não tem aprovação de produção: ele aceita no máximo 500 contas, e o Dropbox pode congelar novas conexões antes disso. Se a conexão for recusada, use um app seu do Dropbox em Ajustes → Avançado.",
+                )}{" "}
             <button
               type="button"
               className="link-btn"
-              onClick={onOpenSettings}
+              onClick={() =>
+                onOpenSettings(
+                  provider === "drive"
+                    ? "settings-google-oauth"
+                    : "settings-dropbox-oauth",
+                )
+              }
             >
               {t("Como contornar")}
             </button>
