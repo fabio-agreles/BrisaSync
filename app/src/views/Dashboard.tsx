@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useState, type CSSProperties } from "react";
 import { Icon } from "../components/Icons";
+import { MenuAcoes } from "../components/MenuAcoes";
 import { Modal } from "../components/Modal";
 import { resumoTexto } from "../lib/files";
 import { clock, formatBytes, formatEta, formatSpeed, relativeTime } from "../lib/format";
@@ -65,24 +66,6 @@ export function Dashboard({
   const t = useT();
   const enabled = profiles.filter((profile) => profile.enabled);
   const [removendo, setRemovendo] = useState<Account | null>(null);
-  const [pauseMenuOpen, setPauseMenuOpen] = useState(false);
-  const menuPausa = useRef<HTMLDivElement>(null);
-  // O menu fecha com Escape e com clique fora, como qualquer menu.
-  useEffect(() => {
-    if (!pauseMenuOpen) return;
-    const teclado = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setPauseMenuOpen(false);
-    };
-    const clique = (event: MouseEvent) => {
-      if (!menuPausa.current?.contains(event.target as Node)) setPauseMenuOpen(false);
-    };
-    document.addEventListener("keydown", teclado);
-    document.addEventListener("mousedown", clique);
-    return () => {
-      document.removeEventListener("keydown", teclado);
-      document.removeEventListener("mousedown", clique);
-    };
-  }, [pauseMenuOpen]);
   const geral = estadoGeral(snapshot, profiles);
   const pending = snapshot.transfers.filter((transfer) => transfer.percent < 100);
   const lastSync = profiles
@@ -94,7 +77,13 @@ export function Dashboard({
       : 0;
 
   const sincronizando = geral === "sincronizando";
-  const heroClass = snapshot.paused ? "paused" : sincronizando ? "" : "idle";
+  const heroClass = snapshot.paused
+    ? "paused"
+    : sincronizando
+      ? ""
+      : geral === "erro"
+        ? "error"
+        : "idle";
   const title =
     geral === "pausado"
       ? t("Sincronização pausada")
@@ -144,8 +133,18 @@ export function Dashboard({
             <div className="hero-sub">{subtitle}</div>
           </div>
           <div className="hero-actions">
+            {geral === "erro" ? (
+              <button className="btn light" onClick={onOpenFolders}>
+                <Icon name="alert" size={16} />
+                {t("Ver o problema")}
+              </button>
+            ) : null}
             {!sincronizando && !snapshot.paused ? (
-              <button className="btn light" onClick={onSyncAll} disabled={enabled.length === 0}>
+              <button
+                className={geral === "erro" ? "btn on-hero" : "btn light"}
+                onClick={onSyncAll}
+                disabled={enabled.length === 0}
+              >
                 <Icon name="refresh" size={16} />
                 {t("Sincronizar agora")}
               </button>
@@ -155,80 +154,49 @@ export function Dashboard({
               {snapshot.paused ? t("Retomar") : t("Pausar tudo")}
             </button>
             {!snapshot.paused && onPauseFor ? (
-              <div style={{ position: "relative" }} ref={menuPausa}>
-                <button
-                  type="button"
-                  className="btn on-hero"
-                  aria-label={t("Pausar por tempo")}
-                  aria-expanded={pauseMenuOpen}
-                  onClick={() => setPauseMenuOpen((open) => !open)}
-                >
-                  {t("Pausar por…")}
-                  <span style={{ fontSize: 10, opacity: 0.85 }}>▾</span>
-                </button>
-                {pauseMenuOpen ? (
-                  <div className="hero-menu" role="menu">
-                    <button
-                      type="button"
-                      className="hero-menu-item"
-                      role="menuitem"
-                      onClick={() => {
-                        setPauseMenuOpen(false);
-                        onPauseFor(15);
-                      }}
-                    >
-                      {t("15 min")}
-                    </button>
-                    <button
-                      type="button"
-                      className="hero-menu-item"
-                      role="menuitem"
-                      onClick={() => {
-                        setPauseMenuOpen(false);
-                        onPauseFor(60);
-                      }}
-                    >
-                      {t("1 hora")}
-                    </button>
-                    <button
-                      type="button"
-                      className="hero-menu-item"
-                      role="menuitem"
-                      onClick={() => {
-                        setPauseMenuOpen(false);
-                        const now = new Date();
-                        const tomorrow = new Date(now);
-                        tomorrow.setDate(now.getDate() + 1);
-                        tomorrow.setHours(8, 0, 0, 0);
-                        const mins = Math.max(
-                          1,
-                          Math.round((tomorrow.getTime() - now.getTime()) / 60_000),
-                        );
-                        onPauseFor(mins);
-                      }}
-                    >
-                      {t("Até amanhã")}
-                    </button>
-                  </div>
-                ) : null}
-              </div>
+              <MenuAcoes
+                rotulo={t("Pausar por tempo")}
+                classe="btn on-hero"
+                conteudo={
+                  <>
+                    {t("Pausar por…")}
+                    <Icon name="chevron-down" size={14} />
+                  </>
+                }
+                itens={[
+                  { rotulo: t("15 min"), aoEscolher: () => onPauseFor(15) },
+                  { rotulo: t("1 hora"), aoEscolher: () => onPauseFor(60) },
+                  {
+                    rotulo: t("Até amanhã"),
+                    aoEscolher: () => {
+                      const now = new Date();
+                      const tomorrow = new Date(now);
+                      tomorrow.setDate(now.getDate() + 1);
+                      tomorrow.setHours(8, 0, 0, 0);
+                      onPauseFor(
+                        Math.max(1, Math.round((tomorrow.getTime() - now.getTime()) / 60_000)),
+                      );
+                    },
+                  },
+                ]}
+              />
             ) : null}
           </div>
         </div>
 
         <div className="hero-stats">
-          <div>
-            <div className="hero-stat-label">{t("Velocidade")}</div>
-            <div className="hero-stat-value">
-              {snapshot.running ? formatSpeed(snapshot.speed) : "—"}
-            </div>
-          </div>
-          <div>
-            <div className="hero-stat-label">{t("Transferido")}</div>
-            <div className="hero-stat-value">
-              {snapshot.running ? formatBytes(snapshot.bytes) : "0 B"}
-            </div>
-          </div>
+          {snapshot.running ? (
+            <>
+              <div>
+                <div className="hero-stat-label">{t("Velocidade")}</div>
+                <div className="hero-stat-value">{formatSpeed(snapshot.speed)}</div>
+              </div>
+              <div>
+                <div className="hero-stat-label">{t("Transferido")}</div>
+                <div className="hero-stat-value">{formatBytes(snapshot.bytes)}</div>
+              </div>
+            </>
+          ) : null}
           <div>
             <div className="hero-stat-label">{t("Pastas ativas")}</div>
             <div className="hero-stat-value">
@@ -242,7 +210,7 @@ export function Dashboard({
             <div className={`hero-track ${percent === 0 ? "indeterminate" : ""}`}>
               <span
                 className={percent > 0 ? "active" : undefined}
-                style={{ width: `${percent}%` }}
+                style={fracao(percent)}
               />
             </div>
             <span className="hero-percent">{percent}%</span>
@@ -252,12 +220,13 @@ export function Dashboard({
 
       <div className="dashboard-grid">
         <div className="stack">
+          {snapshot.running || pending.length > 0 ? (
           <section className="card">
             <div className="card-head">
               <h2>{t("Na fila")}</h2>
               <span className="spacer" />
               {snapshot.running ? (
-                <span className="muted" style={{ fontSize: 12 }}>
+                <span className="muted" style={{ fontSize: "var(--fs-sm)" }}>
                   {t("{a} de {b}", {
                     a: formatBytes(snapshot.bytes),
                     b: formatBytes(snapshot.totalBytes),
@@ -317,7 +286,7 @@ export function Dashboard({
                         <span>{t("faltam {tempo}", { tempo: formatEta(transfer.eta) })}</span>
                       </div>
                       <div className="progress" style={{ marginTop: 7 }}>
-                        <span className="active" style={{ width: `${Math.round(transfer.percent)}%` }} />
+                        <span className="active" style={fracao(Math.round(transfer.percent))} />
                       </div>
                     </div>
                     <div className="transfer-percent">{Math.round(transfer.percent)}%</div>
@@ -326,6 +295,7 @@ export function Dashboard({
               )}
             </div>
           </section>
+          ) : null}
 
           <section className="card">
             <div className="card-head">
@@ -337,7 +307,7 @@ export function Dashboard({
             </div>
             <div className="card-body" style={{ paddingTop: 6 }}>
               {activity.length === 0 ? (
-                <p className="muted" style={{ fontSize: 12.5, padding: "10px 0" }}>
+                <p className="muted" style={{ fontSize: "var(--fs-md)", padding: "10px 0" }}>
                   {t("Nada por aqui ainda.")}
                 </p>
               ) : (
@@ -377,49 +347,80 @@ export function Dashboard({
                 {accounts.map((account) => {
                   const linked = profiles.filter((profile) => profile.account === account.name);
                   const failing = linked.some((profile) => profile.lastError);
+                  const cota = usage.find((item) => item.account === account.name);
                   return (
-                    <div className="account" key={account.name}>
-                      <div className={`provider ${account.provider}`}>
-                        <Icon
-                          name={
-                            account.provider === "drive" ||
-                            account.provider === "onedrive" ||
-                            account.provider === "dropbox" ||
-                            account.provider === "nextcloud"
-                              ? account.provider
-                              : "cloud"
-                          }
-                          size={18}
-                        />
-                      </div>
-                      <div style={{ minWidth: 0 }}>
-                        <div className="account-name">{account.name}</div>
-                        <div className="account-meta">
-                          {emails[account.name] ?? account.label} ·{" "}
-                          {linked.length === 1
-                            ? t("1 pasta")
-                            : t("{n} pastas", { n: linked.length })}
+                    <div className="account-block" key={account.name}>
+                      <div className="account">
+                        <div className={`provider ${account.provider}`}>
+                          <Icon
+                            name={
+                              account.provider === "drive" ||
+                              account.provider === "onedrive" ||
+                              account.provider === "dropbox" ||
+                              account.provider === "nextcloud"
+                                ? account.provider
+                                : "cloud"
+                            }
+                            size={18}
+                          />
+                        </div>
+                        <div style={{ minWidth: 0 }}>
+                          <div className="account-name">{account.name}</div>
+                          <div className="account-meta">
+                            {emails[account.name] ?? account.label} ·{" "}
+                            {linked.length === 1
+                              ? t("1 pasta")
+                              : t("{n} pastas", { n: linked.length })}
+                          </div>
+                        </div>
+                        <div className="account-end">
+                          {/* Conta em dia: só um ponto, com a dica "Conectada" no
+                              hover e no foco. A exceção ganha texto e fica sempre visível. */}
+                          {failing || linked.length === 0 ? (
+                            <div className="account-status">
+                              <span className={`dot ${failing ? "danger" : ""}`} />
+                              {failing ? t("atenção") : t("sem pasta")}
+                            </div>
+                          ) : (
+                            <span
+                              className="dot-tip"
+                              tabIndex={0}
+                              role="img"
+                              aria-label={t("Conectada")}
+                            >
+                              <span className="dot" />
+                              <span className="dot-tip-text" aria-hidden="true">
+                                {t("Conectada")}
+                              </span>
+                            </span>
+                          )}
+                          <button
+                            className="tiny-btn account-remove"
+                            title={t("Remover conta")}
+                            aria-label={t("Remover a conta {nome}", { nome: account.name })}
+                            onClick={() => setRemovendo(account)}
+                          >
+                            <Icon name="trash" size={14} />
+                          </button>
                         </div>
                       </div>
-                      <div className="account-status">
-                        <span className={`dot ${failing ? "danger" : linked.length ? "ok" : ""}`} />
-                        {failing
-                          ? t("atenção")
-                          : linked.length
-                            ? t("conectada")
-                            : t("sem pasta")}
-                      </div>
-                      <button
-                        className="tiny-btn account-remove"
-                        title={t("Remover conta")}
-                        aria-label={t("Remover a conta {nome}", { nome: account.name })}
-                        onClick={() => setRemovendo(account)}
-                      >
-                        <Icon name="trash" size={14} />
-                      </button>
+                      {cota ? <CotaDaConta item={cota} onRefresh={onRefreshUsage} /> : null}
                     </div>
                   );
                 })}
+                {accounts.length > 0 && usage.length === 0 ? (
+                  <p className="muted account-quota-note">
+                    {usageErro ? t("Não foi possível ler a cota.") : t("Lendo a cota…")}
+                    {usageErro ? (
+                      <>
+                        {" "}
+                        <button className="link" onClick={onRefreshUsage}>
+                          {t("Tentar de novo")}
+                        </button>
+                      </>
+                    ) : null}
+                  </p>
+                ) : null}
                 {accounts.length === 0 ? (
                   <div className="empty" style={{ padding: "20px 8px" }}>
                     <div className="empty-art">
@@ -439,76 +440,6 @@ export function Dashboard({
 
           <section className="card">
             <div className="card-head">
-              <h2>{t("Armazenamento")}</h2>
-            </div>
-            <div className="card-body" style={{ paddingTop: 8 }}>
-              {usage.length === 0 ? (
-                <p className="muted" style={{ fontSize: 12.5, padding: "6px 0" }}>
-                  {accounts.length === 0
-                    ? t("Conecte uma conta para ver a cota.")
-                    : usageErro
-                      ? t("Não foi possível ler a cota.")
-                      : t("Lendo a cota…")}
-                  {accounts.length > 0 && usageErro ? (
-                    <>
-                      {" "}
-                      <button className="link" onClick={onRefreshUsage}>
-                        {t("Tentar de novo")}
-                      </button>
-                    </>
-                  ) : null}
-                </p>
-              ) : (
-                usage.map((item) => {
-                  const percent =
-                    item.total && item.used
-                      ? Math.min(100, Math.round((item.used / item.total) * 100))
-                      : 0;
-                  const temNumeros = item.total !== null && item.used !== null;
-                  return (
-                    <div className="quota" key={item.account}>
-                      <div className="quota-head">
-                        <span className="quota-name">{item.account}</span>
-                        <span className="quota-value">
-                          {temNumeros
-                            ? t("{a} de {b}", {
-                                a: formatBytes(item.used!),
-                                b: formatBytes(item.total!),
-                              })
-                            : item.error
-                              ? t("não consegui ler agora")
-                              : t("lendo…")}
-                        </span>
-                      </div>
-                      <div className="progress" style={{ marginTop: 6 }}>
-                        <span style={{ width: `${percent}%` }} />
-                      </div>
-                      <div className="quota-foot">
-                        <span>{emails[item.account] ?? item.label}</span>
-                        {item.error ? (
-                          item.stale ? (
-                            // A leitura falhou, mas o número anterior continua valendo.
-                            <span className="badge warn" title={item.error}>
-                              {t("desatualizada")}
-                            </span>
-                          ) : (
-                            <button className="link" title={item.error} onClick={onRefreshUsage}>
-                              {t("tentar de novo")}
-                            </button>
-                          )
-                        ) : (
-                          <span>{t("{n}% usado", { n: percent })}</span>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </section>
-
-          <section className="card">
-            <div className="card-head">
               <h2>{t("Pastas")}</h2>
               <span className="spacer" />
               <button className="link" onClick={onOpenFolders}>
@@ -517,7 +448,7 @@ export function Dashboard({
             </div>
             <div className="card-body" style={{ paddingTop: 6 }}>
               {enabled.length === 0 ? (
-                <p className="muted" style={{ fontSize: 12.5, padding: "8px 0" }}>
+                <p className="muted" style={{ fontSize: "var(--fs-md)", padding: "8px 0" }}>
                   {t("Nenhuma pasta ativa.")}
                 </p>
               ) : (
@@ -596,25 +527,25 @@ export function Dashboard({
             )
           }
         >
-          <p style={{ fontSize: 13, color: "var(--text-soft)" }}>
+          <p style={{ fontSize: "var(--fs-md)", color: "var(--text-soft)" }}>
             {t(
               "O BrisaSync apaga as credenciais desta conta do rclone neste computador. Nada é apagado na nuvem nem no disco.",
             )}
           </p>
           {profiles.some((profile) => profile.account === removendo.name) ? (
-            <p style={{ fontSize: 12.5, color: "var(--warn)", marginTop: 10 }}>
+            <p style={{ fontSize: "var(--fs-md)", color: "var(--warn-ink)", marginTop: 10 }}>
               {t(
                 "Esta conta ainda tem pasta configurada. Remova a pasta antes para não deixar um par de sincronização apontando para uma conta que não existe.",
               )}
             </p>
           ) : (
-            <p style={{ fontSize: 12.5, color: "var(--muted)", marginTop: 10 }}>
+            <p style={{ fontSize: "var(--fs-md)", color: "var(--muted)", marginTop: 10 }}>
               {t(
                 "Para voltar depois, é só conectar de novo (o navegador abre para a autorização).",
               )}
             </p>
           )}
-          <p style={{ fontSize: 12.5, color: "var(--warn)", marginTop: 10 }}>
+          <p style={{ fontSize: "var(--fs-md)", color: "var(--warn-ink)", marginTop: 10 }}>
             {t(
               "Esta conexão fica na configuração do rclone deste computador e é compartilhada com ele: programas, scripts ou montagens que usem “{nome}” também deixam de funcionar.",
               { nome: removendo.name },
@@ -622,6 +553,49 @@ export function Dashboard({
           </p>
         </Modal>
       ) : null}
+    </div>
+  );
+}
+
+/// Preenchimento das barras: a CSS anima `transform: scaleX`, que não força
+/// novo layout a cada quadro como `width` forçaria.
+function fracao(percent: number): CSSProperties {
+  return { "--p": Math.max(0, Math.min(100, percent)) / 100 } as CSSProperties;
+}
+
+function CotaDaConta({ item, onRefresh }: { item: AccountUsage; onRefresh: () => void }) {
+  const t = useT();
+  const percent =
+    item.total && item.used ? Math.min(100, Math.round((item.used / item.total) * 100)) : 0;
+  const temNumeros = item.total !== null && item.used !== null;
+  return (
+    <div className="account-quota">
+      <div className="progress">
+        <span style={fracao(percent)} />
+      </div>
+      <div className="quota-foot">
+        <span>
+          {temNumeros
+            ? t("{a} de {b}", { a: formatBytes(item.used!), b: formatBytes(item.total!) })
+            : item.error
+              ? t("não consegui ler agora")
+              : t("lendo…")}
+        </span>
+        {item.error ? (
+          item.stale ? (
+            // A leitura falhou, mas o número anterior continua valendo.
+            <span className="badge warn" title={item.error}>
+              {t("desatualizada")}
+            </span>
+          ) : (
+            <button className="link" title={item.error} onClick={onRefresh}>
+              {t("tentar de novo")}
+            </button>
+          )
+        ) : temNumeros ? (
+          <span>{t("{n}% usado", { n: percent })}</span>
+        ) : null}
+      </div>
     </div>
   );
 }

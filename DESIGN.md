@@ -10,7 +10,7 @@ colors:
   border-strong: '#d4d9e6'
   text: '#151a23'
   text-soft: '#39414f'
-  muted: '#6b7484'
+  muted: '#5f6878'
   accent: '#4f6df5'
   accent-2: '#7c5cff'
   accent-soft: rgba(79, 109, 245, 0.1)
@@ -35,7 +35,9 @@ colors:
   warn-dark: '#f5b544'
   danger-dark: '#ff6b70'
   accent-ink: '#3d58d6'
-  muted-ink: '#5f6878'
+  ok-solid: '#0b7a3d'
+  beta-bg: '#fde68a'
+  beta-fg: '#92400e'
   ok-ink: '#0b7a3d'
   warn-ink: '#8a5300'
   danger-ink: '#b42b31'
@@ -55,7 +57,7 @@ typography:
     letterSpacing: -0.3px
   title:
     fontFamily: Inter, Cantarell, system-ui, -apple-system, Segoe UI, sans-serif
-    fontSize: 13.5px
+    fontSize: 14px
     fontWeight: 650
     letterSpacing: -0.1px
   body:
@@ -250,11 +252,11 @@ Paleta fria e serena: neutros cinza-azulados, um acento índigo-violeta e três 
 - **Vermelho Alerta** (danger / danger-soft): erro, ação destrutiva.
 
 ### Named Rules
-**The One Gradient Rule.** O degradê índigo → violeta (135°) é a única cor forte da tela e aparece só em três lugares: o botão principal, o interruptor ligado e o marcador da página ativa. Se uma tela tem dois botões com degradê, um deles está errado.
+**The One Gradient Rule.** O degradê índigo → violeta (135°) é a única cor forte da tela e aparece só em três lugares: o botão principal (versão `cta-from → cta-to`, que dá ≥4,5:1 com texto branco nos dois temas), o interruptor ligado e o marcador da página ativa. Se uma tela tem dois botões com degradê, um deles está errado. **Exceção única:** o banner de estado da Visão geral tem um degradê por estado (azul, verde, âmbar, vermelho); as paradas são escuras o bastante para texto branco passar de 4,5:1 em todo o degradê, e isso é conferido por teste (`contraste.test.ts`).
 
-**The Soft Pair Rule.** Toda cor de estado aparece em par com sua versão suave: texto na cor cheia sobre fundo na cor suave. Nunca um fundo de estado cheio com texto branco.
+**The Soft Pair Rule.** Toda cor de estado aparece em par com sua versão suave: texto na cor cheia sobre fundo na cor suave. Nunca um fundo de estado cheio com texto branco, salvo o banner de estado da Visão geral (veja a exceção acima) e as bolinhas numeradas do onboarding (`ok-solid`).
 
-**The Ink Rule.** Texto colorido sobre fundo claro usa a versão "-ink" da cor (accent-ink #3d58d6, ok-ink, warn-ink, danger-ink, muted-ink #5f6878). O Índigo Brisa puro como texto dá 3,98:1 sobre Manhã Nublada e não passa no AA; ele fica para preenchimentos, anéis de foco e ícones. O app ainda usa o acento puro em links e selos: corrigir lá também.
+**The Ink Rule.** Texto colorido sobre fundo claro usa a versão "-ink" da cor (`--accent-ink` #3d58d6, `--ok-ink` #0b7a3d, `--warn-ink` #8a5300, `--danger-ink` #b42b31). O Índigo Brisa puro como texto dá 3,98:1 sobre Manhã Nublada e não passa no AA; ele fica para preenchimentos, anéis de foco e ícones. No tema escuro as versões "-ink" coincidem com as cores cheias. O Cinza Névoa (`--muted`) já é a versão escura (#5f6878): não há um `muted-ink` separado. Links, selos, banners e itens ativos usam as variáveis "-ink" no CSS.
 
 **The Two Themes Rule.** Toda cor nova precisa existir nos dois temas. No escuro, o acento clareia (#7f94ff) em vez de escurecer.
 
@@ -269,10 +271,13 @@ Paleta fria e serena: neutros cinza-azulados, um acento índigo-violeta e três 
 ### Hierarchy
 - **Display** (680, 25 px, -0.5 px): título do destaque da Visão geral.
 - **Headline** (650, 20 px, -0.3 px): título de cada tela na barra superior; o subtítulo vem em 12,5 px, cinza.
-- **Title** (650, 13,5 px, -0.1 px): título dos cartões.
+- **Title** (650, 14 px, -0.1 px): título dos cartões.
 - **Body** (400, 14 px, altura de linha 1,45): texto corrido; títulos de linha em 13 px e peso 550.
 - **Label** (600, 11 px): selos (badges) e contadores.
 - **Mono** (11,5 px): caminhos de pasta, client_id, valores copiáveis.
+
+### Escala
+Todo `font-size` do app usa os tokens `--fs-xs` 11, `--fs-sm` 12, `--fs-md` 13, `--fs-base` 14, `--fs-lg` 15, `--fs-xl` 16, `--fs-2xl` 20 e `--fs-3xl` 25 px (o teste barra valores soltos). `--fs-xs` (11 px) é só para contadores e a pílula beta; texto de leitura tem 12 px ou mais, e o teste confere.
 
 ### Named Rules
 **The Weight Not Size Rule.** A diferença entre níveis vem primeiro do peso (550, 600, 650, 680) e só depois do tamanho. A tela nunca passa de 25 px.
@@ -281,7 +286,7 @@ Paleta fria e serena: neutros cinza-azulados, um acento índigo-violeta e três 
 
 Janela em duas colunas: barra lateral fixa de 248 px e área principal que rola. A barra superior tem 20 px de respiro em cima e 28 px nas laterais; o conteúdo se organiza em cartões numa grade que ocupa a largura, e cartões de configuração avançada ocupam a linha inteira.
 
-Não há uma escala de espaçamento declarada em variáveis; os valores que se repetem são 6, 10, 14, 20 e 28 px. Dentro de um cartão, linhas de conteúdo têm 12 px em cima e embaixo, separadas por um fio.
+Há tokens de espaçamento (`--space-1` a `--space-5`: 6, 10, 14, 20 e 28 px), por ora usados só nos componentes novos (onboarding); o resto do CSS ainda usa os mesmos valores soltos. Dentro de um cartão, linhas de conteúdo têm 12 px em cima e embaixo, separadas por um fio.
 
 O layout se ajusta em 1120 px, 900 px, 820 px e 560 px (grades viram uma coluna; títulos encolhem).
 
@@ -302,7 +307,7 @@ Híbrido, com predominância tonal: o fundo azulado e as superfícies brancas j�
 
 ## Shapes
 
-Formas macias. Controles (botões, campos, itens da navegação, ícones de provedor) usam 11 px; botões pequenos, 9 px; banners, 12 px; cartões, 20 px. Selos, contadores e interruptores são pílulas (999 px). Os ícones de provedor são quadrados de 36 px com cantos de 11 px e o degradê da marca de cada nuvem.
+Formas macias, todas em tokens (`--radius-code` 6, `--radius-brand` 8, `--radius-control-sm` 9, `--radius-sm` 10, `--radius-control` 11, `--radius-banner` 12, `--radius` 14, `--radius-lg` 20, `--radius-pill` 999; o teste `contraste.test.ts` barra valores soltos). Controles (botões, campos, itens da navegação, ícones de provedor) usam 11 px; botões pequenos, 9 px; banners, 12 px; cartões, 20 px. Selos, contadores e interruptores são pílulas (999 px). Os ícones de provedor são quadrados de 36 px com cantos de 11 px e o degradê da marca de cada nuvem.
 
 ## Components
 
@@ -325,8 +330,23 @@ Macios e confiantes: o principal tem presença sem tamanho.
 - **Style:** 38 px de altura, fio de 1 px, cantos de 11 px, fundo Papel.
 - **Focus:** a borda vira Índigo Brisa e ganha um anel de 4 px em Névoa Índigo.
 
+### Abas, atalhos e menus
+
+- **Abas** (Ajustes) são sublinhadas e navegam; **chips** em pílula só filtram ou escolhem uma opção (idioma, filtros da Atividade). Não misturar os dois.
+- **Atalhos** de ir para uma tela são `Alt+1…7`; a paleta é `Ctrl K`. Nenhum atalho usa tecla de caractere único sem modificador (WCAG 2.1.4).
+- **Menus** ("⋯" das pastas, "Pausar por…") usam `MenuAcoes`: `aria-haspopup`, foco no primeiro item, setas/Home/End, Esc devolve o foco ao botão.
+- **Selects** nativos usam `.select` com seta própria, para não variar entre GTK, WebKitGTK e Windows.
+- **Erros do motor** viram causa + o que fazer (`lib/erros.ts`); o texto bruto fica no tooltip.
+
+### Movimento
+
+- Curvas e tempos são tokens: `--ease-out` (entradas e hover), `--ease-in-out`, `--dur-fast` 0,12 s, `--dur-base` 0,18 s, `--dur-slow` 0,28 s. Nada passa de 0,3 s, e `ease` solto não entra no CSS (o teste confere).
+- Barras de progresso animam `transform: scaleX`, nunca `width`. Sem `backdrop-filter`.
+- `prefers-reduced-motion` zera transições, limita animações a uma iteração e desliga a rolagem suave.
+- A Inter variável (subconjunto latino, OFL) vem embutida em `src/assets/fonts`.
+
 ### Chips / Badges
-- **Style:** pílula, 11 px, peso 600, sempre no par cor cheia + fundo suave (ok, warn, danger); o neutro usa Pedra Clara com texto Cinza Névoa.
+- **Style:** pílula, 12 px, peso 600, sempre no par cor cheia + fundo suave (ok, warn, danger); o neutro usa Pedra Clara com texto Cinza Névoa.
 
 ### Navigation
 - **Style:** barra lateral em Papel, com fio à direita. Itens com 10×12 px de respiro e cantos de 11 px, em Tinta Suave.

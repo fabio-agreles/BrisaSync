@@ -35,6 +35,10 @@ function montar(profile: Profile) {
   return onSync;
 }
 
+function abrirMenu() {
+  fireEvent.click(screen.getByRole("button", { name: /Mais ações de/ }));
+}
+
 describe("Folders: exclusões barradas", () => {
   it("o aviso abre a escolha e confirmar manda force", () => {
     const onSync = montar({ ...base, deletesBlocked: true });
@@ -89,7 +93,8 @@ describe("Folders: toasts só depois do salvamento", () => {
   it("trocar o intervalo passa a mensagem 'Intervalo da pasta salvo.'", () => {
     const onUpdate = vi.fn().mockResolvedValue(true);
     montarComUpdate(onUpdate);
-    fireEvent.change(screen.getByLabelText("Intervalo desta pasta"), { target: { value: "15" } });
+    abrirMenu();
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "15 min" }));
     expect(onUpdate).toHaveBeenCalledWith(
       expect.objectContaining({ id: "p1", syncIntervalMin: 15 }),
       "Intervalo da pasta salvo.",
@@ -100,7 +105,8 @@ describe("Folders: toasts só depois do salvamento", () => {
     vi.spyOn(api, "listRemote").mockResolvedValue([]);
     const onUpdate = vi.fn().mockResolvedValue(false);
     const notify = montarComUpdate(onUpdate);
-    fireEvent.click(screen.getByRole("button", { name: "Escolher subpastas" }));
+    abrirMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Escolher subpastas" }));
     fireEvent.click(await screen.findByRole("button", { name: "Salvar seleção" }));
     await waitFor(() =>
       expect(onUpdate).toHaveBeenCalledWith(
@@ -116,10 +122,65 @@ describe("Folders: toasts só depois do salvamento", () => {
     vi.spyOn(api, "listRemote").mockResolvedValue([]);
     const onUpdate = vi.fn().mockResolvedValue(true);
     montarComUpdate(onUpdate);
-    fireEvent.click(screen.getByRole("button", { name: "Escolher subpastas" }));
+    abrirMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Escolher subpastas" }));
     fireEvent.click(await screen.findByRole("button", { name: "Salvar seleção" }));
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "Salvar seleção" })).toBeNull(),
     );
+  });
+});
+
+describe("Folders: menu de ações", () => {
+  it("a linha mostra só sincronizar, ativar e o menu", () => {
+    montar({ ...base, lastError: null });
+    expect(screen.getByRole("button", { name: "Sincronizar Documentos" })).toBeInTheDocument();
+    expect(screen.getByRole("switch")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Escolher subpastas" })).toBeNull();
+    expect(screen.queryByLabelText("Intervalo desta pasta")).toBeNull();
+  });
+
+  it("abre com foco no primeiro item, navega por setas e fecha com Esc devolvendo o foco", () => {
+    montar({ ...base, lastError: null });
+    const gatilho = screen.getByRole("button", { name: /Mais ações de/ });
+    fireEvent.click(gatilho);
+    expect(gatilho).toHaveAttribute("aria-expanded", "true");
+    const itens = screen.getAllByRole("menuitem");
+    expect(document.activeElement).toBe(itens[0]);
+    fireEvent.keyDown(itens[0], { key: "ArrowDown" });
+    expect(document.activeElement).toBe(itens[1]);
+    fireEvent.keyDown(itens[1], { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(gatilho);
+  });
+
+  it("marca o intervalo atual e Remover pede confirmação", () => {
+    montar({ ...base, lastError: null, syncIntervalMin: 5 });
+    abrirMenu();
+    expect(screen.getByRole("menuitemradio", { name: "5 min" })).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Remover" }));
+    expect(screen.getByText("Remover pasta?")).toBeInTheDocument();
+  });
+});
+
+describe("Folders: erro com causa conhecida", () => {
+  it("mostra a causa e o que fazer; o clique só tenta de novo (sem resync forçado)", () => {
+    const onSync = montar({ ...base, lastError: "dial tcp: lookup graph.microsoft.com: no such host" });
+    expect(screen.getByText("Sem conexão com a nuvem")).toBeInTheDocument();
+    expect(screen.getByText("Confira a internet. O BrisaSync tenta de novo sozinho.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Tentar de novo em/ }));
+    expect(onSync).toHaveBeenCalledWith("p1", false);
+  });
+
+  it("erro de listagem anterior mostra a causa e continua pedindo ressincronização", () => {
+    const onSync = montar({ ...base, lastError: "cannot find prior listing" });
+    expect(screen.getByText("Precisa refazer a comparação")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Ressincronizar/ }));
+    expect(onSync).toHaveBeenCalledWith("p1", true);
+  });
+
+  it("erro desconhecido mostra o começo do texto bruto", () => {
+    montar({ ...base, lastError: "algo nunca visto antes pelo motor" });
+    expect(screen.getByText("algo nunca visto antes pelo motor")).toBeInTheDocument();
   });
 });

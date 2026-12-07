@@ -84,8 +84,8 @@ export function Trash({
       <section className="card" style={{ padding: 18 }}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 10 }}>
           <div>
-            <h3 style={{ margin: 0, fontSize: 15 }}>{t("Lixeira e versões anteriores")}</h3>
-            <p style={{ margin: "4px 0 0", fontSize: 12.5, color: "var(--muted)" }}>
+            <h3 style={{ margin: 0, fontSize: "var(--fs-lg)" }}>{t("Lixeira e versões anteriores")}</h3>
+            <p style={{ margin: "4px 0 0", fontSize: "var(--fs-md)", color: "var(--muted)" }}>
               {t("Arquivos sobrescritos ou apagados ficam guardados por 30 dias.")}
             </p>
           </div>
@@ -97,7 +97,7 @@ export function Trash({
           ) : null}
         </div>
         {trash.length === 0 ? (
-          <p style={{ margin: 0, fontSize: 13, color: "var(--muted)" }}>
+          <p style={{ margin: 0, fontSize: "var(--fs-md)", color: "var(--muted)" }}>
             {t("Nenhum arquivo na lixeira.")}
           </p>
         ) : (
@@ -111,15 +111,15 @@ export function Trash({
                   justifyContent: "space-between",
                   gap: 12,
                   padding: "8px 10px",
-                  borderRadius: 8,
+                  borderRadius: "var(--radius-brand)",
                   background: "var(--surface-2, rgba(0,0,0,0.03))",
                 }}
               >
                 <div style={{ minWidth: 0 }}>
-                  <div style={{ fontSize: 13, fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  <div style={{ fontSize: "var(--fs-md)", fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {item.name}
                   </div>
-                  <div style={{ fontSize: 11.5, color: "var(--muted)" }}>
+                  <div style={{ fontSize: "var(--fs-sm)", color: "var(--muted)" }}>
                     {formatBytes(item.size)} · {relativeTime(item.deletedAt)}
                   </div>
                 </div>
@@ -154,7 +154,7 @@ export function Trash({
             </>
           }
         >
-          <p style={{ fontSize: 13, color: "var(--text-soft)" }}>
+          <p style={{ fontSize: "var(--fs-md)", color: "var(--text-soft)" }}>
             {t(
               "Os arquivos da lixeira são apagados de vez e não dá para restaurá-los depois.",
             )}

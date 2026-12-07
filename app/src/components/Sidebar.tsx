@@ -52,7 +52,6 @@ export function Sidebar({
         </div>
       </div>
 
-      <div className="nav-label">{t("Navegação")}</div>
       {TELAS.map((item) => (
         <button
           key={item.id}
@@ -83,14 +82,12 @@ export function Sidebar({
       <div className="sidebar-foot">
         {isDesktop ? (
           <>
-            <div className="sidebar-card">
-              <strong>
-                {engine?.available ? t("rclone conectado") : t("Motor indisponível")}
-              </strong>
-              {engine?.available
-                ? (engine.version ?? t("versão desconhecida"))
-                : t("Instale o rclone para sincronizar de verdade.")}
-            </div>
+            {engine?.available ? null : (
+              <div className="sidebar-card" role="status">
+                <strong>{t("Motor indisponível")}</strong>
+                {t("Reinstale o BrisaSync. Se continuar, instale o rclone.")}
+              </div>
+            )}
             <div className="sidebar-card">
               <strong>{closeQuits ? t("Fecha ao sair") : t("Sincroniza na bandeja")}</strong>
               {closeQuits
@@ -101,7 +98,7 @@ export function Sidebar({
         ) : (
           <div className="sidebar-card">
             <strong>{t("Modo demonstração")}</strong>
-            {t("Dados simulados, sem rclone nem contas reais.")}
+            {t("Dados simulados, sem contas reais.")}
           </div>
         )}
       </div>

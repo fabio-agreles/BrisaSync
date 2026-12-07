@@ -20,7 +20,7 @@ const RESOLUTIONS: Record<
       "A cópia deste computador vai para “Lixeira e versões anteriores”, na tela Lixeira, e dá para restaurá-la. A versão da nuvem volta ao nome original.",
   },
   local: {
-    label: "Manter a minha",
+    label: "Manter deste computador",
     title: "Manter a versão deste computador?",
     description:
       "A cópia da nuvem vai para a lixeira do provedor (a do próprio serviço, fora do BrisaSync). A cópia local dessa versão fica em “Lixeira e versões anteriores”, na tela Lixeira, e dá para restaurá-la. A versão local volta ao nome original.",
@@ -29,7 +29,7 @@ const RESOLUTIONS: Record<
     label: "Manter as duas",
     title: "Manter as duas versões?",
     description:
-      "As duas cópias continuam na pasta, renomeadas com “(nuvem)” e “(local)”. O próximo bisync envia o resultado para a nuvem.",
+      "As duas cópias continuam na pasta, renomeadas com “(nuvem)” e “(local)”. A próxima sincronização envia o resultado para a nuvem.",
   },
 };
 
@@ -91,11 +91,9 @@ export function Conflicts({
     <div>
       <div className="toolbar">
         <div>
-          <strong style={{ fontSize: 13.5 }}>{t("Conflitos de sincronização")}</strong>
-          <div className="muted" style={{ fontSize: 12 }}>
-            {t("O bisync guarda as duas versões com os sufixos")}{" "}
-            <span className="mono">..path1</span> {t("e")}{" "}
-            <span className="mono">..path2</span>.
+          <strong style={{ fontSize: "var(--fs-base)" }}>{t("Conflitos de sincronização")}</strong>
+          <div className="muted" style={{ fontSize: "var(--fs-sm)" }}>
+            {t("O mesmo arquivo mudou nos dois lados. As duas versões foram guardadas: escolha qual fica.")}
           </div>
         </div>
         <span style={{ flex: 1 }} />
@@ -148,7 +146,12 @@ export function Conflicts({
                     }`
                   : t("versão não encontrada")}
               </div>
-              <div className="conflict-path mono">{conflict.path1 ?? "—"}</div>
+              <details className="conflict-detalhes">
+                <summary>{t("Detalhes técnicos")}</summary>
+                <div className="conflict-path mono" title={conflict.path1 ?? undefined}>
+                  {conflict.path1 ?? "—"}
+                </div>
+              </details>
             </div>
             <div className="conflict-side">
               <div className="conflict-tag">
@@ -163,7 +166,12 @@ export function Conflicts({
                     }`
                   : t("versão não encontrada")}
               </div>
-              <div className="conflict-path mono">{conflict.path2 ?? "—"}</div>
+              <details className="conflict-detalhes">
+                <summary>{t("Detalhes técnicos")}</summary>
+                <div className="conflict-path mono" title={conflict.path2 ?? undefined}>
+                  {conflict.path2 ?? "—"}
+                </div>
+              </details>
             </div>
             <div className="conflict-foot">
               <span className="badge warn">
@@ -191,12 +199,12 @@ export function Conflicts({
                 {t("Manter da nuvem")}
               </button>
               <button
-                className="btn sm primary"
+                className="btn sm ghost"
                 disabled={!conflict.path2}
                 onClick={() => setPending({ conflict, action: "local" })}
               >
-                <Icon name="check" size={14} />
-                {t("Manter a minha")}
+                <Icon name="folder" size={14} />
+                {t("Manter deste computador")}
               </button>
               <button
                 className="btn sm ghost"
@@ -230,7 +238,7 @@ export function Conflicts({
             </>
           }
         >
-          <p style={{ fontSize: 13, color: "var(--text-soft)" }}>
+          <p style={{ fontSize: "var(--fs-md)", color: "var(--text-soft)" }}>
             {t(RESOLUTIONS[pending.action].description)}
           </p>
           {pending.action !== "both" ? (
@@ -241,7 +249,7 @@ export function Conflicts({
                 : t("A cópia descartada fica na lixeira do provedor, não na tela Lixeira.")}
             </div>
           ) : null}
-          <p className="mono" style={{ fontSize: 11.5, color: "var(--muted)" }}>
+          <p className="mono" style={{ fontSize: "var(--fs-sm)", color: "var(--muted)" }}>
             {pending.conflict.baseName}
           </p>
         </Modal>
