@@ -394,6 +394,20 @@ describe("Conflitos: lixeira e textos", () => {
     expect(linha).toHaveTextContent("14:32");
   });
 
+  it("Lixeira: item com mais de 7 dias mostra a data uma vez só", async () => {
+    const antigo = new Date(2026, 10, 28, 22, 52).getTime();
+    vi.spyOn(api, "listTrash").mockResolvedValue([
+      { ...item, deletedAt: Date.now() - 20 * 86_400_000 },
+      { ...item, id: "t9", name: "velho2.txt", deletedAt: antigo },
+    ] as never);
+    render(<Trash notify={vi.fn()} onCountChange={vi.fn()} />);
+    await screen.findByText("velho2.txt");
+    const linhas = screen.getAllByText(/\d{2}\/\d{2}\/\d{4}/);
+    for (const linha of linhas) {
+      expect(linha.textContent!.match(/\d{2}\/\d{2}\/\d{4}/g)).toHaveLength(1);
+    }
+  });
+
   it("Conflitos: falha na verificação não diz 'Nenhum conflito'", async () => {
     vi.spyOn(api, "scanConflicts").mockRejectedValue(new Error("rclone ausente"));
     render(<Conflicts notify={vi.fn()} />);

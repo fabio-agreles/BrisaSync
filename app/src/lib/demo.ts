@@ -48,13 +48,46 @@ const initialTransfers: Transfer[] = [
  * Backend de demonstração: simula o motor para que a UI possa ser aberta
  * no navegador (npm run dev) sem rclone, contas ou OAuth.
  */
+/// Cenários para conferir estados da interface no modo demonstração:
+/// `?estado=novo` (pasta que nunca sincronizou), `vazio` (sem pastas),
+/// `desativadas` (nenhuma ativa), `auth` e `rede` (pasta com erro).
+function cenarioDasPastas(lista: Profile[]): Profile[] {
+  const estado =
+    typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("estado") : null;
+  switch (estado) {
+    case "vazio":
+      return [];
+    case "novo":
+      return [{ ...lista[0], lastSync: null, resyncNeeded: true }];
+    case "desativadas":
+      return lista.map((p) => ({ ...p, enabled: false }));
+    case "auth":
+      return lista.map((p, i) =>
+        i === 0
+          ? {
+              ...p,
+              lastError:
+                "a autorização da conta expirou ou foi recusada. Remova as pastas que usam a conta, depois remova a conta em Visão geral → Contas e conecte de novo.",
+              lastErrorCode: "autorizacao",
+            }
+          : p,
+      );
+    case "rede":
+      return lista.map((p, i) =>
+        i === 0 ? { ...p, lastError: "dial tcp: lookup www.googleapis.com: no such host", lastErrorCode: "rede" } : p,
+      );
+    default:
+      return lista;
+  }
+}
+
 class DemoBackend {
   accounts: Account[] = [
     { name: "pessoal", provider: "drive", label: "Google Drive", clientOrigem: "rclone" },
     { name: "trabalho", provider: "onedrive", label: "OneDrive", clientOrigem: "rclone" },
   ];
 
-  profiles: Profile[] = [
+  profiles: Profile[] = cenarioDasPastas([
     {
       id: "demo-1",
       account: "pessoal",
@@ -99,7 +132,7 @@ class DemoBackend {
       lastError: null,
       lastBytes: 0,
     },
-  ];
+  ]);
 
   activity: ActivityEntry[] = [
     {
@@ -179,7 +212,9 @@ class DemoBackend {
 
   private paused = false;
   private pauseUntil: number | null = null;
-  private running = true;
+  // Com `?estado=…` o demo começa parado, para os estados em repouso aparecerem.
+  private running =
+    typeof window === "undefined" || !new URLSearchParams(window.location.search).get("estado");
   private transfers: Transfer[] = initialTransfers.map((item) => ({ ...item }));
   private bytes = initialTransfers.reduce((sum, item) => sum + item.bytes, 0);
   private totalBytes = initialTransfers.reduce((sum, item) => sum + item.size, 0);
@@ -451,7 +486,24 @@ class DemoBackend {
   }
 
   async listTrash(): Promise<import("./types").TrashItem[]> {
-    return [];
+    return [
+      {
+        id: "t1",
+        name: "Relatório final (antigo).docx",
+        relativePath: "Documentos/Relatórios/Relatório final.docx",
+        size: 2.4 * MB,
+        deletedAt: now() - 3 * 60 * 60_000,
+        profileId: "demo-3",
+      },
+      {
+        id: "t2",
+        name: "IMG_0412.jpg",
+        relativePath: "Fotos/viagem/IMG_0412.jpg",
+        size: 6.1 * MB,
+        deletedAt: now() - 9 * 24 * 60 * 60_000,
+        profileId: "demo-2",
+      },
+    ];
   }
 
   async restoreTrashItem(_id: string, destinationDir: string): Promise<string> {

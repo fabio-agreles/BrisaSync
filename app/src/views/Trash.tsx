@@ -162,7 +162,10 @@ export function Trash({
                     {[
                       formatBytes(item.size),
                       origemDe(item),
-                      `${relativeTime(item.deletedAt)} (${fullDateTime(item.deletedAt)})`,
+                      // Passados 7 dias o tempo relativo já é uma data: não repete.
+                      Date.now() - item.deletedAt < 7 * 86_400_000
+                        ? `${relativeTime(item.deletedAt)} (${fullDateTime(item.deletedAt)})`
+                        : fullDateTime(item.deletedAt),
                     ]
                       .filter(Boolean)
                       .join(" · ")}
