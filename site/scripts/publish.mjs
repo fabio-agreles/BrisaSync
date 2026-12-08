@@ -22,7 +22,7 @@ const ALLOWED_HOSTS = ['github.com', 'raw.githubusercontent.com', 'brisasync.com
 // e redirecionamentos locais citados em texto.
 const DOC_LINK_HOSTS = [
   'console.cloud.google.com', 'www.dropbox.com', 'developers.google.com',
-  'myaccount.google.com', 'account.live.com', 'localhost', '127.0.0.1',
+  'myaccount.google.com', 'account.live.com', 'myapps.microsoft.com', 'localhost', '127.0.0.1',
 ];
 const IGNORED_URL = /^https?:\/\/(www\.w3\.org\/|www\.googleapis\.com\/auth\/|react\.dev\/|reactjs\.org\/)/;
 
