@@ -14,7 +14,7 @@ import { Modal } from "./Modal";
 // WebKitGTK nem sempre expõe navigator.clipboard na janela do app; o textarea
 // escondido com execCommand("copy") é o plano B — mesmo truque do "copiar
 // caminho" em Arquivos.
-async function copiarTexto(texto: string): Promise<boolean> {
+export async function copiarTexto(texto: string): Promise<boolean> {
   try {
     if (navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(texto);

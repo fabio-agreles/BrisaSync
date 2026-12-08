@@ -16,6 +16,8 @@ export type Profile = {
   resyncNeeded: boolean;
   lastSync: number | null;
   lastError: string | null;
+  /** Causa estável de `lastError`, gravada pelo backend; ausente em erros de versões anteriores. */
+  lastErrorCode?: string | null;
   lastBytes: number;
   excludedFolders?: string[];
   syncIntervalMin?: number | null;
@@ -176,6 +178,8 @@ export type UpdateInfo = {
   assetUrl?: string | null;
   /** Nome do arquivo do pacote compatível. */
   assetName?: string | null;
+  /** Comando de terminal, quando o app veio de um gerenciador de pacotes. */
+  comando?: string | null;
 };
 
 /** Qual projeto OAuth do Google está em uso no Google Drive. */

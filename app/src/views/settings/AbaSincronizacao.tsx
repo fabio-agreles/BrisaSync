@@ -215,7 +215,7 @@ export function AbaSincronizacao({
 
           <div className="divider" />
 
-          <div className="row-title" style={{ fontSize: 12.5 }}>
+          <div className="row-title" style={{ fontSize: "var(--fs-md)" }}>
             {t("Regras de ignorar")}
           </div>
           <div className="row-desc" style={{ marginTop: 2 }}>
@@ -290,7 +290,7 @@ export function AbaSincronizacao({
             </div>
           </div>
           {erroProxy ? (
-            <div id="erro-proxy" className="row-desc" role="alert" style={{ color: "var(--danger)" }}>
+            <div id="erro-proxy" className="row-desc" role="alert" style={{ color: "var(--danger-ink)" }}>
               {erroProxy === "esquema"
                 ? t("Use um proxy http:// ou https://.")
                 : t("Endereço de proxy inválido. Ex.: http://proxy.empresa:3128")}

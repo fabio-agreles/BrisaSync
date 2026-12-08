@@ -39,13 +39,43 @@ export function estadoDaPasta(
  *
  * Pausa vale mais que tudo; depois vem "sincronizando" (rodada em andamento ou
  * ainda em preparo, quando `running` não subiu mas `runningProfiles` já tem
- * pasta); depois "erro" (alguma pasta ativa com falha); senão "emDia".
+ * pasta); depois "erro" (alguma pasta ativa com falha). Só então vem o que
+ * "Tudo em dia" não pode dizer: nenhuma pasta (`semPastas`), nenhuma ativa
+ * (`semAtivas`) ou nenhuma ativa que já tenha sincronizado (`aguardando`).
+ * Senão "emDia".
  */
-export type EstadoGeral = "pausado" | "sincronizando" | "erro" | "emDia";
+export type EstadoGeral =
+  | "pausado"
+  | "sincronizando"
+  | "erro"
+  | "semPastas"
+  | "semAtivas"
+  | "aguardando"
+  | "emDia";
 
 export function estadoGeral(snapshot: Snapshot, profiles: readonly Profile[]): EstadoGeral {
   if (snapshot.paused) return "pausado";
   if (snapshot.running || (snapshot.runningProfiles?.length ?? 0) > 0) return "sincronizando";
   if (profiles.some((profile) => profile.enabled && profile.lastError)) return "erro";
+  if (profiles.length === 0) return "semPastas";
+  const ativas = profiles.filter((profile) => profile.enabled);
+  if (ativas.length === 0) return "semAtivas";
+  if (ativas.every((profile) => profile.lastSync == null)) return "aguardando";
   return "emDia";
+}
+
+/// Quantas pastas ativas estão com erro (a mesma regra de `estadoGeral`).
+export function pastasComErro(profiles: readonly Profile[]): number {
+  return profiles.filter((profile) => profile.enabled && profile.lastError).length;
+}
+
+/// "Uma pasta com erro" / "3 pastas com erro", para o banner e o selo da barra.
+export function textoDePastasComErro(
+  profiles: readonly Profile[],
+  tr: (texto: string, valores?: Record<string, string | number>) => string,
+): string {
+  const quantas = pastasComErro(profiles);
+  return quantas > 1
+    ? tr("{n} pastas com erro", { n: quantas })
+    : tr("Uma pasta com erro");
 }

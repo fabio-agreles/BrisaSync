@@ -134,7 +134,7 @@ describe("App: abertura", () => {
     expect(await screen.findByText("rclone não encontrado")).toBeInTheDocument();
     expect(api.listProfiles).toHaveBeenCalled();
     expect(api.recentActivity).toHaveBeenCalled();
-    fireEvent.keyDown(window, { key: "3" });
+    fireEvent.keyDown(window, { key: "3", code: "Digit3", altKey: true });
     expect(await screen.findByText("Pasta-p1")).toBeInTheDocument();
   });
 });
@@ -260,26 +260,68 @@ describe("App: polling", () => {
 });
 
 describe("App: atalhos e sincronizar tudo", () => {
+  it("número sozinho não navega (WCAG 2.1.4); Alt+número navega", async () => {
+    await abrir();
+    fireEvent.keyDown(window, { key: "3", code: "Digit3" });
+    fireEvent.keyDown(window, { key: "/" });
+    expect(document.querySelector(".topbar-titles h1")).toHaveTextContent("Visão geral");
+    expect(screen.queryByRole("dialog", { name: "Paleta de comandos" })).toBeNull();
+    fireEvent.keyDown(window, { key: "3", code: "Digit3", altKey: true });
+    expect(document.querySelector(".topbar-titles h1")).toHaveTextContent("Pastas");
+  });
+
   it("atalho_ignorado_com_modal", async () => {
     await abrir();
     const dialogo = document.createElement("div");
     dialogo.setAttribute("role", "dialog");
     dialogo.setAttribute("data-teste-dialogo", "1");
     document.body.appendChild(dialogo);
-    fireEvent.keyDown(window, { key: "7" });
+    fireEvent.keyDown(window, { key: "7", code: "Digit7", altKey: true });
     expect(document.querySelector(".topbar-titles h1")).toHaveTextContent("Visão geral");
-    fireEvent.keyDown(window, { key: "/" });
+    dialogo.remove();
+    fireEvent.keyDown(window, { key: "7", code: "Digit7", altKey: true });
+    expect(document.querySelector(".topbar-titles h1")).toHaveTextContent("Ajustes");
+  });
+
+  it("Ctrl+K não abre a paleta por cima de outro diálogo", async () => {
+    await abrir();
+    const dialogo = document.createElement("div");
+    dialogo.setAttribute("role", "dialog");
+    document.body.appendChild(dialogo);
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     expect(screen.queryByRole("dialog", { name: "Paleta de comandos" })).toBeNull();
     dialogo.remove();
-    fireEvent.keyDown(window, { key: "7" });
-    expect(document.querySelector(".topbar-titles h1")).toHaveTextContent("Ajustes");
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    expect(await screen.findByRole("dialog", { name: "Paleta de comandos" })).toBeInTheDocument();
+  });
+
+  it("paleta: combobox com opção ativa, Tab preso no campo e foco devolvido ao fechar", async () => {
+    await abrir();
+    const origem = screen.getByTitle("Pastas (Alt+3)");
+    origem.focus();
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const paleta = await screen.findByRole("dialog", { name: "Paleta de comandos" });
+    const campo = within(paleta).getByRole("combobox");
+    await waitFor(() => expect(campo).toHaveFocus());
+    expect(within(paleta).getByRole("listbox")).toBeInTheDocument();
+    const opcoes = within(paleta).getAllByRole("option");
+    expect(opcoes[0]).toHaveAttribute("aria-selected", "true");
+    expect(campo).toHaveAttribute("aria-activedescendant", opcoes[0].id);
+    fireEvent.keyDown(campo, { key: "ArrowDown" });
+    expect(campo).toHaveAttribute("aria-activedescendant", opcoes[1].id);
+    expect(opcoes[1]).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(campo, { key: "Tab" });
+    expect(campo).toHaveFocus();
+    fireEvent.keyDown(campo, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Paleta de comandos" })).toBeNull());
+    expect(origem).toHaveFocus();
   });
 
   it("tecla 6 abre a Lixeira e 7 abre Ajustes", async () => {
     await abrir();
-    fireEvent.keyDown(window, { key: "6" });
+    fireEvent.keyDown(window, { key: "6", code: "Digit6", altKey: true });
     expect(document.querySelector(".topbar-titles h1")).toHaveTextContent("Lixeira");
-    fireEvent.keyDown(window, { key: "7" });
+    fireEvent.keyDown(window, { key: "7", code: "Digit7", altKey: true });
     expect(document.querySelector(".topbar-titles h1")).toHaveTextContent("Ajustes");
   });
 
@@ -287,11 +329,11 @@ describe("App: atalhos e sincronizar tudo", () => {
     await abrir();
     const titulos = ["Visão geral", "Arquivos", "Pastas", "Atividade", "Conflitos", "Lixeira", "Ajustes"];
     for (const [i, titulo] of titulos.entries()) {
-      fireEvent.click(screen.getByTitle(`${titulo} (${i + 1})`));
+      fireEvent.click(screen.getByTitle(`${titulo} (Alt+${i + 1})`));
       expect(document.querySelector(".topbar-titles h1")).toHaveTextContent(titulo);
     }
-    fireEvent.keyDown(window, { key: "1" });
-    fireEvent.keyDown(window, { key: "/" });
+    fireEvent.keyDown(window, { key: "1", code: "Digit1", altKey: true });
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     const paleta = await screen.findByRole("dialog", { name: "Paleta de comandos" });
     expect(paleta).toHaveTextContent("Lixeira");
     fireEvent.click(within(paleta).getByText("Lixeira"));
@@ -303,7 +345,7 @@ describe("App: atalhos e sincronizar tudo", () => {
     api.listTrash.mockResolvedValue([item, { ...item, id: "t2" }]);
     api.emptyTrash = vi.fn().mockResolvedValue(undefined);
     await abrir();
-    const botao = screen.getByTitle("Lixeira (6)");
+    const botao = screen.getByTitle("Lixeira (Alt+6)");
     await waitFor(() => expect(botao.querySelector(".nav-count")).toHaveTextContent("2"));
     fireEvent.click(botao);
     fireEvent.click(await screen.findByRole("button", { name: "Esvaziar lixeira" }));
@@ -323,10 +365,10 @@ describe("App: atalhos e sincronizar tudo", () => {
       return [];
     });
     await abrir();
-    const botao = screen.getByTitle("Lixeira (6)");
+    const botao = screen.getByTitle("Lixeira (Alt+6)");
     expect(botao.querySelector(".nav-count")).toBeNull();
-    fireEvent.click(screen.getByTitle("Conflitos (5)"));
-    fireEvent.click(await screen.findByRole("button", { name: "Manter a minha" }));
+    fireEvent.click(screen.getByTitle("Conflitos (Alt+5)"));
+    fireEvent.click(await screen.findByRole("button", { name: "Manter deste computador" }));
     fireEvent.click(screen.getByRole("button", { name: "Resolver" }));
     await waitFor(() => expect(botao.querySelector(".nav-count")).toHaveTextContent("1"));
   });
@@ -334,7 +376,7 @@ describe("App: atalhos e sincronizar tudo", () => {
   it("lixeira aberta recarrega a lista na releitura pesada", async () => {
     api.listTrash.mockResolvedValue([]);
     await abrir();
-    fireEvent.click(screen.getByTitle("Lixeira (6)"));
+    fireEvent.click(screen.getByTitle("Lixeira (Alt+6)"));
     await waitFor(() => expect(document.querySelector(".topbar-titles h1")).toHaveTextContent("Lixeira"));
     vi.useFakeTimers();
     api.listTrash.mockResolvedValue([{ id: "t1", name: "novo.txt", relativePath: "x", size: 1, deletedAt: 1 }]);

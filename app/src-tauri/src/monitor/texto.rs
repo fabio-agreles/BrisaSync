@@ -239,6 +239,65 @@ pub(crate) fn needs_resync(error: &str) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
+/// Código estável da causa de um erro do motor, gravado junto de `last_error`.
+/// A tela escolhe a mensagem e a ação por este código (`src/lib/erros.ts`), em
+/// vez de adivinhar pelo texto, que já chega traduzido e mudaria com o idioma.
+/// Recebe o texto **bruto** do rclone (antes de `friendly_error`). A ordem
+/// importa: a falha de autorização vence tudo, como em `needs_resync`.
+pub(crate) fn codigo_do_erro(error: &str) -> Option<&'static str> {
+    let lower = error.to_lowercase();
+    let tem = |agulhas: &[&str]| agulhas.iter().any(|agulha| lower.contains(agulha));
+    if falha_de_token(error) {
+        return Some("autorizacao");
+    }
+    if barrou_exclusoes(error) {
+        return Some("exclusoes");
+    }
+    if tem(&["objecthandle is invalid", "invalidresourceid"]) {
+        return Some("onedrive_protegido");
+    }
+    if precisa_reparar_onedrive(error) {
+        return Some("onedrive_drive");
+    }
+    if tem(&["prior lock file found", "is locked by"]) {
+        return Some("trava");
+    }
+    if needs_resync(error) {
+        return Some("ressincronizar");
+    }
+    if tem(&[
+        "no such host",
+        "dial tcp",
+        "i/o timeout",
+        "network is unreachable",
+        "connection refused",
+        "connection reset",
+        "tls handshake",
+        "temporary failure in name resolution",
+    ]) {
+        return Some("rede");
+    }
+    if tem(&[
+        "storagequotaexceeded",
+        "insufficient storage",
+        "quota exceeded",
+        "storage full",
+        "no space left",
+    ]) {
+        return Some("espaco");
+    }
+    if tem(&["ratelimitexceeded", "rate limit", "too many requests"]) {
+        return Some("limite");
+    }
+    if tem(&["permission denied", "access is denied"]) {
+        return Some("permissao");
+    }
+    if tem(&["directory not found", "couldn't find root"]) {
+        return Some("pasta_ausente");
+    }
+    None
+}
+
 /// Formata a velocidade para exibição na dica da bandeja (ex.: "3,5 MB/s" ou "3.5 MB/s").
 pub(crate) fn formatar_velocidade(speed: f64) -> Option<String> {
     if !speed.is_finite() || speed <= 0.0 {
@@ -574,5 +633,38 @@ mod tests {
             "syncing (4.2 MB/s · 75%)"
         );
         crate::idioma::definir("pt");
+    }
+
+    #[test]
+    fn codigo_do_erro_classifica_o_texto_bruto_do_rclone() {
+        use super::codigo_do_erro;
+        let casos = [
+            ("bisync aborted: couldn't fetch token: invalid_grant", "autorizacao"),
+            ("oauth2: \"invalid_grant\"", "autorizacao"),
+            ("Bisync critical error: too many deletes", "exclusoes"),
+            ("ObjectHandle is Invalid", "onedrive_protegido"),
+            ("drive_id and drive_type are required", "onedrive_drive"),
+            ("prior lock file found: /tmp/x.lck", "trava"),
+            ("cannot find prior listing", "ressincronizar"),
+            ("dial tcp: lookup graph.microsoft.com: no such host", "rede"),
+            ("googleapi: Error 403: storageQuotaExceeded", "espaco"),
+            ("googleapi: Error 403: rateLimitExceeded", "limite"),
+            ("open /x: permission denied", "permissao"),
+            ("error listing: directory not found", "pasta_ausente"),
+        ];
+        for (texto, esperado) in casos {
+            assert_eq!(codigo_do_erro(texto), Some(esperado), "{texto}");
+        }
+        assert_eq!(codigo_do_erro("algo nunca visto"), None);
+        assert_eq!(codigo_do_erro(""), None);
+    }
+
+    #[test]
+    fn codigo_do_erro_autorizacao_vence_a_ressincronizacao() {
+        use super::codigo_do_erro;
+        assert_eq!(
+            codigo_do_erro("couldn't fetch token, --resync"),
+            Some("autorizacao")
+        );
     }
 }

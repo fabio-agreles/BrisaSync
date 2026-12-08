@@ -566,7 +566,7 @@ export function Files({
           <span style={{ marginLeft: "auto", display: "flex", gap: 8, alignItems: "center" }}>
             <button
               className="btn primary"
-              style={{ padding: "4px 10px", fontSize: 12 }}
+              style={{ padding: "4px 10px", fontSize: "var(--fs-sm)" }}
               disabled={busy !== null}
               onClick={() => void downloadSelected()}
             >
@@ -575,7 +575,7 @@ export function Files({
             </button>
             <button
               className="btn"
-              style={{ padding: "4px 10px", fontSize: 12 }}
+              style={{ padding: "4px 10px", fontSize: "var(--fs-sm)" }}
               onClick={() => setSelected(new Set())}
             >
               {t("Limpar seleção")}
@@ -757,7 +757,7 @@ export function Files({
         )}
       </section>
 
-      <p className="muted" style={{ fontSize: 11.5, marginTop: 10 }}>
+      <p className="muted" style={{ fontSize: "var(--fs-sm)", marginTop: 10 }}>
         {t("Enviar e baixar arquivos avulsos não substitui uma pasta de sincronização: para manter tudo igual nos dois lados, crie um par em")}{" "}
         <strong>{t("Pastas")}</strong>.
         {path ? (

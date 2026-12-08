@@ -51,6 +51,17 @@ export function relativeTime(timestamp: number | null): string {
   });
 }
 
+/// Data e hora completas ("07/12/2026 14:32"), no idioma da interface.
+export function fullDateTime(timestamp: number): string {
+  return new Date(timestamp).toLocaleString(locale(), {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 export function dayLabel(timestamp: number): string {
   const date = new Date(timestamp);
   const today = new Date();

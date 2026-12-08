@@ -149,7 +149,7 @@ export function AddAccountModal({
           disabled={busy}
         />
         <span className="hint">
-          {t("É o nome que aparece no BrisaSync e no rclone. Pode ser qualquer apelido.")}
+          {t("É o nome que aparece no BrisaSync. Pode ser qualquer apelido.")}
         </span>
       </div>
 
@@ -250,7 +250,7 @@ export function AddAccountModal({
               ).padStart(2, "0")}`,
             })}
             <br />
-            <span className="muted" style={{ fontSize: 12 }}>
+            <span className="muted" style={{ fontSize: "var(--fs-sm)" }}>
               {t(
                 "Esta caixa fecha sozinha ao concluir. Se o navegador não abriu, clique em Cancelar e tente de novo.",
               )}

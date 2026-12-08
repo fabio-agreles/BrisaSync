@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import { Icon } from "../components/Icons";
+import { MenuAcoes, type ItemDoMenu } from "../components/MenuAcoes";
 import { Modal } from "../components/Modal";
 import { api, errorMessage } from "../lib/bridge";
 import { joinPath, relativeTime } from "../lib/format";
 import { estadoDaPasta } from "../lib/estadoDaPasta";
+import { causaDoErro } from "../lib/erros";
 import { useT } from "../lib/i18n";
 import type { Account, Profile, RemoteEntry } from "../lib/types";
 
@@ -24,6 +26,8 @@ export function Folders({
   onSync,
   notify,
   runningProfiles,
+  onOpenAccounts,
+  repeticaoAutomatica = true,
 }: {
   profiles: Profile[];
   accounts: Account[];
@@ -34,6 +38,10 @@ export function Folders({
   /** Pastas com rodada em andamento, de `snapshot.runningProfiles`. */
   runningProfiles?: string[];
   notify: (message: string, kind?: "info" | "ok" | "error") => void;
+  /** Leva à tela onde as contas são geridas (cartão Contas da Visão geral). */
+  onOpenAccounts?: () => void;
+  /** Alguma coisa tenta de novo sozinha (repetição ou sincronização automática ligada). */
+  repeticaoAutomatica?: boolean;
 }) {
   const t = useT();
   const [confirming, setConfirming] = useState<Profile | null>(null);
@@ -41,12 +49,58 @@ export function Folders({
   // Pasta em que o bisync barrou exclusões em massa: o usuário decide.
   const [blocked, setBlocked] = useState<Profile | null>(null);
 
+  const itensDoMenu = (profile: Profile): ItemDoMenu[] => [
+    {
+      rotulo: t("Escolher subpastas"),
+      icone: "filter",
+      aoEscolher: () => setSelecting(profile),
+    },
+    {
+      rotulo: t("Abrir pasta local"),
+      icone: "folder-open",
+      aoEscolher: () => {
+        void api
+          .revealPath(profile.localPath)
+          .catch((cause) => notify(errorMessage(cause), "error"));
+      },
+    },
+    { tipo: "separador" },
+    { tipo: "titulo", rotulo: t("Intervalo desta pasta") },
+    ...[
+      { valor: null, rotulo: t("Padrão") },
+      { valor: 1, rotulo: t("1 min") },
+      { valor: 5, rotulo: t("5 min") },
+      { valor: 15, rotulo: t("15 min") },
+      { valor: 30, rotulo: t("30 min") },
+      { valor: 60, rotulo: t("60 min") },
+    ].map(
+      (opcao): ItemDoMenu => ({
+        tipo: "opcao",
+        rotulo: opcao.rotulo,
+        marcado: (profile.syncIntervalMin ?? null) === opcao.valor,
+        aoEscolher: () => {
+          void onUpdate(
+            { ...profile, syncIntervalMin: opcao.valor },
+            t("Intervalo da pasta salvo."),
+          );
+        },
+      }),
+    ),
+    { tipo: "separador" },
+    {
+      rotulo: t("Remover"),
+      icone: "trash",
+      perigo: true,
+      aoEscolher: () => setConfirming(profile),
+    },
+  ];
+
   return (
     <div>
       <div className="toolbar">
         <div>
-          <strong style={{ fontSize: 13.5 }}>{t("Pastas sincronizadas")}</strong>
-          <div className="muted" style={{ fontSize: 12 }}>
+          <strong style={{ fontSize: "var(--fs-base)" }}>{t("Pastas sincronizadas")}</strong>
+          <div className="muted" style={{ fontSize: "var(--fs-sm)" }}>
             {t("Cada pasta liga uma pasta da nuvem a uma pasta local.")}
           </div>
         </div>
@@ -90,7 +144,7 @@ export function Folders({
               <div className="folder-name">
                 <div
                   className={`provider ${provider}`}
-                  style={{ width: 34, height: 34, borderRadius: 10 }}
+                  style={{ width: 34, height: 34, borderRadius: "var(--radius-sm)" }}
                 >
                   <Icon
                     name={
@@ -118,44 +172,82 @@ export function Folders({
                 {estadoDaPasta(profile, runningProfiles) === "sincronizando" ? (
                   <span className="badge info">{t("sincronizando")}</span>
                 ) : profile.lastError ? (
-                  // O erro é um botão: é por ele que se pede a ressincronização
-                  // (aceitar o estado atual das duas pastas). Sem isso, um aviso
-                  // como "a pasta na nuvem está vazia" não teria saída na tela.
-                  <button
-                    className="badge danger"
-                    style={{
-                      border: "none",
-                      cursor: "pointer",
-                      fontFamily: "inherit",
-                      fontSize: 11,
-                      fontWeight: 600,
-                      maxWidth: "100%",
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                    }}
-                    title={
-                      profile.deletesBlocked
-                        ? `${profile.lastError}\n\n${t("Clique para escolher: confirmar as exclusões ou restaurar os arquivos.")}`
-                        : `${profile.lastError}\n\n${t("Clique para Ressincronizar: aceita o estado atual das duas pastas e refaz a base de comparação.")}`
-                    }
-                    aria-label={
-                      profile.deletesBlocked
-                        ? t("{erro} — Decidir sobre as exclusões em {pasta}", {
-                            erro: profile.lastError,
-                            pasta: profile.remotePath || profile.account,
-                          })
-                        : t("{erro} — Ressincronizar {pasta}", {
-                            erro: profile.lastError,
-                            pasta: profile.remotePath || profile.account,
-                          })
-                    }
-                    onClick={() =>
-                      profile.deletesBlocked ? setBlocked(profile) : onSync(profile.id, true)
-                    }
-                  >
-                    <Icon name="alert" size={12} />
-                    {resumoDoErro(profile.lastError)}
-                  </button>
+                  // O erro é um botão. Erro que se resolve aceitando o estado atual
+                  // das duas pastas (ou desconhecido) pede ressincronização; causa
+                  // conhecida de outro tipo (rede, cota, autorização…) só tenta de
+                  // novo, sem pular a conferência de segurança.
+                  (() => {
+                    const causa = causaDoErro(profile.lastError, profile.lastErrorCode);
+                    const naConta = causa?.naConta === true && onOpenAccounts !== undefined;
+                    const tentarDeNovo = causa !== null && !causa.pedeResync && !naConta;
+                    const textoDaAcao = causa
+                      ? t(
+                          !repeticaoAutomatica && causa.acaoManual ? causa.acaoManual : causa.acao,
+                        )
+                      : "";
+                    const pasta = profile.remotePath || profile.account;
+                    const dica = causa
+                      ? textoDaAcao
+                      : t("Clique para Ressincronizar: aceita o estado atual das duas pastas e refaz a base de comparação.");
+                    return (
+                      <>
+                        <button
+                          className="badge danger badge-btn"
+                          title={
+                            profile.deletesBlocked
+                              ? `${profile.lastError}\n\n${t("Clique para escolher: confirmar as exclusões ou restaurar os arquivos.")}`
+                              : `${profile.lastError}\n\n${dica}`
+                          }
+                          aria-label={
+                            profile.deletesBlocked
+                              ? t("{erro} — Decidir sobre as exclusões em {pasta}", {
+                                  erro: profile.lastError,
+                                  pasta,
+                                })
+                              : naConta
+                                ? t("{erro} — Abrir Contas ({pasta})", {
+                                    erro: profile.lastError,
+                                    pasta,
+                                  })
+                                : tentarDeNovo
+                                ? t("{erro} — Tentar de novo em {pasta}", {
+                                    erro: profile.lastError,
+                                    pasta,
+                                  })
+                                : t("{erro} — Ressincronizar {pasta}", {
+                                    erro: profile.lastError,
+                                    pasta,
+                                  })
+                          }
+                          onClick={() =>
+                            profile.deletesBlocked
+                              ? setBlocked(profile)
+                              : naConta
+                                ? onOpenAccounts?.()
+                                : onSync(profile.id, !tentarDeNovo)
+                          }
+                        >
+                          <Icon name="alert" size={12} />
+                          {causa && !profile.deletesBlocked
+                            ? t(causa.titulo)
+                            : resumoDoErro(profile.lastError)}
+                        </button>
+                        {causa && !profile.deletesBlocked ? (
+                          <div className="folder-hint">
+                            {textoDaAcao}
+                            {naConta ? (
+                              <>
+                                {" "}
+                                <button className="link" onClick={onOpenAccounts}>
+                                  {t("Ir para Contas")}
+                                </button>
+                              </>
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </>
+                    );
+                  })()
                 ) : !profile.enabled ? (
                   <span className="badge muted">{t("desativada")}</span>
                 ) : profile.resyncNeeded && profile.lastSync == null ? (
@@ -183,50 +275,6 @@ export function Folders({
               <div className="folder-actions">
                 <button
                   className="tiny-btn"
-                  title={t("Sincronização seletiva")}
-                  aria-label={t("Escolher subpastas")}
-                  onClick={() => setSelecting(profile)}
-                >
-                  <Icon name="layers" size={15} />
-                </button>
-                <button
-                  className="tiny-btn"
-                  title={t("Abrir pasta local")}
-                  aria-label={t("Abrir {caminho}", { caminho: profile.localPath })}
-                  onClick={() => {
-                    void api
-                      .revealPath(profile.localPath)
-                      .catch((cause) => notify(errorMessage(cause), "error"));
-                  }}
-                >
-                  <Icon name="folder-open" size={15} />
-                </button>
-                <select
-                  className="input"
-                  style={{ width: "auto", padding: "4px 8px", fontSize: 12 }}
-                  title={t("Intervalo desta pasta")}
-                  aria-label={t("Intervalo desta pasta")}
-                  value={profile.syncIntervalMin ?? ""}
-                  onChange={(event) => {
-                    const val = event.target.value;
-                    void onUpdate(
-                      {
-                        ...profile,
-                        syncIntervalMin: val ? Number(val) : null,
-                      },
-                      t("Intervalo da pasta salvo."),
-                    );
-                  }}
-                >
-                  <option value="">{t("Padrão")}</option>
-                  <option value="1">{t("1 min")}</option>
-                  <option value="5">{t("5 min")}</option>
-                  <option value="15">{t("15 min")}</option>
-                  <option value="30">{t("30 min")}</option>
-                  <option value="60">{t("60 min")}</option>
-                </select>
-                <button
-                  className="tiny-btn"
                   title={t("Sincronizar agora")}
                   aria-label={t("Sincronizar {pasta}", {
                     pasta: profile.remotePath || profile.account,
@@ -247,16 +295,12 @@ export function Folders({
                   aria-label={profile.enabled ? t("Desativar pasta") : t("Ativar pasta")}
                   onClick={() => void onUpdate({ ...profile, enabled: !profile.enabled })}
                 />
-                <button
-                  className="tiny-btn"
-                  title={t("Remover")}
-                  aria-label={t("Remover {pasta}", {
+                <MenuAcoes
+                  rotulo={t("Mais ações de {pasta}", {
                     pasta: profile.remotePath || profile.account,
                   })}
-                  onClick={() => setConfirming(profile)}
-                >
-                  <Icon name="trash" size={15} />
-                </button>
+                  itens={itensDoMenu(profile)}
+                />
               </div>
             </div>
             );
@@ -264,10 +308,9 @@ export function Folders({
         )}
       </section>
 
-      <p className="muted" style={{ fontSize: 11.5, marginTop: 10 }}>
-        {t("O modo")} <strong>bisync</strong>{" "}
+      <p className="muted" style={{ fontSize: "var(--fs-sm)", marginTop: 10 }}>
         {t(
-          "compara os dois lados e propaga as mudanças. Ao alterar caminhos, a próxima execução faz uma ressincronização completa.",
+          "As mudanças dos dois lados são propagadas. Ao alterar caminhos, a próxima sincronização refaz a comparação completa.",
         )}
       </p>
 
@@ -292,7 +335,7 @@ export function Folders({
             </>
           }
         >
-          <p style={{ fontSize: 13, color: "var(--text-soft)" }}>
+          <p style={{ fontSize: "var(--fs-md)", color: "var(--text-soft)" }}>
             {t("A pasta local")} <strong>{confirming.localPath}</strong>{" "}
             {t(
               "não será apagada nem enviada. Apenas o par de sincronização sai do BrisaSync.",
@@ -331,13 +374,13 @@ export function Folders({
             </>
           }
         >
-          <p style={{ fontSize: 13, color: "var(--text-soft)" }}>
+          <p style={{ fontSize: "var(--fs-md)", color: "var(--text-soft)" }}>
             {t(
               "A última sincronização de {pasta} apagaria mais da metade dos arquivos de um dos lados, e o BrisaSync parou por segurança.",
               { pasta: blocked.remotePath || blocked.account },
             )}
           </p>
-          <p style={{ fontSize: 13, color: "var(--text-soft)" }}>
+          <p style={{ fontSize: "var(--fs-md)", color: "var(--text-soft)" }}>
             {t(
               "Se foi você que apagou, confirme e as exclusões serão aplicadas no outro lado. Se não foi, restaure: os arquivos que sumiram voltam a partir do lado que ainda os tem.",
             )}
@@ -447,7 +490,7 @@ function SelectiveSyncModal({
         </>
       }
     >
-      <p className="muted" style={{ fontSize: 12.5, marginBottom: 12 }}>
+      <p className="muted" style={{ fontSize: "var(--fs-md)", marginBottom: 12 }}>
         {t("Desmarque as subpastas que não devem ser baixadas para este computador.")}
       </p>
 
@@ -485,7 +528,7 @@ function SelectiveSyncModal({
       <div
         style={{
           border: "1px solid var(--border)",
-          borderRadius: 12,
+          borderRadius: "var(--radius-banner)",
           maxHeight: 280,
           overflowY: "auto",
         }}
@@ -496,7 +539,7 @@ function SelectiveSyncModal({
           </div>
         ) : dirs.length === 0 ? (
           <div className="empty" style={{ padding: "24px 12px" }}>
-            <p className="muted" style={{ fontSize: 12.5 }}>
+            <p className="muted" style={{ fontSize: "var(--fs-md)" }}>
               {t("Nenhuma subpasta encontrada aqui.")}
             </p>
           </div>
@@ -522,7 +565,7 @@ function SelectiveSyncModal({
                   aria-label={dir.name}
                 />
                 <Icon name="folder" size={16} />
-                <span style={{ flex: 1, fontSize: 13, fontWeight: 500 }}>{dir.name}</span>
+                <span style={{ flex: 1, fontSize: "var(--fs-md)", fontWeight: 500 }}>{dir.name}</span>
                 <button
                   className="tiny-btn"
                   disabled={!checked}

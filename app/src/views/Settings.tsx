@@ -69,7 +69,7 @@ export function Settings({
             aria-selected={activeTab === tab.id}
             aria-controls="painel-ajustes"
             tabIndex={activeTab === tab.id ? 0 : -1}
-            className={`chip ${activeTab === tab.id ? "active" : ""}`}
+            className={`tab ${activeTab === tab.id ? "active" : ""}`}
             onClick={() => setActiveTab(tab.id)}
             onKeyDown={(event) => {
               // Padrão de abas do WAI-ARIA: setas e Home/End trocam de aba.

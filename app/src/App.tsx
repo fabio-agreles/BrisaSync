@@ -6,7 +6,8 @@ import { AddFolderModal } from "./components/AddFolderModal";
 import { Modal } from "./components/Modal";
 import { OnboardingModal } from "./components/OnboardingModal";
 import { Sidebar } from "./components/Sidebar";
-import { Toasts, type ToastItem, type ToastKind } from "./components/Toasts";
+import { Toasts, type ToastItem } from "./components/Toasts";
+import { criarGerenciadorDeAvisos } from "./lib/avisos";
 import { TopBar } from "./components/TopBar";
 import { useActivity } from "./hooks/useActivity";
 import { useEngineStatus } from "./hooks/useEngineStatus";
@@ -103,22 +104,14 @@ export default function App() {
   // ela volta a sumir em vez de ficar aberta à toa.
   const [exitRequest, setExitRequest] = useState<{ hidden: boolean } | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
-  const toastId = useRef(1);
   // Assina o idioma: trocar de idioma em Ajustes redesenha o app inteiro,
   // inclusive os rótulos memorizados da paleta de comandos.
   const idioma = useIdioma();
 
-  const notify = useCallback((message: string, kind: ToastKind = "info") => {
-    const id = toastId.current++;
-    setToasts((items) => [...items, { id, message, kind }]);
-    setTimeout(() => {
-      setToasts((items) => items.filter((item) => item.id !== id));
-    }, 4200);
-  }, []);
-
-  const dismissToast = useCallback((id: number) => {
-    setToasts((items) => items.filter((item) => item.id !== id));
-  }, []);
+  // Avisos: ok e info somem sozinhos; erro fica até ser dispensado (lib/avisos.ts).
+  const avisos = useRef(criarGerenciadorDeAvisos((fn) => setToasts(fn)));
+  const notify = avisos.current.notify;
+  const dismissToast = avisos.current.dismiss;
 
   const { activity, setActivity, refreshActivity, clearActivity } = useActivity(notify);
   const { usage, setUsage, usageErro, refreshUsage } = useUsage();
@@ -471,14 +464,11 @@ export default function App() {
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      const typing =
-        target instanceof HTMLInputElement ||
-        target instanceof HTMLTextAreaElement ||
-        target instanceof HTMLSelectElement;
-
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
+        // Com outro diálogo aberto a paleta não abre por cima dele; fechar a
+        // própria paleta continua valendo.
+        if (document.querySelector('[role="dialog"]:not([data-palette])')) return;
         setPaletteOpen((open) => !open);
         return;
       }
@@ -486,18 +476,18 @@ export default function App() {
         setPaletteOpen(false);
         return;
       }
-      if (typing || event.ctrlKey || event.metaKey || event.altKey) return;
+      // Só Alt+número: tecla de caractere único sem modificador dispararia
+      // sem querer para quem usa voz ou teclado adaptado (WCAG 2.1.4).
+      if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
       // Com uma janela modal aberta (inclusive a paleta) o atalho não vale: a
       // tela de trás não pode mudar nem a paleta abrir por cima.
       if (document.querySelector('[role="dialog"]')) return;
-      const index = Number(event.key) - 1;
+      // `code` em vez de `key`: no macOS Alt+1 produz outro caractere.
+      const digito = /^Digit([1-9])$/.exec(event.code ?? "");
+      const index = digito ? Number(digito[1]) - 1 : -1;
       if (index >= 0 && index < TELAS.length) {
         event.preventDefault();
         setView(TELAS[index].id);
-      }
-      if (event.key === "/") {
-        event.preventDefault();
-        setPaletteOpen(true);
       }
     };
     window.addEventListener("keydown", handler);
@@ -649,6 +639,8 @@ export default function App() {
               onUpdate={updateProfile}
               onDelete={(id) => void deleteProfile(id)}
               onSync={(id, resync, force) => void syncProfile(id, resync, force)}
+              onOpenAccounts={() => setView("dashboard")}
+              repeticaoAutomatica={settings.autoRetry || settings.autoSync}
               runningProfiles={snapshot.runningProfiles}
               notify={notify}
             />
@@ -664,7 +656,7 @@ export default function App() {
             />
           ) : null}
 
-          {view === "trash" ? <Trash notify={notify} onCountChange={setTrashCount} recarregar={lixeiraTick} /> : null}
+          {view === "trash" ? <Trash notify={notify} onCountChange={setTrashCount} recarregar={lixeiraTick} profiles={profiles} /> : null}
 
           {view === "settings" ? (
             <SettingsView
@@ -771,13 +763,13 @@ export default function App() {
             </>
           }
         >
-          <p style={{ fontSize: 13, color: "var(--text-soft)" }}>
+          <p style={{ fontSize: "var(--fs-md)", color: "var(--text-soft)" }}>
             {tr(
               "A sincronização está rodando agora. Se o app for encerrado no meio, a próxima execução pode precisar refazer a comparação da pasta inteira.",
             )}
           </p>
           {snapshot.jobs > 0 ? (
-            <p style={{ fontSize: 12.5, color: "var(--muted)" }}>
+            <p style={{ fontSize: "var(--fs-md)", color: "var(--muted)" }}>
               {tr(
                 snapshot.jobs === 1
                   ? "{n} tarefa em andamento"

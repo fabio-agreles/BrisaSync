@@ -146,7 +146,7 @@ export function AbaContas({
         </div>
         <div className="card-body" style={{ paddingTop: 8 }}>
           {accounts.length === 0 ? (
-            <p className="muted" style={{ fontSize: 12.5 }}>
+            <p className="muted" style={{ fontSize: "var(--fs-md)" }}>
               {t("Nenhuma conta conectada.")}
             </p>
           ) : (
@@ -256,7 +256,7 @@ export function AbaContas({
         <div className="card-body" style={{ paddingTop: 10 }}>
           <div className="advanced">
             <div>
-              <p className="muted" style={{ fontSize: 12.5 }}>
+              <p className="muted" style={{ fontSize: "var(--fs-md)" }}>
                 {t(
                   "O Google cobra a cota de requisições por minuto no projeto OAuth usado na autorização. O projeto compartilhado do rclone é usado por todos os usuários dele e vive estourado — daí a sincronização arrastar mesmo com banda sobrando.",
                 )}
@@ -264,12 +264,12 @@ export function AbaContas({
               <div className="row" style={{ padding: "10px 0", borderBottom: "none" }}>
                 <div className="row-text">
                   <div className="row-title">{t("Projeto em uso")}</div>
-                  <div className="row-desc mono" style={{ fontSize: 11.5, wordBreak: "break-all" }}>
+                  <div className="row-desc mono" style={{ fontSize: "var(--fs-sm)", wordBreak: "break-all" }}>
                     {oauth?.clientId ?? t("sem client_id (projeto compartilhado do rclone)")}
                   </div>
                 </div>
               </div>
-              <p className="muted" style={{ fontSize: 12.5 }}>
+              <p className="muted" style={{ fontSize: "var(--fs-md)" }}>
                 {fonteOauth === "brisasync"
                   ? t(
                       "Este build já usa o projeto OAuth do próprio BrisaSync: a cota é do aplicativo e não a do rclone. Preencha os campos abaixo só se quiser usar um projeto seu.",
@@ -280,7 +280,7 @@ export function AbaContas({
                         "Sem projeto próprio, a cota é a do projeto compartilhado do rclone. Crie o seu para a fila ser só sua.",
                       )}
               </p>
-              <p className="muted" style={{ fontSize: 12.5, marginTop: 8 }}>
+              <p className="muted" style={{ fontSize: "var(--fs-md)", marginTop: 8 }}>
                 {t(
                   "1. Crie um projeto no Google Cloud, ative a Drive API e configure a tela de consentimento. 2. Em Credenciais, crie um ID do cliente OAuth do tipo app para computador. 3. Cole aqui os dois valores.",
                 )}
@@ -299,7 +299,7 @@ export function AbaContas({
                 </div>
               ) : null}
 
-              <p className="muted" style={{ fontSize: 11.5, marginTop: 10 }}>
+              <p className="muted" style={{ fontSize: "var(--fs-sm)", marginTop: 10 }}>
                 {t("Fica salvo em")}{" "}
                 <span className="mono">settings.json</span>
                 {t(
@@ -373,7 +373,7 @@ export function AbaContas({
               flexWrap: "wrap",
             }}
           >
-            <span className="muted" style={{ fontSize: 12.5 }}>
+            <span className="muted" style={{ fontSize: "var(--fs-md)" }}>
               {t("Precisa de ajuda para criar as chaves?")}
             </span>
             <button

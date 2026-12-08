@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import { Activity } from "../views/Activity";
@@ -93,6 +93,8 @@ function montarDashboard(extra: {
   usageErro?: boolean;
   onRefreshUsage?: () => void;
   onPauseFor?: (m: number) => void;
+  onOpenFolders?: () => void;
+  onSyncAll?: () => void;
 }) {
   return render(
     <Dashboard
@@ -104,12 +106,12 @@ function montarDashboard(extra: {
       usageErro={extra.usageErro}
       emails={{}}
       onRefreshUsage={extra.onRefreshUsage ?? (() => {})}
-      onSyncAll={() => {}}
+      onSyncAll={extra.onSyncAll ?? (() => {})}
       onTogglePause={() => {}}
       onPauseFor={extra.onPauseFor ?? (() => {})}
       onAddAccount={() => {}}
       onOpenActivity={() => {}}
-      onOpenFolders={() => {}}
+      onOpenFolders={extra.onOpenFolders ?? (() => {})}
       onSyncProfile={() => {}}
       onDeleteAccount={async () => {}}
     />,
@@ -121,6 +123,61 @@ describe("Dashboard: estado geral e armazenamento", () => {
     montarDashboard({ profiles: [{ ...perfil, lastError: "falhou" }] });
     expect(screen.getByRole("heading", { name: "Uma pasta com erro" })).toBeInTheDocument();
     expect(screen.queryByText("Tudo em dia")).toBeNull();
+  });
+
+  it("erro: o banner usa o tom de erro, não o verde de 'em dia'", () => {
+    const { container } = montarDashboard({ profiles: [{ ...perfil, lastError: "falhou" }] });
+    const hero = container.querySelector(".hero");
+    expect(hero).toHaveClass("error");
+    expect(hero).not.toHaveClass("idle");
+  });
+
+  it("erro: 'Ver o problema' abre Pastas e 'Sincronizar agora' continua disponível", () => {
+    const onOpenFolders = vi.fn();
+    const onSyncAll = vi.fn();
+    montarDashboard({
+      profiles: [{ ...perfil, lastError: "falhou" }],
+      onOpenFolders,
+      onSyncAll,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Ver o problema" }));
+    expect(onOpenFolders).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Sincronizar agora" }));
+    expect(onSyncAll).toHaveBeenCalledTimes(1);
+  });
+
+  it("sem erro e já sincronizada: banner 'idle' e nenhum botão 'Ver o problema'", () => {
+    const { container } = montarDashboard({ profiles: [{ ...perfil, lastSync: 1 }] });
+    expect(container.querySelector(".hero")).toHaveClass("idle");
+    expect(screen.queryByRole("button", { name: "Ver o problema" })).toBeNull();
+  });
+
+  it("pasta que nunca sincronizou: banner neutro 'Aguardando a primeira sincronização'", () => {
+    const { container } = montarDashboard({});
+    expect(container.querySelector(".hero")).not.toHaveClass("idle");
+    expect(screen.getByRole("heading", { name: "Aguardando a primeira sincronização" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Tudo em dia" })).toBeNull();
+  });
+
+  it("sem pastas: 'Nenhuma pasta ainda' em vez de 'Tudo em dia'", () => {
+    montarDashboard({ profiles: [] });
+    expect(screen.getByRole("heading", { name: "Nenhuma pasta ainda" })).toBeInTheDocument();
+  });
+
+  it("rodando sem total conhecido: barra indeterminada, sem '0%'", () => {
+    montarDashboard({ snapshot: { running: true, jobs: 1, bytes: 0, totalBytes: 0 } });
+    const barra = screen.getByRole("progressbar");
+    expect(barra).not.toHaveAttribute("aria-valuenow");
+    expect(barra).toHaveClass("indeterminate");
+    expect(screen.getAllByText("Calculando o total…").length).toBeGreaterThan(0);
+    expect(screen.queryByText("0%")).toBeNull();
+  });
+
+  it("rodando com total conhecido: porcentagem real na barra", () => {
+    montarDashboard({ snapshot: { running: true, jobs: 1, bytes: 50, totalBytes: 200 } });
+    const barra = screen.getByRole("progressbar");
+    expect(barra).toHaveAttribute("aria-valuenow", "25");
+    expect(screen.getByText("25%")).toBeInTheDocument();
   });
 
   it("rodada em preparo (runningProfiles) mostra 'Sincronizando agora'", () => {
@@ -150,6 +207,31 @@ describe("Dashboard: menu 'Pausar por…'", () => {
     abrir();
     expect(screen.getByRole("menu")).toBeInTheDocument();
     fireEvent.mouseDown(document.body);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("teclado: aria-haspopup, foco no 1º item, setas, Esc devolve o foco", () => {
+    montarDashboard({});
+    const gatilho = screen.getByRole("button", { name: "Pausar por tempo" });
+    expect(gatilho).toHaveAttribute("aria-haspopup", "menu");
+    fireEvent.click(gatilho);
+    const itens = screen.getAllByRole("menuitem");
+    expect(itens).toHaveLength(3);
+    expect(document.activeElement).toBe(itens[0]);
+    fireEvent.keyDown(itens[0], { key: "End" });
+    expect(document.activeElement).toBe(itens[2]);
+    fireEvent.keyDown(itens[2], { key: "ArrowDown" });
+    expect(document.activeElement).toBe(itens[0]);
+    fireEvent.keyDown(itens[0], { key: "Escape" });
+    expect(document.activeElement).toBe(gatilho);
+  });
+
+  it("escolher '15 min' pausa por 15 e fecha", () => {
+    const onPauseFor = vi.fn();
+    montarDashboard({ onPauseFor });
+    fireEvent.click(screen.getByRole("button", { name: "Pausar por tempo" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "15 min" }));
+    expect(onPauseFor).toHaveBeenCalledWith(15);
     expect(screen.queryByRole("menu")).toBeNull();
   });
 });
@@ -253,7 +335,7 @@ describe("Conflitos: lixeira e textos", () => {
     vi.spyOn(api, "resolveConflict").mockResolvedValue([]);
     const aviso = vi.fn();
     render(<Conflicts notify={vi.fn()} onTrashChanged={aviso} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Manter a minha" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Manter deste computador" }));
     expect(screen.getAllByText(/lixeira do provedor/).length).toBeGreaterThan(0);
     expect(screen.queryByText(/conflitos-resolvidos/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Resolver" }));
@@ -267,6 +349,71 @@ describe("Conflitos: lixeira e textos", () => {
     await screen.findByText("Nenhum conflito");
     expect(screen.queryByText("Lixeira e versões anteriores")).toBeNull();
     expect(lista).not.toHaveBeenCalled();
+  });
+
+  it("Lixeira: falha na leitura não vira 'Nenhum arquivo' e oferece tentar de novo", async () => {
+    const lista = vi
+      .spyOn(api, "listTrash")
+      .mockRejectedValueOnce(new Error("disco indisponível"))
+      .mockResolvedValue([item] as never);
+    const contagem = vi.fn();
+    render(<Trash notify={vi.fn()} onCountChange={contagem} />);
+    expect(await screen.findByText(/Não foi possível ler a lixeira/)).toBeInTheDocument();
+    expect(screen.queryByText("Nenhum arquivo na lixeira.")).toBeNull();
+    expect(contagem).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Tentar de novo" }));
+    expect(await screen.findByText("velho.txt")).toBeInTheDocument();
+    expect(screen.queryByText(/Não foi possível ler a lixeira/)).toBeNull();
+    expect(lista).toHaveBeenCalledTimes(2);
+  });
+
+  it("Lixeira: falha depois de uma leitura boa mantém a lista na tela", async () => {
+    vi.spyOn(api, "listTrash")
+      .mockResolvedValueOnce([item] as never)
+      .mockRejectedValue(new Error("falhou"));
+    const { rerender } = render(<Trash notify={vi.fn()} onCountChange={vi.fn()} recarregar={0} />);
+    await screen.findByText("velho.txt");
+    rerender(<Trash notify={vi.fn()} onCountChange={vi.fn()} recarregar={1} />);
+    expect(await screen.findByText(/Não foi possível ler a lixeira/)).toBeInTheDocument();
+    expect(screen.getByText("velho.txt")).toBeInTheDocument();
+  });
+
+  it("Lixeira: mostra a pasta de origem e a data completa", async () => {
+    vi.spyOn(api, "listTrash").mockResolvedValue([
+      { ...item, profileId: "p1", deletedAt: new Date(2026, 11, 7, 14, 32).getTime() },
+    ] as never);
+    render(
+      <Trash
+        notify={vi.fn()}
+        onCountChange={vi.fn()}
+        profiles={[{ ...perfil, id: "p1", account: "pessoal", remotePath: "Documentos" }]}
+      />,
+    );
+    const linha = await screen.findByText(/pessoal:Documentos/);
+    expect(linha).toHaveTextContent("07/12/2026");
+    expect(linha).toHaveTextContent("14:32");
+  });
+
+  it("Lixeira: item com mais de 7 dias mostra a data uma vez só", async () => {
+    const antigo = new Date(2026, 10, 28, 22, 52).getTime();
+    vi.spyOn(api, "listTrash").mockResolvedValue([
+      { ...item, deletedAt: Date.now() - 20 * 86_400_000 },
+      { ...item, id: "t9", name: "velho2.txt", deletedAt: antigo },
+    ] as never);
+    render(<Trash notify={vi.fn()} onCountChange={vi.fn()} />);
+    await screen.findByText("velho2.txt");
+    const linhas = screen.getAllByText(/\d{2}\/\d{2}\/\d{4}/);
+    for (const linha of linhas) {
+      expect(linha.textContent!.match(/\d{2}\/\d{2}\/\d{4}/g)).toHaveLength(1);
+    }
+  });
+
+  it("Conflitos: falha na verificação não diz 'Nenhum conflito'", async () => {
+    vi.spyOn(api, "scanConflicts").mockRejectedValue(new Error("rclone ausente"));
+    render(<Conflicts notify={vi.fn()} />);
+    expect(await screen.findByText("Não foi possível verificar os conflitos")).toBeInTheDocument();
+    expect(screen.queryByText("Nenhum conflito")).toBeNull();
+    expect(screen.getByRole("button", { name: "Tentar de novo" })).toBeInTheDocument();
   });
 
   it("restaurar na tela Lixeira atualiza a contagem", async () => {
@@ -309,5 +456,92 @@ describe("AddFolderModal: trocar a conta", () => {
     fireEvent.change(screen.getByLabelText("Conta"), { target: { value: "b" } });
     expect(campo).toHaveValue("");
     await waitFor(() => expect(api.listRemote).toHaveBeenCalledWith("b", ""));
+  });
+});
+
+describe("Conflitos: linguagem para leigos", () => {
+  const conflito = {
+    id: "c1",
+    folder: "Docs",
+    localFolder: "/tmp/docs",
+    baseName: "a.txt",
+    path1: "/tmp/docs/a.txt..path1",
+    path2: "/tmp/docs/a.txt..path2",
+    path1Size: 1,
+    path2Size: 1,
+    path1Modified: null,
+    path2Modified: null,
+  };
+  it("não mostra bisync nem os sufixos ..path1/..path2 fora dos detalhes técnicos", async () => {
+    vi.spyOn(api, "scanConflicts").mockResolvedValue([conflito]);
+    const { container } = render(<Conflicts notify={() => {}} onCount={() => {}} onTrashChanged={() => {}} />);
+    await screen.findByRole("button", { name: "Manter deste computador" });
+    expect(container.textContent).not.toMatch(/bisync/i);
+    const visivel = container.cloneNode(true) as HTMLElement;
+    visivel.querySelectorAll("details").forEach((d) => d.remove());
+    expect(visivel.textContent).not.toMatch(/path1|path2/);
+  });
+
+  it("nenhuma das ações é o botão primário (não empurra a escolha)", async () => {
+    vi.spyOn(api, "scanConflicts").mockResolvedValue([conflito]);
+    const { container } = render(<Conflicts notify={() => {}} onCount={() => {}} onTrashChanged={() => {}} />);
+    await screen.findByRole("button", { name: "Manter deste computador" });
+    expect(container.querySelectorAll(".conflict-foot .btn.primary")).toHaveLength(0);
+  });
+});
+
+describe("Dashboard: sem ruído quando está tudo em dia", () => {
+  const usoPessoal = { account: "pessoal", label: "P", used: 38_400_000_000, total: 100_000_000_000, error: null, stale: false };
+
+  it("ocioso: sem 'Na fila' e sem velocidade/transferido; 'Pastas ativas' fica", () => {
+    montarDashboard({});
+    expect(screen.queryByRole("heading", { name: "Na fila" })).toBeNull();
+    expect(screen.queryByText("Velocidade")).toBeNull();
+    expect(screen.queryByText("Transferido")).toBeNull();
+    expect(screen.getByText("Pastas ativas")).toBeInTheDocument();
+  });
+
+  it("sincronizando: 'Na fila', velocidade e transferido aparecem", () => {
+    montarDashboard({ snapshot: { running: true, jobs: 1 } });
+    expect(screen.getByRole("heading", { name: "Na fila" })).toBeInTheDocument();
+    expect(screen.getByText("Velocidade")).toBeInTheDocument();
+    expect(screen.getByText("Transferido")).toBeInTheDocument();
+  });
+
+  it("Contas e Armazenamento viram um cartão só, com a cota dentro da conta", () => {
+    montarDashboard({ usage: [usoPessoal] as never });
+    expect(screen.queryByRole("heading", { name: "Armazenamento" })).toBeNull();
+    expect(screen.getByRole("heading", { name: "Contas" })).toBeInTheDocument();
+    expect(screen.getByText("38% usado")).toBeInTheDocument();
+  });
+
+  it("conta em dia mostra só um ponto com a dica 'Conectada'; a exceção ganha texto", () => {
+    montarDashboard({});
+    expect(screen.getByRole("img", { name: "Conectada" })).toBeInTheDocument();
+    expect(screen.queryByText("sem pasta")).toBeNull();
+    cleanup();
+    montarDashboard({ profiles: [] });
+    expect(screen.queryByRole("img", { name: "Conectada" })).toBeNull();
+    expect(screen.getByText("sem pasta")).toBeInTheDocument();
+  });
+
+  it("pasta com erro marca a conta com 'atenção'", () => {
+    montarDashboard({ profiles: [{ ...perfil, lastError: "falhou" }] });
+    expect(screen.getByText("atenção")).toBeInTheDocument();
+  });
+});
+
+describe("Dashboard: plural do banner de erro", () => {
+  it("uma pasta com erro: singular; duas: contagem", () => {
+    montarDashboard({ profiles: [{ ...perfil, lastError: "falhou" }] });
+    expect(screen.getByText("Uma pasta com erro")).toBeInTheDocument();
+    cleanup();
+    montarDashboard({
+      profiles: [
+        { ...perfil, id: "a", lastError: "falhou" },
+        { ...perfil, id: "b", lastError: "falhou também" },
+      ],
+    });
+    expect(screen.getByText("2 pastas com erro")).toBeInTheDocument();
   });
 });

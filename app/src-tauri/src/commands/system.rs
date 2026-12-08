@@ -8,7 +8,7 @@ use crate::{
     state::AppState,
 };
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -653,7 +653,10 @@ pub async fn check_update() -> AppResult<Option<UpdateInfo>> {
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or(&[]);
-    let (asset_url, asset_name) = match escolher_asset_da_release(assets) {
+    let inst = instalacao_atual();
+    let comando = comando_de_atualizacao(inst, assets);
+    // Instalação por pacote: sem "Atualizar agora", só o comando (ou o link).
+    let (asset_url, asset_name) = match escolher_asset_da_release(assets, inst) {
         Some((u, n)) => (Some(u), Some(n)),
         None => (None, None),
     };
@@ -662,7 +665,60 @@ pub async fn check_update() -> AppResult<Option<UpdateInfo>> {
         url: url.to_string(),
         asset_url,
         asset_name,
+        comando,
     }))
+}
+
+/// Como o app foi instalado: por gerenciador de pacotes (que o app não deve
+/// atualizar sozinho) ou de outro jeito (AppImage, Flatpak, `.deb`, Windows).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Instalacao {
+    Pacman,
+    Rpm,
+    Outra,
+}
+
+pub(crate) fn instalacao_em(
+    db_pacman: &Path,
+    exe: &Path,
+    tipo: Option<tauri::utils::config::BundleType>,
+) -> Instalacao {
+    use tauri::utils::config::BundleType;
+    if !exe.starts_with("/usr/") {
+        return Instalacao::Outra;
+    }
+    // O binário do pacote Arch vem do `.deb` e se diz "deb": só o banco do
+    // pacman revela a origem.
+    let no_pacman = std::fs::read_dir(db_pacman).is_ok_and(|mut pastas| {
+        pastas.any(|p| p.is_ok_and(|p| p.file_name().to_string_lossy().starts_with("brisasync-")))
+    });
+    if no_pacman {
+        Instalacao::Pacman
+    } else if tipo == Some(BundleType::Rpm) {
+        Instalacao::Rpm
+    } else {
+        Instalacao::Outra
+    }
+}
+
+fn instalacao_atual() -> Instalacao {
+    match std::env::current_exe() {
+        Ok(exe) => instalacao_em(
+            Path::new("/var/lib/pacman/local"),
+            &exe,
+            tauri::utils::platform::bundle_type(),
+        ),
+        Err(_) => Instalacao::Outra,
+    }
+}
+
+pub(crate) fn comando_de_atualizacao(inst: Instalacao, assets: &[Value]) -> Option<String> {
+    let (gerenciador, sufixo) = match inst {
+        Instalacao::Pacman => ("sudo pacman -U", ".pkg.tar.zst"),
+        Instalacao::Rpm => ("sudo dnf install", ".rpm"),
+        Instalacao::Outra => return None,
+    };
+    escolher_asset_por_sufixo(assets, sufixo).map(|(url, _)| format!("{gerenciador} {url}"))
 }
 
 /// Mensagem para uma resposta HTTP de erro da API de releases.
@@ -690,8 +746,10 @@ pub(crate) fn erro_http_da_atualizacao(status: u16) -> AppError {
     )
 }
 
-fn escolher_asset_da_release(assets: &[Value]) -> Option<(String, String)> {
-    let sufixo = if cfg!(target_os = "windows") {
+fn escolher_asset_da_release(assets: &[Value], inst: Instalacao) -> Option<(String, String)> {
+    let sufixo = if inst != Instalacao::Outra {
+        return None;
+    } else if cfg!(target_os = "windows") {
         ".exe"
     } else if std::path::Path::new("/.flatpak-info").exists() {
         return None;
@@ -1072,6 +1130,16 @@ pub async fn install_update(
     file_name: String,
     interromper: Option<bool>,
 ) -> AppResult<String> {
+    // Pacman e rpm: quem atualiza é o gerenciador de pacotes, pelo terminal.
+    if instalacao_atual() != Instalacao::Outra {
+        return Err(AppError::com_codigo(
+            "atualizar_pelo_terminal",
+            crate::idioma::texto(
+                "instalado pelo gerenciador de pacotes: atualize pelo terminal",
+                "installed by the package manager: update from the terminal",
+            ),
+        ));
+    }
     // Como o "Sair" da bandeja: com sincronização em andamento, pergunta antes.
     // No Flatpak o pacote só é aberto no instalador do sistema; o app não
     // reinicia e não há o que interromper.
@@ -1116,12 +1184,26 @@ pub async fn install_update(
                 // substitui o app, e um bisync no meio deixaria trava e listas
                 // pela metade.
                 let anterior = parar_tudo_para_atualizar(&state, false).await?;
-                if let Err(erro) = update.download_and_install(|_, _| {}, || {}).await {
+                let falha = |anterior: &PausaAnterior, erro| {
                     anterior.restaurar(&state);
-                    return Err(AppError::new(crate::idioma::escolhe(
+                    AppError::new(crate::idioma::escolhe(
                         format!("falha ao instalar atualização: {erro}"),
                         format!("failed to install the update: {erro}"),
-                    )));
+                    ))
+                };
+                // Baixa antes de parar o motor: se o download falhar, ele segue intacto.
+                let pacote = match update.download(|_, _| {}, || {}).await {
+                    Ok(pacote) => pacote,
+                    Err(erro) => return Err(falha(&anterior, erro.to_string())),
+                };
+                // No Windows o plugin chama `process::exit` depois de abrir o
+                // instalador, o que pula o `RunEvent::ExitRequested`: sem parar o
+                // rclone aqui, o `rclone.exe` ficaria preso na pasta que o NSIS
+                // precisa sobrescrever. Se a instalação falhar, o motor volta
+                // sozinho no próximo uso (`Rclone::ensure`).
+                state.rclone.stop_gracioso(Duration::from_secs(5)).await;
+                if let Err(erro) = update.install(pacote) {
+                    return Err(falha(&anterior, erro.to_string()));
                 }
                 app.restart();
             }
@@ -1204,6 +1286,8 @@ pub async fn install_update(
     {
         // O instalador fecha o app: as rodadas param antes, não no meio.
         let anterior = parar_tudo_para_atualizar(&state, false).await?;
+        // O rclone.exe preso na pasta de instalação impediria o NSIS de sobrescrevê-lo.
+        state.rclone.stop_gracioso(Duration::from_secs(5)).await;
         std::process::Command::new(&dest).spawn().map_err(|erro| {
             anterior.restaurar(&state);
             AppError::new(crate::idioma::escolhe(
@@ -1446,8 +1530,64 @@ mod testes_verificacao {
 
 #[cfg(test)]
 mod tests {
-    use super::{mascarar, mesclar_segredos, url_do_proxy, validar_ajustes};
+    use super::{
+        comando_de_atualizacao, instalacao_em, mascarar, mesclar_segredos, url_do_proxy,
+        validar_ajustes, Instalacao,
+    };
     use crate::models::Settings;
+    use serde_json::json;
+    use std::path::Path;
+    use tauri::utils::config::BundleType;
+
+    #[test]
+    fn instalacao_por_pacote_reconhecida() {
+        let base = std::env::temp_dir().join(format!("brisasync-inst-{}", std::process::id()));
+        let db = base.join("db");
+        let vazio = base.join("vazio");
+        std::fs::create_dir_all(db.join("brisasync-1.2.0rc1-1")).unwrap();
+        std::fs::create_dir_all(&vazio).unwrap();
+        let exe = Path::new("/usr/bin/brisasync");
+        assert_eq!(
+            instalacao_em(&db, exe, Some(BundleType::Deb)),
+            Instalacao::Pacman
+        );
+        assert_eq!(
+            instalacao_em(&vazio, exe, Some(BundleType::Rpm)),
+            Instalacao::Rpm
+        );
+        assert_eq!(
+            instalacao_em(
+                &db,
+                Path::new("/home/x/BrisaSync.AppImage"),
+                Some(BundleType::AppImage)
+            ),
+            Instalacao::Outra
+        );
+        assert_eq!(
+            instalacao_em(&vazio, exe, Some(BundleType::Deb)),
+            Instalacao::Outra
+        );
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn comando_do_terminal_por_formato() {
+        let assets = json!([
+            {"name":"BrisaSync_1.2.0-rc.4_amd64.deb","browser_download_url":"https://github.com/x/a.deb"},
+            {"name":"BrisaSync-1.2.0-0.rc.4.x86_64.rpm","browser_download_url":"https://github.com/x/b.rpm"},
+            {"name":"brisasync-1.2.0rc4-1-x86_64.pkg.tar.zst","browser_download_url":"https://github.com/x/c.zst"}]);
+        let a = assets.as_array().unwrap();
+        assert_eq!(
+            comando_de_atualizacao(Instalacao::Pacman, a).as_deref(),
+            Some("sudo pacman -U https://github.com/x/c.zst")
+        );
+        assert_eq!(
+            comando_de_atualizacao(Instalacao::Rpm, a).as_deref(),
+            Some("sudo dnf install https://github.com/x/b.rpm")
+        );
+        assert_eq!(comando_de_atualizacao(Instalacao::Outra, a), None);
+        assert_eq!(comando_de_atualizacao(Instalacao::Pacman, &[]), None);
+    }
 
     #[test]
     fn segredos_mascarados() {

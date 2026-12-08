@@ -112,7 +112,7 @@ export function AvancadoDropbox({
       <div className="card-body" style={{ paddingTop: 10 }}>
         <div className="advanced">
           <div>
-            <p className="muted" style={{ fontSize: 12.5 }}>
+            <p className="muted" style={{ fontSize: "var(--fs-md)" }}>
               {t(
                 "O Dropbox aplica o limite de requisições por app. Com um app seu no Dropbox App Console, a cota é só sua — e dá para restringir o acesso a uma única pasta (App folder).",
               )}
@@ -120,12 +120,12 @@ export function AvancadoDropbox({
             <div className="row" style={{ padding: "10px 0", borderBottom: "none" }}>
               <div className="row-text">
                 <div className="row-title">{t("App em uso")}</div>
-                <div className="row-desc mono" style={{ fontSize: 11.5, wordBreak: "break-all" }}>
+                <div className="row-desc mono" style={{ fontSize: "var(--fs-sm)", wordBreak: "break-all" }}>
                   {oauth?.dropboxClientId ?? t("sem app key (app do rclone)")}
                 </div>
               </div>
             </div>
-            <p className="muted" style={{ fontSize: 12.5 }}>
+            <p className="muted" style={{ fontSize: "var(--fs-md)" }}>
               {fonte === "brisasync"
                 ? t(
                     "Este build já usa o app do próprio BrisaSync no Dropbox. Preencha os campos abaixo só se quiser usar um app seu.",
@@ -136,7 +136,7 @@ export function AvancadoDropbox({
                       "Sem app próprio, o login do Dropbox usa o app do rclone. Crie o seu para a cota ser só sua.",
                     )}
             </p>
-            <p className="muted" style={{ fontSize: 12.5, marginTop: 8 }}>
+            <p className="muted" style={{ fontSize: "var(--fs-md)", marginTop: 8 }}>
               {t(
                 "1. Em dropbox.com/developers/apps, crie um app com Scoped access. 2. Em Permissions, marque account_info.read, files.metadata.read e .write, files.content.read e .write. 3. Em Redirect URIs, adicione http://localhost:53682/. 4. Cole aqui o App key e o App secret.",
               )}
@@ -151,7 +151,7 @@ export function AvancadoDropbox({
               </div>
             ) : null}
 
-            <p className="muted" style={{ fontSize: 11.5, marginTop: 10 }}>
+            <p className="muted" style={{ fontSize: "var(--fs-sm)", marginTop: 10 }}>
               {t("Fica salvo em")} <span className="mono">settings.json</span>
               {t(
                 ", neste computador. O app secret de um app instalado não é um cofre: o retorno do login é protegido por PKCE.",
@@ -226,7 +226,7 @@ export function AvancadoDropbox({
             flexWrap: "wrap",
           }}
         >
-          <span className="muted" style={{ fontSize: 12.5 }}>
+          <span className="muted" style={{ fontSize: "var(--fs-md)" }}>
             {t("Precisa de ajuda para criar o app?")}
           </span>
           <button

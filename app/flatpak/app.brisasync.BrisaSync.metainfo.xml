@@ -68,6 +68,18 @@
   </screenshots>
 
   <releases>
+    <release version="1.2.0-rc.4" date="2026-12-07" type="development">
+      <description>
+        <p>Quarta versão candidata (Release Candidate): ajustes pedidos depois da rc.3.</p>
+        <ul>
+          <li>A Lixeira ganhou um item próprio na barra lateral, com a contagem de itens e o atalho 6. Ajustes passa para o atalho 7.</li>
+          <li>Ao conectar uma conta do Dropbox, o app avisa sobre o limite de contas do app no Dropbox e mostra como usar um app próprio.</li>
+          <li>O limite de pedidos por segundo agora vale só para o Google Drive, e o OneDrive, o Dropbox e o Nextcloud deixam de ser freados por ele.</li>
+          <li>Quem instalou pelo pacman (Arch) ou pelo rpm agora recebe o comando para atualizar pelo terminal, no lugar do botão Atualizar agora.</li>
+          <li>Nas instalações com atualização automática, o motor de sincronização para antes de a nova versão ser instalada.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.2.0-rc.3" date="2026-12-06" type="development">
       <description>
         <p>Terceira versão candidata (Release Candidate): correções de mais duas auditorias independentes, com foco em não perder nem sobrescrever arquivos.</p>

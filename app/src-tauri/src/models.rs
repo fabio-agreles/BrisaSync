@@ -25,6 +25,11 @@ pub struct Profile {
     pub last_sync: Option<u64>,
     #[serde(default)]
     pub last_error: Option<String>,
+    /// Causa estável de `last_error` (`texto::codigo_do_erro`), para a tela
+    /// escolher a mensagem e a ação sem ler o texto. `None` em erros gravados
+    /// por versões anteriores ou sem causa conhecida.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error_code: Option<String>,
     #[serde(default)]
     pub last_bytes: u64,
     #[serde(default)]
@@ -192,6 +197,8 @@ pub struct UpdateInfo {
     pub asset_url: Option<String>,
     /// Nome do arquivo do pacote compatível.
     pub asset_name: Option<String>,
+    /// Comando de terminal, quando o app veio de um gerenciador de pacotes.
+    pub comando: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -41,7 +41,8 @@ type IconName =
   | "dropbox"
   | "nextcloud"
   | "heart"
-  | "copy";
+  | "copy"
+  | "filter";
 
 const STROKE: Record<IconName, string[]> = {
   dashboard: [
@@ -83,6 +84,7 @@ const STROKE: Record<IconName, string[]> = {
   zap: ["M13 2 3 14h7l-1 8 11-13h-7z"],
   command: ["M9 6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3z"],
   file: ["M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z", "M14 2v6h6"],
+  filter: ["M3 5h18", "M6 12h12", "M10 19h4"],
   more: ["M5 12h.01", "M12 12h.01", "M19 12h.01"],
   external: ["M14 3h7v7", "M21 3l-9 9", "M19 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"],
   info: ["M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z", "M12 16v-5", "M12 8h.01"],

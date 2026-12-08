@@ -116,7 +116,6 @@ const EN: Record<string, string> = {
   Lixeira: "Trash",
   "Restaure ou apague de vez o que foi descartado": "Restore or permanently delete what was discarded",
   "Visão geral": "Overview",
-  Navegação: "Navigation",
   Buscar: "Search",
   "Buscar ações": "Search actions",
   "Buscar ações…": "Search actions…",
@@ -157,20 +156,19 @@ const EN: Record<string, string> = {
   "Ocorreu um erro inesperado na interface. Você pode recarregar a janela para continuar.":
     "An unexpected interface error occurred. You can reload the window to continue.",
   "Recarregar": "Reload",
-  "rclone conectado": "rclone connected",
   "Motor indisponível": "Engine unavailable",
-  "versão desconhecida": "unknown version",
-  "Instale o rclone para sincronizar de verdade.":
-    "Install rclone to sync for real.",
+  "Reinstale o BrisaSync. Se continuar, instale o rclone.":
+    "Reinstall BrisaSync. If it continues, install rclone.",
   "Sincroniza na bandeja": "Keeps syncing in the tray",
   "Fechar a janela não interrompe as pastas.":
     "Closing the window does not stop the folders.",
   "Modo demonstração": "Demo mode",
-  "Dados simulados, sem rclone nem contas reais.":
-    "Simulated data, no rclone and no real accounts.",
+  "Dados simulados, sem contas reais.": "Simulated data, no real accounts.",
   "sincronização simples": "simple syncing",
   "Tudo em dia": "All up to date",
   "Uma pasta com erro": "A folder has an error",
+  "{n} pastas com erro": "{n} folders have errors",
+  "Ver o problema": "See the problem",
   Pausado: "Paused",
   "Sincronizando 1 tarefa": "Syncing 1 job",
   "Sincronizando {n} tarefas": "Syncing {n} jobs",
@@ -291,6 +289,50 @@ const EN: Record<string, string> = {
   "{n} pastas": "{n} folders",
   "atenção": "attention",
   "conectada": "connected",
+  "Conectada": "Connected",
+  "Progresso da sincronização": "Sync progress",
+  "Calculando o total…": "Calculating total…",
+  "Não foi possível ler a lixeira.": "Could not read the trash.",
+  "Não foi possível verificar os conflitos": "Could not check for conflicts",
+  "Nada foi alterado. Tente de novo em instantes.": "Nothing was changed. Try again in a moment.",
+  "Nenhuma pasta": "No folders",
+  "Nenhuma pasta ativa": "No active folders",
+  "Aguardando a 1ª sincronização": "Waiting for the 1st sync",
+  "Aguardando a primeira sincronização": "Waiting for the first sync",
+  "Ative uma pasta em Pastas para sincronizar.": "Turn on a folder in Folders to sync.",
+  "Ela começa na próxima rodada, ou toque em Sincronizar agora.": "It starts on the next run, or tap Sync now.",
+  "Remova as pastas desta conta, depois remova a conta em Visão geral → Contas e conecte de novo.": "Remove the folders that use this account, then remove the account in Overview → Accounts and connect it again.",
+  "Pasta protegida pelo OneDrive": "Folder protected by OneDrive",
+  "Exclua essa pasta na sincronização seletiva ou sincronize uma subpasta específica.": "Exclude that folder in selective sync or sync a specific subfolder.",
+  "Conta OneDrive incompleta": "Incomplete OneDrive account",
+  "O BrisaSync tenta completar sozinho. Se voltar, remova a conta em Visão geral → Contas e conecte de novo.": "BrisaSync tries to complete it on its own. If it comes back, remove the account in Overview → Accounts and connect it again.",
+  "O motor parou no meio da sincronização": "The engine stopped mid-sync",
+  "Tente de novo. Se repetir, reinicie o BrisaSync.": "Try again. If it repeats, restart BrisaSync.",
+  "Confira a internet. O BrisaSync tenta de novo na próxima rodada automática.": "Check your internet. BrisaSync tries again on the next automatic run.",
+  "Confira a internet e toque em tentar de novo.": "Check your internet and try again.",
+  "Aguarde alguns minutos e toque em tentar de novo.": "Wait a few minutes and try again.",
+  "Ir para Contas": "Go to Accounts",
+  "{erro} — Abrir Contas ({pasta})": "{erro} — Open Accounts ({pasta})",
+  // Texto da atividade de demonstração (modo `npm run dev`); no app real o
+  // backend já grava a frase no idioma da hora.
+  "pessoal:Projetos está em dia": "pessoal:Projetos is up to date",
+  "Relatório final.docx tem duas versões": "Relatório final.docx has two versions",
+  "trabalho:Documentos · cota da conta excedida": "trabalho:Documentos · account quota exceeded",
+  "Autorização expirada": "Authorization expired",
+  "Sem conexão com a nuvem": "No connection to the cloud",
+  "Sem espaço": "Out of space",
+  "Libere espaço na nuvem ou neste computador e tente de novo.": "Free up space in the cloud or on this computer and try again.",
+  "O provedor pediu uma pausa": "The provider asked for a pause",
+  "Aguarde alguns minutos. A próxima sincronização continua de onde parou.": "Wait a few minutes. The next sync picks up where it left off.",
+  "Sem permissão": "No permission",
+  "Confira se o BrisaSync pode ler e gravar nesta pasta.": "Check that BrisaSync can read and write this folder.",
+  "Pasta não encontrada": "Folder not found",
+  "A pasta pode ter sido apagada ou renomeada. Remova o par e adicione de novo.": "The folder may have been deleted or renamed. Remove the pair and add it again.",
+  "Uma execução anterior não terminou": "A previous run did not finish",
+  "Tente de novo: a trava é removida na próxima sincronização.": "Try again: the lock is removed on the next sync.",
+  "Precisa refazer a comparação": "Needs a fresh comparison",
+  "Ressincronizar aceita o estado atual das duas pastas.": "Resync accepts the current state of both folders.",
+  "{erro} — Tentar de novo em {pasta}": "{erro} — Try again on {pasta}",
   "sem pasta": "no folder",
   "Remover conta": "Remove account",
   "Remover a conta {nome}": "Remove account {nome}",
@@ -298,7 +340,6 @@ const EN: Record<string, string> = {
   "Conecte Google Drive, OneDrive, Dropbox ou Nextcloud para começar.":
     "Connect Google Drive, OneDrive, Dropbox, or Nextcloud to get started.",
   "Armazenamento": "Storage",
-  "Conecte uma conta para ver a cota.": "Connect an account to see the quota.",
   "Lendo a cota…": "Reading the quota…",
   "não consegui ler agora": "could not read it now",
   "lendo…": "reading…",
@@ -330,8 +371,8 @@ const EN: Record<string, string> = {
   "Senha de aplicativo": "App password",
   "Gere uma senha de aplicativo em Segurança nas configurações da sua conta Nextcloud.":
     "Generate an app password under Security in your Nextcloud account settings.",
-  "É o nome que aparece no BrisaSync e no rclone. Pode ser qualquer apelido.":
-    "This is the name shown in BrisaSync and in rclone. Any nickname works.",
+  "É o nome que aparece no BrisaSync. Pode ser qualquer apelido.":
+    "This is the name shown in BrisaSync. Any nickname works.",
   "A autorização acontece no navegador. O BrisaSync nunca vê sua senha.":
     "Authorization happens in your browser. BrisaSync never sees your password.",
   "Aguardando a autorização no navegador — {tempo} de {prazo}.":
@@ -386,15 +427,12 @@ const EN: Record<string, string> = {
   "sincronizando": "syncing",
   "em dia · {tempo}": "up to date · {tempo}",
   "Abrir pasta local": "Open local folder",
-  "Abrir {caminho}": "Open {caminho}",
   "Desativar": "Disable",
   "Ativar": "Enable",
   "Desativar pasta": "Disable folder",
   "Ativar pasta": "Enable folder",
-  "Remover {pasta}": "Remove {pasta}",
-  "O modo": "The",
-  "compara os dois lados e propaga as mudanças. Ao alterar caminhos, a próxima execução faz uma ressincronização completa.":
-    "mode compares both sides and propagates changes. When you change paths, the next run does a full resync.",
+  "As mudanças dos dois lados são propagadas. Ao alterar caminhos, a próxima sincronização refaz a comparação completa.":
+    "Changes on both sides are propagated. When you change paths, the next sync redoes the full comparison.",
   "Remover pasta?": "Remove folder?",
   "Rede": "Network",
   "Proxy": "Proxy",
@@ -422,6 +460,7 @@ const EN: Record<string, string> = {
     "will not be deleted or uploaded. Only the sync pair is removed from BrisaSync.",
   "Sincronização seletiva": "Selective sync",
   "Escolher subpastas": "Choose subfolders",
+  "Mais ações de {pasta}": "More actions for {pasta}",
   "{n} subpasta ignorada": "{n} subfolder excluded",
   "{n} subpastas ignoradas": "{n} subfolders excluded",
   "Desmarque as subpastas que não devem ser baixadas para este computador.":
@@ -473,6 +512,11 @@ const EN: Record<string, string> = {
   "Baixar para o computador": "Download to this computer",
   "Baixar arquivo": "Download file",
   "Copiar caminho": "Copy path",
+  "Copiar comando": "Copy command",
+  "Comando copiado.": "Command copied.",
+  "Não foi possível copiar o comando.": "Could not copy the command.",
+  "Instalado pelo gerenciador de pacotes: atualize pelo terminal com o comando abaixo.":
+    "Installed through the package manager: update from the terminal with the command below.",
   "Enviar e baixar arquivos avulsos não substitui uma pasta de sincronização: para manter tudo igual nos dois lados, crie um par em":
     "Uploading and downloading individual files is no substitute for a sync folder: to keep both sides identical, create a pair in",
   "Voltar um nível": "Go up one level",
@@ -512,8 +556,9 @@ const EN: Record<string, string> = {
 
   // ---- conflitos --------------------------------------------------------
   "Conflitos de sincronização": "Sync conflicts",
-  "O bisync guarda as duas versões com os sufixos": "bisync keeps both versions with the suffixes",
-  e: "and",
+  "O mesmo arquivo mudou nos dois lados. As duas versões foram guardadas: escolha qual fica.":
+    "The same file changed on both sides. Both versions were kept: choose which one stays.",
+  "Detalhes técnicos": "Technical details",
   "Verificar de novo": "Check again",
   "Verificando…": "Checking…",
   "Nenhum conflito": "No conflicts",
@@ -524,13 +569,13 @@ const EN: Record<string, string> = {
   "versão não encontrada": "version not found",
   "Abrir pasta": "Open folder",
   "Manter da nuvem": "Keep the cloud version",
-  "Manter a minha": "Keep mine",
+  "Manter deste computador": "Keep this computer's version",
   "Manter as duas": "Keep both",
   "Manter a versão da nuvem?": "Keep the cloud version?",
   "Manter a versão deste computador?": "Keep this computer's version?",
   "Manter as duas versões?": "Keep both versions?",
-  "As duas cópias continuam na pasta, renomeadas com “(nuvem)” e “(local)”. O próximo bisync envia o resultado para a nuvem.":
-    "Both copies stay in the folder, renamed with “(nuvem)” and “(local)”. The next bisync sends the result to the cloud.",
+  "As duas cópias continuam na pasta, renomeadas com “(nuvem)” e “(local)”. A próxima sincronização envia o resultado para a nuvem.":
+    "Both copies stay in the folder, renamed with “(nuvem)” and “(local)”. The next sync sends the result to the cloud.",
   "Resolver": "Resolve",
 
   // ---- ajustes ----------------------------------------------------------
