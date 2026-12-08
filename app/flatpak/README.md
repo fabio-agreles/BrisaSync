@@ -38,8 +38,7 @@ Instalar por caminho (`flatpak install --user ./flatpak-repo app.brisasync.Brisa
 também funciona, mas o remoto `brisasync-origin` deixa `flatpak update` enxergar os
 commits novos.
 
-Antes de enviar mudanças, o lint local (o mesmo que o CI roda em
-`.github/workflows/flatpak-lint.yml`):
+Antes de enviar mudanças, rode o lint local (ele não está no CI):
 
 ```bash
 cd app && scripts/check-flatpak.sh
@@ -250,8 +249,9 @@ normalmente.
 
 ## Situação para o Flathub
 
-O texto de submissão (descrição, justificativa das permissões e a nota sobre o
-projeto OAuth) está em [`docs/flathub-pr.md`](../../docs/flathub-pr.md).
+O texto de submissão ainda não tem arquivo próprio: a justificativa das
+permissões está abaixo, e a nota sobre o projeto OAuth, em *Credenciais OAuth
+próprias* (acima) e em *Pendências conhecidas*.
 
 | Requisito | Situação |
 | --- | --- |
@@ -259,25 +259,20 @@ projeto OAuth) está em [`docs/flathub-pr.md`](../../docs/flathub-pr.md).
 | Metainfo completo (`developer`, `url`, screenshots, `releases`) | ✅ `appstreamcli validate` limpo (só o aviso pedante de maiúsculas no ID) |
 | `.desktop` válido, uma categoria principal | ✅ `desktop-file-validate` sem avisos |
 | Capturas de tela 4:3 em 2x | ✅ 2480×1800, geradas por `app/scripts/capture-previews.mjs` |
-| Lint automático no CI | ✅ `app/scripts/check-flatpak.sh` em `.github/workflows/flatpak-lint.yml` |
+| Lint do manifesto e do metainfo | ⚠️ `app/scripts/check-flatpak.sh` roda localmente; não está nos workflows do CI |
 | Ícones | ✅ 32, 64, 128 e 256 px em `hicolor`, com o nome igual ao app-id |
 | Licença | ✅ MIT no `project_license`, `LICENSE` instalada em `/app/share/licenses` |
 | `--filesystem=home` justificado | ⚠️ ver abaixo |
 | `aarch64` | ⚠️ não testado (sem máquina ARM aqui) |
-| Repositório público com as URLs do metainfo | ⚠️ `github.com/fabio-agreles/BrisaSync` existe, mas está **privado** por ora: as URLs e as capturas respondem 404 para quem não tem acesso |
+| Repositório público com as URLs do metainfo | ✅ `github.com/fabio-agreles/BrisaSync` |
 
 ### O que falta antes de abrir o PR no Flathub
 
-1. **Repositório público**: enquanto `github.com/fabio-agreles/BrisaSync` estiver
-   privado, `<url type="homepage">`, `bugtracker`, `vcs-browser` e as seis capturas
-   dão 404 para a revisão. Basta `gh repo edit fabio-agreles/BrisaSync --visibility
-   public` antes de abrir o PR (a AppStream local valida igual, então o lint não
-   acusa nada).
-2. **`aarch64`**: as fontes são independentes de arquitetura (zips do
+1. **`aarch64`**: as fontes são independentes de arquitetura (zips do
    `proxy.golang.org`, crates e tarballs npm são universais), então o build deve
    passar; se falhar, o `flathub.json` com `"only-arches": ["x86_64"]` resolve
    temporariamente.
-3. **PR** em `flathub/flathub` com o manifesto na raiz, o `shared-modules` como
+2. **PR** em `flathub/flathub` com o manifesto na raiz, o `shared-modules` como
    submódulo e o texto de justificativa abaixo.
 
 ### Justificativa de `--filesystem=home`

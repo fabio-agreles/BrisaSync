@@ -18,7 +18,7 @@ Sincronização bidirecional entre pastas deste computador e **Google Drive**, *
 - **Pastas que não podem ser sincronizadas**: a raiz (`/` ou `C:\`), a pasta pessoal inteira, a pasta de dados do app e as pastas de configuração e cache do rclone (ou qualquer pasta que contenha ou esteja dentro delas) são recusadas como pasta local. Se uma pasta local que já tinha sincronizado desaparecer (por exemplo, um disco desconectado), o app avisa e não baixa nada.
 - **Proxy**: defina um proxy `http://` ou `https://` em Ajustes → Sincronização → Rede, ou deixe vazio para usar o do sistema (`HTTP_PROXY`). Vale para a sincronização, a checagem da nuvem, o login e as atualizações; o relatório de diagnóstico esconde a senha.
 - **Integração com o sistema**: bandeja com velocidade e progresso ao vivo, iniciar com o sistema, notificações nativas, limites de banda, regras de ignorar, tema claro/escuro, atualizador integrado e relatório de diagnóstico sem segredos.
-- **Português e inglês**, trocados em Ajustes → Geral → Idioma (sem reiniciar), sem telemetria: nada sai do computador além do tráfego direto para o provedor escolhido.
+- **Português e inglês**, trocados em Ajustes → Geral → Idioma (sem reiniciar), sem telemetria. Além do tráfego direto para o provedor escolhido, o app só consulta `api.github.com` para saber a última versão (ao abrir e uma vez por dia, sem arquivos nem dados da conta) e baixa a atualização do GitHub quando você manda instalar. A consulta automática desliga em Ajustes → Sobre → "Procurar atualizações sozinho".
 - **Doações opcionais via Pix** em Ajustes, para quem quiser ajudar a manter o projeto — com QR code e "copia e cola". Nada do app depende disso.
 
 ## Instalar
@@ -28,8 +28,8 @@ Baixe em [Releases](https://github.com/fabio-agreles/BrisaSync/releases/latest):
 | Pacote | Para |
 | --- | --- |
 | `BrisaSync_x.y.z_amd64.deb` | Debian, Ubuntu, Mint — `sudo apt install ./*.deb` |
-| `BrisaSync-x.y.z-1.x86_64.rpm` | Fedora, RHEL, openSUSE — `sudo dnf install ./*.rpm` |
-| `brisasync-x.y.zrcN-1-x86_64.pkg.tar.zst` | Arch, Manjaro, EndeavourOS — `sudo pacman -U ./*.pkg.tar.zst`, ou monte você mesmo com o [`PKGBUILD`](packaging/arch/PKGBUILD) (`makepkg -si`) |
+| `BrisaSync-x.y.z-*.x86_64.rpm` | Fedora, RHEL, openSUSE — `sudo dnf install ./*.rpm` |
+| `brisasync-*-x86_64.pkg.tar.zst` | Arch, Manjaro, EndeavourOS — `sudo pacman -U ./*.pkg.tar.zst`, ou monte você mesmo com o [`PKGBUILD`](packaging/arch/PKGBUILD) (`makepkg -si`) |
 | `BrisaSync_x.y.z_amd64.AppImage` | Qualquer Linux, sem instalar (usa o WebKitGTK do sistema) |
 | `BrisaSync-vx.y.z-x86_64.flatpak` | Flatpak (`app.brisasync.BrisaSync`), isolado |
 | `BrisaSync_x.y.z_x64-setup.exe` | Windows 10/11 (instalador NSIS, sem assinatura digital) |
@@ -46,6 +46,6 @@ O rclone vai dentro de todos os pacotes: não é preciso instalá-lo separadamen
 
 ## Estado
 
-Funciona em Linux (Flatpak, `.deb`, `.rpm`, pacote Arch, AppImage) e Windows. Versão atual: **1.2.0-rc.3** (versão candidata). Limitações conhecidas: os pacotes não são assinados (o SmartScreen avisa no Windows), o AppImage não embute o WebKitGTK, e o projeto OAuth padrão do Google ainda não é verificado (teto de 100 contas — você pode usar suas próprias credenciais do Google Cloud em Ajustes → Avançado).
+Funciona em Linux (Flatpak, `.deb`, `.rpm`, pacote Arch, AppImage) e Windows. Versão atual: **1.2.0-rc.5** (versão candidata). Limitações conhecidas: os pacotes não são assinados (o SmartScreen avisa no Windows), o AppImage não embute o WebKitGTK, e o projeto OAuth padrão do Google ainda não é verificado (teto de 100 contas — você pode usar suas próprias credenciais do Google Cloud em Ajustes → Avançado).
 
 Licença: [MIT](LICENSE).

@@ -7,8 +7,9 @@
 > engine: accounts via OAuth, folder pairs, live progress, per-file activity,
 > conflict resolution, storage quota, tray icon, autostart, bandwidth limits,
 > ignore rules and light/dark themes — in Portuguese and English, with no
-> telemetry and no server. It ships as `.deb`, AppImage, Flatpak, a Windows
-> installer and a portable zip, all with rclone inside.
+> telemetry and no server (only an update check on GitHub, which can be turned
+> off). It ships as `.deb`, `.rpm`, an Arch package, AppImage, Flatpak and a
+> Windows installer, all with rclone inside.
 > Start at the [main README](../README.md) (English), the
 > [project site](https://brisasync.com.br/) and the
 > [releases](https://github.com/fabio-agreles/BrisaSync/releases/latest).
@@ -27,7 +28,7 @@ o rclone embutido.
 
 | Área | Estado |
 | --- | --- |
-| UI (7 telas, tema claro/escuro, Ctrl+K, atalhos 1–7) | ✅ |
+| UI (7 telas, tema claro/escuro, Ctrl+K, atalhos Alt+1 a Alt+7) | ✅ |
 | Motor de sync com rclone (`sync/bisync`, jobs assíncronos) | ✅ |
 | Contas Google Drive/OneDrive via OAuth | ✅ (autorização no navegador; no Google quem recebe o retorno é o próprio app) |
 | Progresso ao vivo, pausar/retomar, sincronizar agora | ✅ |
@@ -133,17 +134,19 @@ usa o backend Rust (`src-tauri/`). A UI escolhe automaticamente.
 
 ## Pacotes gerados
 
-| Pacote | Arquivo | Tamanho | rclone |
-| --- | --- | --- | --- |
-| `.deb` | Release `v1.2.0-rc.1`, `BrisaSync_1.2.0-rc.1_amd64.deb` | 34,2 MB | embutido em `/usr/lib/BrisaSync/rclone` |
-| `.rpm` | Release `v1.2.0-rc.1`, `BrisaSync-1.2.0-0.rc.1.x86_64.rpm` | 34,2 MB | embutido em `/usr/lib/BrisaSync/rclone` |
-| Arch | `packaging/arch/PKGBUILD` (repackaging do `.deb` do release `v1.2.0-rc.1`) → `brisasync-1.2.0rc1-1-x86_64.pkg.tar.zst` | 26,5 MB | embutido em `/usr/lib/BrisaSync/rclone` |
-| AppImage | Release `v1.2.0-rc.1`, `BrisaSync_1.2.0-rc.1_amd64.AppImage` | 109,1 MB | embutido em `usr/lib/BrisaSync/rclone` |
-| Flatpak | Release `v1.2.0-rc.1`, `BrisaSync-v1.2.0-rc.1-x86_64.flatpak` (bundle) | 24,1 MB | compilado em `/app/bin/rclone` |
-| Windows (portátil) | `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/windows-portatil/BrisaSync-<versão>-windows-x64.zip` (local) | ~30 MB | `rclone.exe` ao lado do `BrisaSync.exe` |
-| Windows (instalador) | Release `v1.2.0-rc.1`, `BrisaSync_1.2.0-rc.1_x64-setup.exe` | 23,6 MB | `resources/rclone.exe` dentro do NSIS |
+Nomes com a versão `x.y.z` da tag (em pré-release, por exemplo `1.2.0-rc.5`):
 
-Os pacotes do Linux também saem no CI, na página de Releases do repositório — o
+| Pacote | Arquivo | rclone |
+| --- | --- | --- |
+| `.deb` | Release, `BrisaSync_x.y.z_amd64.deb` | embutido em `/usr/lib/BrisaSync/rclone` |
+| `.rpm` | Release, `BrisaSync-x.y.z-1.x86_64.rpm` (pré-release: `BrisaSync-1.2.0-0.rc.5.x86_64.rpm`) | embutido em `/usr/lib/BrisaSync/rclone` |
+| Arch | Release, `brisasync-<pkgver>-1-x86_64.pkg.tar.zst` (pré-release: `pkgver` sem hífen, como `1.2.0rc5`), montado por `.github/workflows/arch-package.yml` a partir do `.deb` e do `packaging/arch/PKGBUILD` | embutido em `/usr/lib/BrisaSync/rclone` |
+| AppImage | Release, `BrisaSync_x.y.z_amd64.AppImage` | embutido em `usr/lib/BrisaSync/rclone` |
+| Flatpak | Release, `BrisaSync-vx.y.z-x86_64.flatpak` (bundle) | compilado em `/app/bin/rclone` |
+| Windows (instalador) | Release, `BrisaSync_x.y.z_x64-setup.exe` | `resources/rclone.exe` dentro do NSIS |
+| Windows (portátil) | só local: `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/windows-portatil/BrisaSync-<versão>-windows-x64.zip` | `rclone.exe` ao lado do `BrisaSync.exe` |
+
+Todos os pacotes da Release, menos o portátil, saem do `.github/workflows/release.yml` a cada tag `v*` — o
 `.deb` de lá passa por `scripts/fix-deb.sh` e leva `LICENSE` em
 `/usr/share/doc/brisasync/copyright`, ícones 32/128/256/512 e um `.desktop` com
 `Categories=Network;FileTransfer;`. O AppImage do CI sai menor (102,8 MB) porque o
@@ -180,7 +183,7 @@ aplica só a correção, sem reconstruir).
 Instalar o pacote:
 
 ```bash
-sudo dpkg -i src-tauri/target/release/bundle/deb/BrisaSync_1.2.0-rc.1_amd64.deb
+sudo dpkg -i src-tauri/target/release/bundle/deb/BrisaSync_*_amd64.deb
 # se faltar alguma dependência:
 sudo apt -f install
 ```
@@ -189,10 +192,9 @@ Flatpak: veja [`flatpak/README.md`](flatpak/README.md).
 
 ### Flatpak: publicar na Release
 
-O Flatpak **não** é construído pelo CI (o job teria de baixar o runtime
-`org.gnome.Platform` e o SDK, ~1 GB, e ficaria lento e sujeito a estouro de
-memória). Ele sai da máquina de desenvolvimento e é anexado à Release à parte —
-por isso é fácil de esquecer e a página de download fica sem ele:
+O job `flatpak` do `.github/workflows/release.yml` constrói o bundle e o anexa à
+Release depois do job `build`. Se ele falhar, ou para refazer o anexo de uma
+Release já publicada, o Flatpak pode sair da máquina de desenvolvimento:
 
 ```bash
 cd app
@@ -200,10 +202,10 @@ scripts/publicar-flatpak.sh v1.2.2     # builda (com o par do .env.oauth) e anex
 ```
 
 O script confere do lado do servidor se o anexo apareceu antes de dizer que deu
-certo. Sem isso, a Release tem `.deb`, AppImage e `.exe`, mas não o `.flatpak`.
+certo.
 
-O **portátil do Windows** (`BrisaSync-<versão>-windows-x64.zip`) tem o mesmo problema e
-a mesma saída: o job do CI no `windows-latest` gera só o instalador NSIS, então o
+O **portátil do Windows** (`BrisaSync-<versão>-windows-x64.zip`) não sai no CI: o
+job no `windows-latest` gera só o instalador NSIS. Se quiser publicá-lo, o
 zip sai de `scripts/build-windows.sh` (cargo-xwin) e é anexado à parte:
 
 ```bash
@@ -255,8 +257,8 @@ O que muda no código por causa do Windows:
   faltar), instalação por usuário e idiomas pt-BR/en.
 
 **O instalador NSIS não sai do Linux**: o bundler chama `makensis.exe`. Até rodar
-num Windows — ou no workflow `.github/workflows/pacotes.yml`, que monta `.deb`,
-AppImage e o `-setup.exe` —, o que existe é o pacote portátil.
+num Windows — como no job `windows-latest` do `.github/workflows/release.yml`,
+que monta o `-setup.exe` —, o que sai daqui é o pacote portátil.
 
 O `.exe` não é assinado: na primeira execução o SmartScreen mostra “O Windows
 protegeu o computador” e esconde o botão *Executar* atrás de *Mais informações*.
@@ -284,10 +286,11 @@ pendências (`$HOME` apenas, `aarch64`, metainfo), veja
 
 ## Como usar
 
-1. **Conectar conta** → escolha Google Drive ou OneDrive. No Google o próprio app
-   abre o navegador e recebe o retorno (`127.0.0.1`), mostrando a página
-   "BrisaSync · Conta conectada" no fim; no OneDrive quem conduz é o rclone.
-   Nomeie a conta como quiser.
+1. **Conectar conta** → escolha Google Drive, OneDrive, Dropbox ou Nextcloud. No
+   Google, no OneDrive e no Dropbox (quando há credenciais do BrisaSync ou próprias) o próprio
+   app abre o navegador e recebe o retorno local, mostrando a página
+   "BrisaSync · Conta conectada" no fim; no Nextcloud você informa o servidor, o
+   usuário e uma senha de aplicativo. Nomeie a conta como quiser.
 2. **Adicionar pasta** → escolha a conta, navegue pelas pastas da nuvem na lista
    (dá para digitar o caminho também; vazio = raiz) e a pasta local. O app cria a
    pasta local e inicia um `bisync` com `--resync`.
@@ -313,10 +316,13 @@ pendências (`$HOME` apenas, `aarch64`, metainfo), veja
 React + TypeScript (src/)
   ↕ invoke/listen (Tauri IPC)
 Rust (src-tauri/src/)
-  ├─ commands.rs   contas, perfis, sync, conflitos, ajustes
+  ├─ commands/     contas, perfis, sync, arquivos, conflitos, lixeira, ajustes
   ├─ login_google.rs  autorização do Google: laço local, página de retorno, token
   ├─ login_microsoft.rs  o mesmo para o OneDrive (Entra, cliente público)
-  ├─ monitor.rs    observa jobs e grava atividade
+  ├─ login_dropbox.rs  o mesmo para o Dropbox
+  ├─ login_comum.rs  peças comuns dos logins (PKCE, state, retorno local)
+  ├─ atualizacao.rs  procura versão nova ao abrir e uma vez por dia
+  ├─ monitor/      observa jobs e grava atividade
   ├─ rclone.rs     sobe/gerencia `rclone rcd` em porta loopback
   └─ state.rs      perfis, atividade e ajustes em JSON
   ↕ HTTP JSON local (127.0.0.1)
@@ -329,9 +335,15 @@ Cada pasta é um par `conta:caminho ←→ pasta local`. O app usa `sync/bisync`
 
 ## Onde ficam os dados
 
-- Perfis, atividade e ajustes: `~/.config/app.brisasync.BrisaSync/`.
-- Cópias descartadas ao resolver conflitos: `~/.config/app.brisasync.BrisaSync/conflitos-resolvidos/`.
+- Perfis, atividade e ajustes: `~/.config/app.brisasync.BrisaSync/` (Flatpak:
+  `~/.var/app/app.brisasync.BrisaSync/config/app.brisasync.BrisaSync/`; Windows:
+  `%APPDATA%\app.brisasync.BrisaSync`).
+- Lixeira local (substituídos e apagados no computador, 30 dias):
+  `<pasta de dados>/lixeira/<id da pasta>`; versões descartadas em conflitos em
+  `<pasta de dados>/lixeira/conflitos/`.
+- Lixeira na nuvem: `.brisasync-lixeira/<id da pasta>` na própria conta, 30 dias.
 - Credenciais das contas: configuração padrão do rclone (`~/.config/rclone/rclone.conf`).
+  A senha de aplicativo do Nextcloud fica só obscurecida (reversível).
 - Nenhum dado vai para servidores do BrisaSync.
 
 ## Segurança e limites conscientes
@@ -416,8 +428,9 @@ mundo que instala já usa uma cota do aplicativo, sem criar projeto nenhum. O pa
 entra pelas variáveis `BRISASYNC_GOOGLE_CLIENT_ID`/`BRISASYNC_GOOGLE_CLIENT_SECRET` na
 compilação (ou em tempo de execução, sem recompilar) e a precedência é
 **usuário > BrisaSync > rclone** — Ajustes → Avançado mostra qual está em vigor e o
-`client_id` em uso. Para criar o projeto e embutir o par:
-[`docs/oauth-google.md`](../docs/oauth-google.md) e `scripts/oauth-google.sh`.
+`client_id` em uso. Para criar o projeto e embutir o par: `scripts/oauth-google.sh`
+(sem argumentos, mostra o passo a passo do console). Para quem usa credenciais
+próprias, o guia é <https://brisasync.com.br/guia-oauth.html>.
 
 Ressalva do Google: projeto no modo *Testing* expira a autorização em **7 dias**;
 publicar o app (Audience → Publish) evita reautorizar toda semana, ao custo da
@@ -725,16 +738,17 @@ MIT — veja [`LICENSE`](../LICENSE). O rclone embutido nos pacotes também é M
 (`/app/share/licenses/app.brisasync.BrisaSync/LICENSE`) e no pacote portátil do Windows.
 
 O código-fonte está versionado em git na raiz do projeto
-(<https://github.com/fabio-agreles/BrisaSync>, privado por enquanto); `app/` é o aplicativo, `flatpak-repo/` e
-`builddir/` são artefatos de build e ficam fora do repositório. O CI roda o lint do
-Flatpak (`flatpak-lint.yml`) e, em tags `v*`, gera `.deb`, AppImage e o instalador
-NSIS do Windows (`pacotes.yml`).
+(<https://github.com/fabio-agreles/BrisaSync>); `app/` é o aplicativo, `flatpak-repo/` e
+`builddir/` são artefatos de build e ficam fora do repositório. Workflows em
+`.github/workflows/`: `ci.yml` (testes, i18n, build, `fmt`, `clippy` e testes do
+Rust em push e PR), `release.yml` (em tags `v*`: instalador NSIS, `.deb`, `.rpm`,
+AppImage e Flatpak) e `arch-package.yml` (pacote Arch, chamado pelo `release.yml`).
+O lint do Flatpak (`scripts/check-flatpak.sh`) roda localmente.
 
 ## Próximos passos
 
 1. **Flathub**: build offline, metainfo completo e `.desktop` válido já estão
-   prontos. Faltam três coisas: tornar o repositório **público** (as URLs e capturas
-   do metainfo dão 404 enquanto ele estiver privado), rodar um build `aarch64` de
+   prontos. Faltam duas coisas: rodar um build `aarch64` de
    verdade e decidir com a revisão se `--filesystem=home` fica (a justificativa está
    em [`flatpak/README.md`](flatpak/README.md)).
 2. **Validações que faltam**: conta OneDrive real, conflito real (edição simultânea
@@ -742,7 +756,7 @@ NSIS do Windows (`pacotes.yml`).
    `.deb` com `dpkg` numa máquina limpa.
 3. **Projeto OAuth para distribuição**: o código já aceita o par do BrisaSync embutido
    (usuário > BrisaSync > rclone) e o guia está em
-   [`docs/oauth-google.md`](../docs/oauth-google.md). Falta o projeto existir: criar
+   `scripts/oauth-google.sh`. Falta o projeto existir: criar
    no Google Cloud, publicar (senão o refresh token expira em 7 dias), colar o par
    nos segredos do repositório e submeter à verificação do escopo `drive` — sem ela
    o app fica com a tela "não verificado" e teto de 100 usuários novos. O
@@ -750,12 +764,12 @@ NSIS do Windows (`pacotes.yml`).
 4. **Windows de verdade**: o `-setup.exe` já sai no CI a cada tag (23,1 MB, com
    `rclone.exe` dentro). Falta rodar o app numa máquina Windows (bandeja, WebView2,
    autostart pela chave `Run`, desinstalação) e assinar o binário — hoje o
-   SmartScreen avisa. O portátil também está pronto para esse teste — o passo a passo
-   está em [`docs/roteiro-teste-windows.md`](docs/roteiro-teste-windows.md).
-5. **Atualização automática**: o app **avisa** quando há versão nova (Ajustes →
-   Sobre → Verificar, consultando a última Release), mas não se atualiza sozinho —
-   instalar por cima continua manual (`tauri-plugin-updater` exigiria chaves de
-   assinatura dos pacotes).
+   SmartScreen avisa. Os passos de Windows estão no roteiro de teste manual
+   ([`docs/roteiro-teste-manual-1.2.0-rc.5.md`](docs/roteiro-teste-manual-1.2.0-rc.5.md), itens 1.1 e 17.3).
+5. **Atualização**: feito. O app procura versão nova ao abrir e uma vez por dia
+   (desliga em Ajustes → Sobre) e instala pelo botão **Atualizar agora**,
+   conferindo a assinatura minisign do pacote. No pacote Arch e no `.rpm` ele
+   mostra o comando do gerenciador de pacotes (`pacman -U`, `dnf install`).
 6. **AppImage com WebKit embutido**: hoje ele usa o WebKitGTK do sistema (como todo
    AppImage de Tauri). Embutir é possível com `linuxdeploy-plugin-gtk`, ao custo de
    ~80 MB e de depender do mesmo runtime do sistema de qualquer jeito.
