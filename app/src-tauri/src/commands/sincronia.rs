@@ -1024,6 +1024,11 @@ pub async fn start_profile_confirmando_exclusoes(
 /// (ou sendo usada por envio, download ou resolução de conflito).
 pub(crate) const PASTA_SINCRONIZANDO: &str = "pasta_sincronizando";
 
+/// Código do pedido de rodada comum numa pasta que espera o usuário confirmar o
+/// resync (`Profile::espera_ressincronizar`). Não é falha da pasta: quem chama
+/// automaticamente desiste em silêncio, sem trocar o erro que ela já mostra.
+pub(crate) const RESSINCRONIZAR_PENDENTE: &str = "ressincronizar_pendente";
+
 /// Resposta a um pedido que não pôde começar porque a pasta está ocupada. O
 /// agendador e as retentativas (`manual == false`) seguem em silêncio: o
 /// estado atual é o que elas queriam. Um clique do usuário recebe um erro, para
@@ -1123,6 +1128,17 @@ pub(super) async fn start_profile_inner(
     manual: bool,
 ) -> AppResult<Snapshot> {
     let profile = perfil_pronto_para_rodar(state, id).await?;
+    // Só o resync confirmado (`force_resync`) destrava a pasta: uma rodada comum
+    // viraria resync sozinha (`precisa_ressincronizar`) sem a confirmação.
+    if profile.espera_ressincronizar() && !force_resync {
+        return Err(AppError::com_codigo(
+            RESSINCRONIZAR_PENDENTE,
+            crate::idioma::texto(
+                "esta pasta precisa ser ressincronizada; confirme em Pastas",
+                "this folder needs a resync; confirm it in Folders",
+            ),
+        ));
+    }
 
     // O proxy mudou enquanto havia tarefa rodando: o daemon ficou com o antigo
     // (ele vai por variável de ambiente). Com tudo parado, reinicia.
@@ -2281,6 +2297,14 @@ pub(crate) fn parametros_do_bisync(
         "conflictResolve": conflict_resolve,
         "conflictLoser": "pathname",
         "conflictSuffix": ".path1,.path2",
+        // Sem estes dois, quase toda falha ou interrupção (arquivo preso por
+        // outro programa, rodada cortada por pausa, saída ou atualização) faz o
+        // rclone exigir `--resync` — e o resync junta os dois lados, trazendo de
+        // volta o que o usuário apagou. `resilient` deixa a próxima rodada
+        // tentar de novo depois de erros leves; `recover` retoma uma rodada
+        // interrompida a partir das listas de reserva do próprio bisync.
+        "resilient": true,
+        "recover": true,
         "_async": true
     });
     if resync {
@@ -2390,11 +2414,13 @@ fn pausa_pode_mudar(em_manutencao: bool) -> AppResult<()> {
 }
 
 /// Pastas que voltam a rodar quando a pausa acaba: as ativas que não estão
-/// esperando o usuário confirmar exclusões barradas.
+/// esperando o usuário confirmar exclusões barradas ou um resync.
 pub(crate) fn perfis_para_retomar(perfis: &[Profile]) -> Vec<String> {
     perfis
         .iter()
-        .filter(|perfil| perfil.enabled && !perfil.deletes_blocked)
+        .filter(|perfil| {
+            perfil.enabled && !perfil.deletes_blocked && !perfil.espera_ressincronizar()
+        })
         .map(|perfil| perfil.id.clone())
         .collect()
 }
@@ -2426,7 +2452,11 @@ pub(crate) fn disparar_retomada(app: &AppHandle, state: &AppState) {
 /// pausa voltou (agora ou durante a preparação: retomar, pausar e retomar de
 /// novo) nem quando a pasta mudou ou sumiu no meio.
 pub(crate) fn falha_de_retomada(error: &AppError, pausado_agora: bool) -> bool {
-    !pausado_agora && !matches!(error.code.as_deref(), Some(PAUSADA) | Some(PASTA_ALTERADA))
+    !pausado_agora
+        && !matches!(
+            error.code.as_deref(),
+            Some(PAUSADA) | Some(PASTA_ALTERADA) | Some(RESSINCRONIZAR_PENDENTE)
+        )
 }
 
 /// Grava `erro` como último erro da pasta `id`. `false` se ela não existe.
@@ -3017,6 +3047,24 @@ mod tests {
     }
 
     #[test]
+    fn rodada_interrompida_nao_exige_resync() {
+        for resync in [false, true] {
+            assert_eq!(params(resync, false)["resilient"], true);
+            assert_eq!(params(resync, false)["recover"], true);
+        }
+    }
+
+    #[test]
+    fn pasta_esperando_resync_nao_roda_sozinha() {
+        use super::{falha_de_retomada, RESSINCRONIZAR_PENDENTE};
+        use crate::error::AppError;
+        assert!(!falha_de_retomada(
+            &AppError::com_codigo(RESSINCRONIZAR_PENDENTE, "x"),
+            false
+        ));
+    }
+
+    #[test]
     fn force_so_quando_o_usuario_confirma() {
         assert!(params(false, false).get("force").is_none());
         assert_eq!(params(false, true)["force"], true);
@@ -3408,9 +3456,17 @@ mod tests {
         let mut barrada = base.clone();
         barrada.id = "barrada".into();
         barrada.deletes_blocked = true;
+        let mut espera_resync = base.clone();
+        espera_resync.id = "resync".into();
+        espera_resync.resync_needed = true;
+        espera_resync.last_error_code = Some("ressincronizar".into());
+        // Resync por edição da pasta (sem o código) segue sozinho.
+        let mut editada = base.clone();
+        editada.id = "editada".into();
+        editada.resync_needed = true;
         assert_eq!(
-            perfis_para_retomar(&[base, desativada, barrada]),
-            vec!["ok".to_string()]
+            perfis_para_retomar(&[base, desativada, barrada, espera_resync, editada]),
+            vec!["ok".to_string(), "editada".to_string()]
         );
     }
 

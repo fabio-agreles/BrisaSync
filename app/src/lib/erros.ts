@@ -63,7 +63,7 @@ const CAUSAS: Record<IdCausa, Omit<CausaDoErro, "id">> = {
   },
   ressincronizar: {
     titulo: "Precisa refazer a comparação",
-    acao: "Ressincronizar aceita o estado atual das duas pastas.",
+    acao: "Ressincronizar compara as duas pastas do zero. Arquivos apagados desde a última sincronização voltam.",
     pedeResync: true,
   },
   rede: {
@@ -104,6 +104,8 @@ const POR_TEXTO: { id: IdCausa; agulhas: string[] }[] = [
       "couldn't fetch token",
       "invalid_grant",
       "token expired",
+      // WebDAV/Nextcloud: senha de aplicativo errada ou revogada.
+      "401 unauthorized",
       "autorização da conta expirou",
       "account authorization expired",
     ],

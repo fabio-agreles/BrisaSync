@@ -4,7 +4,7 @@ import { MenuAcoes, type ItemDoMenu } from "../components/MenuAcoes";
 import { Modal } from "../components/Modal";
 import { api, errorMessage } from "../lib/bridge";
 import { joinPath, relativeTime } from "../lib/format";
-import { estadoDaPasta } from "../lib/estadoDaPasta";
+import { esperaRessincronizar, estadoDaPasta } from "../lib/estadoDaPasta";
 import { causaDoErro } from "../lib/erros";
 import { useT } from "../lib/i18n";
 import type { Account, Profile, RemoteEntry } from "../lib/types";
@@ -48,6 +48,9 @@ export function Folders({
   const [selecting, setSelecting] = useState<Profile | null>(null);
   // Pasta em que o bisync barrou exclusões em massa: o usuário decide.
   const [blocked, setBlocked] = useState<Profile | null>(null);
+  // Todo resync pedido nesta tela passa por aqui: ele junta os dois lados e
+  // traz de volta o que foi apagado de um deles.
+  const [ressincronizando, setRessincronizando] = useState<Profile | null>(null);
 
   const itensDoMenu = (profile: Profile): ItemDoMenu[] => [
     {
@@ -173,22 +176,20 @@ export function Folders({
                   <span className="badge info">{t("sincronizando")}</span>
                 ) : profile.lastError ? (
                   // O erro é um botão. Erro que se resolve aceitando o estado atual
-                  // das duas pastas (ou desconhecido) pede ressincronização; causa
-                  // conhecida de outro tipo (rede, cota, autorização…) só tenta de
-                  // novo, sem pular a conferência de segurança.
+                  // das duas pastas abre a confirmação do resync; qualquer outro,
+                  // inclusive o desconhecido, só tenta de novo, sem pular a
+                  // conferência de segurança.
                   (() => {
                     const causa = causaDoErro(profile.lastError, profile.lastErrorCode);
                     const naConta = causa?.naConta === true && onOpenAccounts !== undefined;
-                    const tentarDeNovo = causa !== null && !causa.pedeResync && !naConta;
+                    const tentarDeNovo = causa?.pedeResync !== true && !naConta;
                     const textoDaAcao = causa
                       ? t(
                           !repeticaoAutomatica && causa.acaoManual ? causa.acaoManual : causa.acao,
                         )
                       : "";
                     const pasta = profile.remotePath || profile.account;
-                    const dica = causa
-                      ? textoDaAcao
-                      : t("Clique para Ressincronizar: aceita o estado atual das duas pastas e refaz a base de comparação.");
+                    const dica = causa ? textoDaAcao : t("Clique para tentar de novo.");
                     return (
                       <>
                         <button
@@ -224,7 +225,9 @@ export function Folders({
                               ? setBlocked(profile)
                               : naConta
                                 ? onOpenAccounts?.()
-                                : onSync(profile.id, !tentarDeNovo)
+                                : tentarDeNovo
+                                  ? onSync(profile.id, false)
+                                  : setRessincronizando(profile)
                           }
                         >
                           <Icon name="alert" size={12} />
@@ -280,10 +283,15 @@ export function Folders({
                     pasta: profile.remotePath || profile.account,
                   })}
                   disabled={!profile.enabled}
-                  // Só sincroniza: se a pasta precisa de resync, o backend faz o
-                  // resync com a trava de lado vazio. `true` aqui seria um
-                  // resync forçado, que pula essa conferência.
-                  onClick={() => onSync(profile.id, false)}
+                  // Só sincroniza: se a pasta precisa de resync por uma edição, o
+                  // backend faz o resync com a trava de lado vazio. `true` aqui
+                  // seria um resync forçado, que pula essa conferência. O resync
+                  // que o rclone exigiu depois de uma falha pede confirmação.
+                  onClick={() =>
+                    esperaRessincronizar(profile)
+                      ? setRessincronizando(profile)
+                      : onSync(profile.id, false)
+                  }
                 >
                   <Icon name="refresh" size={15} />
                 </button>
@@ -383,6 +391,42 @@ export function Folders({
           <p style={{ fontSize: "var(--fs-md)", color: "var(--text-soft)" }}>
             {t(
               "Se foi você que apagou, confirme e as exclusões serão aplicadas no outro lado. Se não foi, restaure: os arquivos que sumiram voltam a partir do lado que ainda os tem.",
+            )}
+          </p>
+        </Modal>
+      ) : null}
+
+      {ressincronizando ? (
+        <Modal
+          title={t("Ressincronizar {pasta}?", {
+            pasta: ressincronizando.remotePath || ressincronizando.account,
+          })}
+          onClose={() => setRessincronizando(null)}
+          footer={
+            <>
+              <button className="btn ghost" onClick={() => setRessincronizando(null)}>
+                {t("Cancelar")}
+              </button>
+              <button
+                className="btn"
+                onClick={() => {
+                  onSync(ressincronizando.id, true);
+                  setRessincronizando(null);
+                }}
+              >
+                {t("Ressincronizar")}
+              </button>
+            </>
+          }
+        >
+          <p style={{ fontSize: "var(--fs-md)", color: "var(--text-soft)" }}>
+            {t(
+              "O BrisaSync perdeu a base de comparação desta pasta e precisa comparar os dois lados do zero, juntando o que existe em cada um.",
+            )}
+          </p>
+          <p style={{ fontSize: "var(--fs-md)", color: "var(--text-soft)" }}>
+            {t(
+              "Arquivos apagados de um lado desde a última sincronização voltam a aparecer. Quando um arquivo difere, fica a versão mais nova, e a outra vai para a lixeira.",
             )}
           </p>
         </Modal>

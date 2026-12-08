@@ -35,6 +35,16 @@ export function estadoDaPasta(
 }
 
 /**
+ * Uma rodada falhou e o rclone exigiu `--resync`: a pasta espera o usuário
+ * confirmar, porque o resync junta os dois lados e traria de volta o que foi
+ * apagado. Nada roda sozinho nela (o backend recusa uma rodada comum), então
+ * a tela leva ao diálogo de confirmação. É `Profile::espera_ressincronizar`.
+ */
+export function esperaRessincronizar(profile: Profile): boolean {
+  return profile.resyncNeeded && profile.lastErrorCode === "ressincronizar";
+}
+
+/**
  * O estado geral do app, o mesmo na TopBar e na Visão geral.
  *
  * Pausa vale mais que tudo; depois vem "sincronizando" (rodada em andamento ou

@@ -57,7 +57,20 @@ impl Profile {
     pub fn remote(&self) -> String {
         format!("{}:{}", self.account, self.remote_path)
     }
+
+    /// Uma rodada falhou e o rclone exigiu `--resync`. O resync junta os dois
+    /// lados e traria de volta o que foi apagado desde a última rodada boa, então
+    /// a pasta espera o usuário confirmar, como nas exclusões barradas: nenhuma
+    /// rodada automática a ressincroniza. O `resync_needed` de uma edição da
+    /// pasta (conta, caminhos, filtros) não tem esse código e segue sozinho.
+    pub fn espera_ressincronizar(&self) -> bool {
+        self.resync_needed && self.last_error_code.as_deref() == Some(CODIGO_RESSINCRONIZAR)
+    }
 }
+
+/// Código de `last_error_code` para "o rclone exige `--resync`"
+/// (`monitor::texto::codigo_do_erro`; a tela usa o mesmo em `src/lib/erros.ts`).
+pub const CODIGO_RESSINCRONIZAR: &str = "ressincronizar";
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]

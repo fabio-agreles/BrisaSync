@@ -331,7 +331,8 @@ const EN: Record<string, string> = {
   "Uma execução anterior não terminou": "A previous run did not finish",
   "Tente de novo: a trava é removida na próxima sincronização.": "Try again: the lock is removed on the next sync.",
   "Precisa refazer a comparação": "Needs a fresh comparison",
-  "Ressincronizar aceita o estado atual das duas pastas.": "Resync accepts the current state of both folders.",
+  "Ressincronizar compara as duas pastas do zero. Arquivos apagados desde a última sincronização voltam.":
+    "Resyncing compares both folders from scratch. Files deleted since the last sync come back.",
   "{erro} — Tentar de novo em {pasta}": "{erro} — Try again on {pasta}",
   "sem pasta": "no folder",
   "Remover conta": "Remove account",
@@ -418,9 +419,15 @@ const EN: Record<string, string> = {
   "Escolha uma pasta na nuvem e uma pasta local. O BrisaSync mantém as duas iguais, nos dois sentidos.":
     "Pick a cloud folder and a local folder. BrisaSync keeps both identical, in both directions.",
   "Raiz da conta": "Account root",
-  "Clique para Ressincronizar: aceita o estado atual das duas pastas e refaz a base de comparação.":
-    "Click to Resync: it accepts the current state of both folders and rebuilds the comparison baseline.",
   "{erro} — Ressincronizar {pasta}": "{erro} — Resync {pasta}",
+  // Resync só com confirmação (auditoria da rc.4)
+  "Clique para tentar de novo.": "Click to try again.",
+  "Ressincronizar {pasta}?": "Resync {pasta}?",
+  "O BrisaSync perdeu a base de comparação desta pasta e precisa comparar os dois lados do zero, juntando o que existe em cada um.":
+    "BrisaSync lost the comparison baseline for this folder and needs to compare both sides from scratch, merging what exists on each.",
+  "Arquivos apagados de um lado desde a última sincronização voltam a aparecer. Quando um arquivo difere, fica a versão mais nova, e a outra vai para a lixeira.":
+    "Files deleted on one side since the last sync will come back. When a file differs, the newer version is kept and the other goes to the trash.",
+  "Ressincronizar": "Resync",
   "desativada": "disabled",
   "precisa ressincronizar": "needs resync",
   "primeira sincronização": "first sync",
@@ -804,8 +811,8 @@ const EN: Record<string, string> = {
     "A folder (or file) named \"{nome}\" already exists in the cloud. Rename it before uploading.",
   // Tarefa 11 da auditoria
   "Alterações salvas.": "Changes saved.",
-  "Pastas com exclusões barradas ficaram de fora. Decida em Pastas.":
-    "Folders with blocked deletions were skipped. Decide in Folders.",
+  "Pastas que esperam uma decisão sua ficaram de fora. Decida em Pastas.":
+    "Folders waiting for your decision were skipped. Decide in Folders.",
   // Tarefa 12 da auditoria
   "Preparando a sincronização…": "Preparing to sync…",
   "Veja o motivo em Pastas.": "See the reason in Folders.",

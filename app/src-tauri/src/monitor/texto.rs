@@ -247,7 +247,9 @@ pub(crate) fn needs_resync(error: &str) -> bool {
 pub(crate) fn codigo_do_erro(error: &str) -> Option<&'static str> {
     let lower = error.to_lowercase();
     let tem = |agulhas: &[&str]| agulhas.iter().any(|agulha| lower.contains(agulha));
-    if falha_de_token(error) {
+    // WebDAV/Nextcloud não tem token: senha de aplicativo errada ou revogada
+    // volta como HTTP 401. A saída é a mesma: conectar a conta de novo.
+    if falha_de_token(error) || tem(&["401 unauthorized"]) {
         return Some("autorizacao");
     }
     if barrou_exclusoes(error) {
@@ -644,6 +646,10 @@ mod tests {
                 "autorizacao",
             ),
             ("oauth2: \"invalid_grant\"", "autorizacao"),
+            (
+                "webdav: couldn't list files: Unauthorized: 401 Unauthorized",
+                "autorizacao",
+            ),
             ("Bisync critical error: too many deletes", "exclusoes"),
             ("ObjectHandle is Invalid", "onedrive_protegido"),
             ("drive_id and drive_type are required", "onedrive_drive"),

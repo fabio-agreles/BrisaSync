@@ -647,12 +647,18 @@ pub(crate) fn aplicar_resultado(
             // usuário apagou. A pasta espera a escolha dele.
             if barrou_exclusoes(raw_error) {
                 profile.deletes_blocked = true;
-            } else if record.resync || needs_resync(raw_error) {
-                // Além do pedido explícito do usuário, o rclone avisa
-                // quando a lista anterior sumiu e a próxima execução
-                // precisa de um --resync; sem isso a pasta falharia para
-                // sempre.
+            } else if record.resync {
+                // O resync pedido (pelo usuário ou por uma edição da pasta)
+                // falhou: a próxima rodada tenta o resync de novo.
                 profile.resync_needed = true;
+            } else if needs_resync(raw_error) {
+                // O rclone exigiu --resync (a lista anterior sumiu ou a rodada
+                // terminou num estado que ele não sabe retomar). Sem o resync a
+                // pasta falharia para sempre, mas ele traria de volta o que foi
+                // apagado: a pasta espera a confirmação (`espera_ressincronizar`).
+                // O código vence o que `codigo_do_erro` escolheu pelo texto.
+                profile.resync_needed = true;
+                profile.last_error_code = Some(crate::models::CODIGO_RESSINCRONIZAR.to_string());
             }
         }
     }
@@ -967,6 +973,41 @@ mod tests {
             "boom"
         ));
         assert_eq!(p.last_error, None);
+    }
+
+    #[test]
+    fn resync_exigido_pelo_rclone_espera_a_confirmacao() {
+        let mut p = perfil("B");
+        p.resync_needed = false;
+        p.last_sync = Some(1);
+        let mut r = registro(("conta:B", "/tmp/pasta"));
+        r.resync = false;
+        // O texto bruto cita uma trava, mas o pedido de --resync manda.
+        let bruto = "prior lock file found. Bisync aborted. Must run --resync to recover.";
+        assert!(aplicar_resultado(&mut p, &r, false, bruto, "falhou"));
+        assert!(p.resync_needed);
+        assert_eq!(p.last_error_code.as_deref(), Some("ressincronizar"));
+        assert!(p.espera_ressincronizar());
+        // A rodada confirmada que dá certo destrava a pasta.
+        r.resync = true;
+        assert!(aplicar_resultado(&mut p, &r, true, "", ""));
+        assert!(!p.espera_ressincronizar());
+        assert_eq!(p.last_error_code, None);
+    }
+
+    #[test]
+    fn resync_pedido_que_falha_nao_exige_nova_confirmacao() {
+        let mut p = perfil("B");
+        let r = registro(("conta:B", "/tmp/pasta"));
+        assert!(aplicar_resultado(
+            &mut p,
+            &r,
+            false,
+            "dial tcp: i/o timeout",
+            "sem rede"
+        ));
+        assert!(p.resync_needed);
+        assert!(!p.espera_ressincronizar());
     }
 
     #[test]

@@ -56,9 +56,12 @@ describe("Folders: exclusões barradas", () => {
     expect(onSync).toHaveBeenCalledWith("p1", true);
   });
 
-  it("outros erros continuam ressincronizando direto", () => {
+  it("erro que pede resync abre a confirmação antes", () => {
     const onSync = montar({ ...base, lastError: "cannot find prior listing" });
-    fireEvent.click(screen.getByRole("button", { name: /Ressincronizar/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Ressincronizar Documentos/ }));
+    expect(onSync).not.toHaveBeenCalled();
+    expect(screen.getByText("Ressincronizar Documentos?")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Ressincronizar" }));
     expect(onSync).toHaveBeenCalledWith("p1", true);
   });
 });
@@ -68,6 +71,21 @@ describe("Folders: botão Sincronizar", () => {
     const onSync = montar({ ...base, lastError: null, resyncNeeded: true, lastSync: 1 });
     fireEvent.click(screen.getByRole("button", { name: "Sincronizar Documentos" }));
     expect(onSync).toHaveBeenCalledWith("p1", false);
+  });
+
+  it("pasta em que o rclone exigiu resync pede confirmação", () => {
+    const onSync = montar({
+      ...base,
+      lastError: "Bisync aborted. Must run --resync to recover.",
+      lastErrorCode: "ressincronizar",
+      resyncNeeded: true,
+      lastSync: 1,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Sincronizar Documentos" }));
+    expect(onSync).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));
+    expect(onSync).not.toHaveBeenCalled();
+    expect(screen.queryByText("Ressincronizar Documentos?")).not.toBeInTheDocument();
   });
 });
 
@@ -172,16 +190,24 @@ describe("Folders: erro com causa conhecida", () => {
     expect(onSync).toHaveBeenCalledWith("p1", false);
   });
 
-  it("erro de listagem anterior mostra a causa e continua pedindo ressincronização", () => {
+  it("erro de listagem anterior mostra a causa e pede ressincronização confirmada", () => {
     const onSync = montar({ ...base, lastError: "cannot find prior listing" });
     expect(screen.getByText("Precisa refazer a comparação")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Ressincronizar/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Ressincronizar Documentos/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Ressincronizar" }));
     expect(onSync).toHaveBeenCalledWith("p1", true);
   });
 
-  it("erro desconhecido mostra o começo do texto bruto", () => {
-    montar({ ...base, lastError: "algo nunca visto antes pelo motor" });
+  it("erro desconhecido mostra o começo do texto bruto e só tenta de novo", () => {
+    const onSync = montar({ ...base, lastError: "algo nunca visto antes pelo motor" });
     expect(screen.getByText("algo nunca visto antes pelo motor")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Tentar de novo em/ }));
+    expect(onSync).toHaveBeenCalledWith("p1", false);
+  });
+
+  it("senha recusada pelo Nextcloud é falha de autorização", () => {
+    montar({ ...base, lastError: "webdav: Unauthorized: 401 Unauthorized" });
+    expect(screen.getByText("Autorização expirada")).toBeInTheDocument();
   });
 });
 

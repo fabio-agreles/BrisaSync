@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, errorCode, errorMessage } from "../lib/bridge";
 import { t as tr } from "../lib/i18n";
+import { esperaRessincronizar } from "../lib/estadoDaPasta";
 import type { EngineStatus, Profile, Snapshot } from "../lib/types";
 
 const EMPTY_SNAPSHOT: Snapshot = {
@@ -54,13 +55,16 @@ export function useEngineStatus(profiles: Profile[], notify: NotifyFn) {
     }
     const ativas = profiles.filter((profile) => profile.enabled);
     // Pasta com exclusões barradas espera a decisão do usuário: rodar de novo
-    // só repetiria o bloqueio.
-    const targets = ativas.filter((profile) => !profile.deletesBlocked);
+    // só repetiria o bloqueio. A que espera confirmar um resync também, e o
+    // backend a recusaria.
+    const targets = ativas.filter(
+      (profile) => !profile.deletesBlocked && !esperaRessincronizar(profile),
+    );
     const barradas = ativas.length - targets.length;
     if (targets.length === 0) {
       notify(
         barradas > 0
-          ? tr("Pastas com exclusões barradas ficaram de fora. Decida em Pastas.")
+          ? tr("Pastas que esperam uma decisão sua ficaram de fora. Decida em Pastas.")
           : tr("Adicione uma pasta antes de sincronizar."),
         "info",
       );
@@ -85,7 +89,7 @@ export function useEngineStatus(profiles: Profile[], notify: NotifyFn) {
       notify(tr("Sincronização iniciada."), "ok");
     }
     if (barradas > 0) {
-      notify(tr("Pastas com exclusões barradas ficaram de fora. Decida em Pastas."), "info");
+      notify(tr("Pastas que esperam uma decisão sua ficaram de fora. Decida em Pastas."), "info");
     }
   }, [notify, profiles, snapshot.paused]);
 

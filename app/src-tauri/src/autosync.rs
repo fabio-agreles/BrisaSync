@@ -1100,11 +1100,11 @@ async fn supervise<W: Watcher + ?Sized>(
     let changed_accounts = nuvem.recebidas();
 
     // Pasta com exclusões barradas espera o usuário decidir (confirmar ou
-    // restaurar); rodá-la de novo só repetiria o mesmo erro.
-    for profile in profiles
-        .iter()
-        .filter(|profile| profile.enabled && !profile.deletes_blocked)
-    {
+    // restaurar); rodá-la de novo só repetiria o mesmo erro. A que espera a
+    // confirmação de um resync também: rodá-la seria ressincronizar sem ela.
+    for profile in profiles.iter().filter(|profile| {
+        profile.enabled && !profile.deletes_blocked && !profile.espera_ressincronizar()
+    }) {
         // Guardada antes de olhar se a pasta está ocupada: o cursor da conta
         // já avançou, então esta é a única chance de não perder a mudança.
         if changed_accounts.iter().any(|mudancas| {
@@ -1203,10 +1203,10 @@ async fn iniciar_automatica(
 /// (inclusive manutenção), pasta alterada e pasta já ocupada não: quem as
 /// causou dispara a pasta de novo.
 fn deve_restaurar(error: &crate::error::AppError) -> bool {
-    use crate::commands::{PASTA_ALTERADA, PASTA_SINCRONIZANDO, PAUSADA};
+    use crate::commands::{PASTA_ALTERADA, PASTA_SINCRONIZANDO, PAUSADA, RESSINCRONIZAR_PENDENTE};
     !matches!(
         error.code.as_deref(),
-        Some(PAUSADA | PASTA_ALTERADA | PASTA_SINCRONIZANDO)
+        Some(PAUSADA | PASTA_ALTERADA | PASTA_SINCRONIZANDO | RESSINCRONIZAR_PENDENTE)
     )
 }
 

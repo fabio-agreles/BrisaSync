@@ -7,6 +7,7 @@ use crate::{
     models::*,
     state::AppState,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -952,7 +953,12 @@ async fn sincronizar_depois_do_envio(state: &AppState, cobertos: &[String]) {
         .lock()
         .await
         .iter()
-        .filter(|p| p.enabled && !p.deletes_blocked && cobertos.contains(&p.id))
+        .filter(|p| {
+            p.enabled
+                && !p.deletes_blocked
+                && !p.espera_ressincronizar()
+                && cobertos.contains(&p.id)
+        })
         .map(|p| p.id.clone())
         .collect();
     for id in prontas {
@@ -1846,7 +1852,74 @@ fn indice_lixeira_em(dir_do_app: &Path) -> PathBuf {
     dir_do_app.join("lixeira-indice.json")
 }
 
-fn carregar_indice_lixeira(path: &Path) -> HashMap<String, u64> {
+/// Uma entrada do índice da lixeira: quando o arquivo entrou nela e, desde a
+/// 1.2.0-rc.5, o tamanho e a data de modificação dele naquele momento. A lixeira
+/// local guarda um arquivo por caminho (o rclone sobrescreve a cópia anterior),
+/// então só a data por caminho fazia um arquivo apagado de novo herdar a data
+/// da primeira exclusão: a cópia nova aparecia com a data errada e podia ser
+/// purgada dias depois, e não em 30. Com a marca, um arquivo diferente no mesmo
+/// caminho é uma exclusão nova. Índices antigos (só a data) continuam valendo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum EntradaDaLixeira {
+    Marcada {
+        em: u64,
+        tamanho: u64,
+        modificado: u64,
+    },
+    Antiga(u64),
+}
+
+#[cfg(test)]
+impl EntradaDaLixeira {
+    fn em(&self) -> u64 {
+        match *self {
+            EntradaDaLixeira::Marcada { em, .. } | EntradaDaLixeira::Antiga(em) => em,
+        }
+    }
+}
+
+/// Tamanho e data de modificação (ms) do arquivo na lixeira. O rclone preserva a
+/// data de modificação ao mover para a lixeira, então ela identifica a versão.
+fn marca_do_arquivo(meta: &std::fs::Metadata) -> (u64, u64) {
+    let modificado = meta
+        .modified()
+        .ok()
+        .and_then(|data| data.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |duracao| duracao.as_millis() as u64);
+    (meta.len(), modificado)
+}
+
+/// Data de exclusão do arquivo em `rel` com a `marca` atual, atualizando o
+/// índice. Arquivo novo, ou outra versão no mesmo caminho: agora. Entrada
+/// antiga sem marca: mantém a data e passa a guardar a marca.
+fn data_de_exclusao(
+    indice: &mut HashMap<String, EntradaDaLixeira>,
+    rel: &str,
+    (tamanho, modificado): (u64, u64),
+    agora: u64,
+) -> u64 {
+    let em = match indice.get(rel) {
+        Some(EntradaDaLixeira::Marcada {
+            em,
+            tamanho: t,
+            modificado: m,
+        }) if *t == tamanho && *m == modificado => *em,
+        Some(EntradaDaLixeira::Antiga(em)) => *em,
+        _ => agora,
+    };
+    indice.insert(
+        rel.to_string(),
+        EntradaDaLixeira::Marcada {
+            em,
+            tamanho,
+            modificado,
+        },
+    );
+    em
+}
+
+fn carregar_indice_lixeira(path: &Path) -> HashMap<String, EntradaDaLixeira> {
     std::fs::read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
@@ -1858,7 +1931,7 @@ fn collect_trash_items(
     dir: &Path,
     cutoff_ms: u64,
     agora: u64,
-    indice: &mut HashMap<String, u64>,
+    indice: &mut HashMap<String, EntradaDaLixeira>,
     items: &mut Vec<TrashItem>,
 ) {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -1892,11 +1965,11 @@ fn collect_trash_items(
             continue;
         };
         let rel_str = rel.to_string_lossy().replace('\\', "/");
-        // Data de exclusão: quando o arquivo entrou na lixeira, registrada no
-        // índice na primeira vez que o vemos. Não é o mtime do conteúdo — que o
-        // rclone preserva ao mover, e faria um arquivo antigo recém-excluído ser
-        // purgado na hora.
-        let deleted_at = *indice.entry(rel_str.clone()).or_insert(agora);
+        // Data de exclusão: quando esta versão do arquivo entrou na lixeira,
+        // registrada no índice na primeira vez que a vemos. Não é o mtime do
+        // conteúdo — que o rclone preserva ao mover, e faria um arquivo antigo
+        // recém-excluído ser purgado na hora.
+        let deleted_at = data_de_exclusao(indice, &rel_str, marca_do_arquivo(&meta), agora);
         if deleted_at < cutoff_ms {
             let _ = std::fs::remove_file(&path);
             indice.remove(&rel_str);
@@ -1938,7 +2011,7 @@ async fn em_segundo_plano<T: Send + 'static>(
 async fn atualizar_indice<R: Send + 'static>(
     state: &AppState,
     _guarda: &tokio::sync::MutexGuard<'_, ()>,
-    muda: impl FnOnce(&mut HashMap<String, u64>) -> R + Send + 'static,
+    muda: impl FnOnce(&mut HashMap<String, EntradaDaLixeira>) -> R + Send + 'static,
 ) -> AppResult<R> {
     let caminho = indice_lixeira(state);
     em_segundo_plano(move || {
@@ -2503,7 +2576,7 @@ mod tests {
             tarefas.push(tokio::spawn(async move {
                 let guarda = state.lixeira_trava.lock().await;
                 atualizar_indice(&state, &guarda, move |indice| {
-                    indice.insert(format!("item-{i}"), i);
+                    indice.insert(format!("item-{i}"), EntradaDaLixeira::Antiga(i));
                 })
                 .await
                 .expect("atualizar índice");
@@ -2767,13 +2840,70 @@ mod tests {
 
         assert_eq!(itens.len(), 1);
         assert_eq!(itens[0].deleted_at, agora);
-        assert_eq!(indice.get("doc.txt"), Some(&agora));
+        assert_eq!(indice.get("doc.txt").map(EntradaDaLixeira::em), Some(agora));
         assert!(
             arquivo.is_file(),
             "arquivo recém-visto não pode ser purgado"
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn arquivo_apagado_de_novo_no_mesmo_caminho_tem_data_nova() {
+        let root = pasta_temporaria("reexclusao");
+        let arquivo = root.join("relatorio.docx");
+        std::fs::write(&arquivo, b"versao 1").expect("escrever");
+
+        let dia = 24 * 60 * 60 * 1000_u64;
+        let primeira = 3_000_000_000_000_u64;
+        let mut indice = HashMap::new();
+        let mut itens = Vec::new();
+        collect_trash_items(&root, &root, 0, primeira, &mut indice, &mut itens);
+        assert_eq!(itens[0].deleted_at, primeira);
+
+        // Mesma versão vista depois: a data não muda.
+        itens.clear();
+        collect_trash_items(&root, &root, 0, primeira + dia, &mut indice, &mut itens);
+        assert_eq!(itens[0].deleted_at, primeira);
+
+        // 29 dias depois o rclone sobrescreve com outra versão do arquivo.
+        std::fs::write(&arquivo, b"versao 2, maior").expect("escrever");
+        let segunda = primeira + 29 * dia;
+        itens.clear();
+        collect_trash_items(&root, &root, 0, segunda, &mut indice, &mut itens);
+        assert_eq!(itens[0].deleted_at, segunda);
+
+        // No dia 31 a versão nova continua lá (o prazo conta da exclusão dela).
+        let dia_31 = primeira + 31 * dia;
+        itens.clear();
+        collect_trash_items(
+            &root,
+            &root,
+            dia_31.saturating_sub(TRASH_TTL_MS),
+            dia_31,
+            &mut indice,
+            &mut itens,
+        );
+        assert_eq!(itens.len(), 1);
+        assert!(arquivo.is_file());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn indice_antigo_so_com_a_data_continua_valendo() {
+        let lido: HashMap<String, EntradaDaLixeira> = serde_json::from_str(
+            r#"{"p1/a.txt": 123, "p1/b.txt": {"em": 5, "tamanho": 1, "modificado": 2}}"#,
+        )
+        .expect("ler índice");
+        assert_eq!(lido["p1/a.txt"], EntradaDaLixeira::Antiga(123));
+        assert_eq!(lido["p1/b.txt"].em(), 5);
+        let mut indice = lido;
+        // A entrada antiga mantém a data e ganha a marca.
+        assert_eq!(data_de_exclusao(&mut indice, "p1/a.txt", (9, 9), 999), 123);
+        assert_eq!(data_de_exclusao(&mut indice, "p1/a.txt", (9, 9), 999), 123);
+        assert_eq!(data_de_exclusao(&mut indice, "p1/a.txt", (10, 9), 999), 999);
     }
 
     #[test]
@@ -2785,7 +2915,10 @@ mod tests {
         let agora = 2_000_000_000_000_u64;
         let cutoff = agora.saturating_sub(TRASH_TTL_MS);
         // Registrado como excluído antes do cutoff: deve ser purgado.
-        let mut indice = HashMap::from([("velho.txt".to_string(), cutoff - 1)]);
+        let mut indice = HashMap::from([(
+            "velho.txt".to_string(),
+            EntradaDaLixeira::Antiga(cutoff - 1),
+        )]);
         let mut itens = Vec::new();
         collect_trash_items(&root, &root, cutoff, agora, &mut indice, &mut itens);
 
@@ -2807,7 +2940,10 @@ mod tests {
 
         let agora = 2_000_000_000_000_u64;
         let cutoff = agora.saturating_sub(TRASH_TTL_MS);
-        let mut indice = HashMap::from([("link/x.txt".to_string(), cutoff - 1)]);
+        let mut indice = HashMap::from([(
+            "link/x.txt".to_string(),
+            EntradaDaLixeira::Antiga(cutoff - 1),
+        )]);
         let mut itens = Vec::new();
         collect_trash_items(&root, &root, cutoff, agora, &mut indice, &mut itens);
 
