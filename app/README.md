@@ -86,7 +86,7 @@ metainfo do Flatpak são as mesmas, em 2480×1800:
 | ![Ajustes](docs/previews/preview-settings.png) | ![Credenciais próprias do Google em Ajustes → Avançado](docs/previews/preview-settings-advanced.png) |
 | ![Atividade com histórico por arquivo](docs/previews/preview-activity.png) | ![Limpar a atividade](docs/previews/preview-activity-clear.png) |
 | ![Adicionar pasta escolhendo na nuvem](docs/previews/preview-add-folder.png) | ![Paleta de comandos](docs/previews/preview-palette.png) |
-| ![Tema escuro](docs/previews/preview-dark.png) | ![BrisaSync no Flatpak, com conta real](docs/previews/flatpak.png) |
+| ![Tema escuro](docs/previews/preview-dark.png) | ![Lixeira e versões anteriores](docs/previews/preview-trash.png) |
 
 Para refazer o conjunto (o script esconde o selo *Modo demonstração* e usa
 1240×900 @2x):

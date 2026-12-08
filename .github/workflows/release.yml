@@ -77,7 +77,7 @@ jobs:
           projectPath: app
           tagName: ${{ github.ref_name }}
           releaseName: "BrisaSync ${{ github.ref_name }}"
-          releaseBody: "${{ contains(github.ref_name, '-rc.') && 'Versão candidata (Release Candidate): pronta para uso, salvo problemas de última hora. Relate o que encontrar em https://github.com/fabio-agreles/BrisaSync/issues.' || contains(github.ref_name, '-') && 'Versão de teste (beta): pode ter falhas. Relate problemas em https://github.com/fabio-agreles/BrisaSync/issues.' || 'Veja as notas desta versão em https://github.com/fabio-agreles/BrisaSync/blob/main/CHANGELOG.md.' }}"
+          releaseBody: "${{ contains(github.ref_name, '-rc.') && 'Versão candidata (Release Candidate): pronta para uso, salvo problemas de última hora. Release candidate: ready to use unless last-minute problems show up. Notas / notes: https://github.com/fabio-agreles/BrisaSync/blob/main/CHANGELOG.md · Problemas / issues: https://github.com/fabio-agreles/BrisaSync/issues' || contains(github.ref_name, '-') && 'Versão de teste (beta): pode ter falhas. Relate problemas em https://github.com/fabio-agreles/BrisaSync/issues.' || 'Notas desta versão / release notes: https://github.com/fabio-agreles/BrisaSync/blob/main/CHANGELOG.md' }}"
           # Desde a 1.2.0-beta.2 a beta é a versão principal: tag com sufixo sai
           # publicada (e vira a "latest", que o atualizador do app lê). Versões
           # sem sufixo seguem como rascunho para revisão das notas. Obs.: o

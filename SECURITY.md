@@ -1,5 +1,7 @@
 # Política de segurança do BrisaSync
 
+*English version: [Security policy](#security-policy-english).*
+
 O BrisaSync é um aplicativo de desktop de código aberto que sincroniza pastas entre este computador e **Google Drive**, **OneDrive**, **Dropbox** e **Nextcloud**. Ele **não tem servidor**: os tokens e os arquivos ficam na máquina de quem usa.
 
 ## Como relatar uma vulnerabilidade
@@ -49,3 +51,50 @@ Você será avisado quando a correção sair e, se quiser, será creditado na no
 - `settings.json` e o relatório de diagnóstico são criados já com modo `0600` no Linux; o `rclone.conf` também fica `0600` (gravado pelo rclone).
 - Nenhuma telemetria. O relatório de diagnóstico é gerado localmente e só sai se quem usa decidir enviar; antes de gravar, o app remove tokens, segredos e senhas conhecidos (`access_token`, `refresh_token`, `client_secret`, `Bearer`, senha de proxy e de URL, entre outros; ver `app/src-tauri/src/redacao.rs`) e troca a pasta pessoal por `~`. A remoção é por padrões conhecidos: confira o arquivo antes de publicar.
 - A política de privacidade e as práticas de dados estão em [`PRIVACIDADE.md`](PRIVACIDADE.md).
+
+---
+
+## Security policy (English)
+
+BrisaSync is an open-source desktop app that syncs folders between your computer and **Google Drive**, **OneDrive**, **Dropbox**, and **Nextcloud**. It has **no server**: tokens and files stay on the user's machine.
+
+### Reporting a vulnerability
+
+**Do not open a public issue** for security problems. Email `fabioagreles@gmail.com` with the subject `[security] BrisaSync`, or use GitHub's private reporting: <https://github.com/fabio-agreles/BrisaSync/security/advisories/new>.
+
+If you can, include the app version (Settings → About), your operating system, what happens, how to reproduce it, and the impact you expect.
+
+### What to expect
+
+| Step | Time |
+| --- | --- |
+| Acknowledgement | within 5 days |
+| Initial assessment | within 10 days |
+| Fix released | depends on severity: critical issues as soon as possible, the rest in the next release |
+
+You will be told when the fix ships and, if you want, credited in the release notes. There is no paid bounty program.
+
+### In scope
+
+- The app and its bundled sync engine (rclone 1.75.2).
+- The app's own OAuth flows: `login_google.rs`, `login_microsoft.rs`, `login_dropbox.rs`, `login_comum.rs`, and `oauth.rs`.
+- Local storage of credentials (`rclone.conf`, `0600`) and settings.
+- The packages published in Releases (Windows NSIS `.exe`, `.deb`, `.rpm`, AppImage, Flatpak, and the Arch `.pkg.tar.zst`) and the build scripts.
+
+### Out of scope
+
+- rclone issues already fixed in a newer version (report them anyway; we update).
+- Issues in the Google, Microsoft, Dropbox, or Nextcloud APIs.
+- Attacks that need physical access to the machine or an already compromised user account.
+- Social engineering and spam.
+- Automated scanner reports without a demonstrated impact.
+
+### Project practices (summary)
+
+- Locked dependencies (`Cargo.lock`, `package-lock.json`); the Flatpak build uses vendored sources with checksums.
+- The bundled rclone is checked against a pinned SHA256 taken from rclone's signed `SHA256SUMS`.
+- GitHub Actions are pinned by commit SHA. CI runs type checks, i18n checks, `cargo fmt`, `clippy -D warnings`, and tests on every push and pull request.
+- No secrets in the repository. Sign-in to Google, Microsoft, and Dropbox uses a local loopback redirect, a random `state`, and PKCE S256.
+- The fallback updater only accepts `https` URLs under this repository's releases, verifies the minisign signature, and never installs an older version.
+- No telemetry. The diagnostic report is created locally and only leaves the computer if you send it; known tokens, secrets, and passwords are removed and the home folder is shown as `~`. Check the file before sharing it.
+- Privacy practices: [`PRIVACIDADE.md`](PRIVACIDADE.md) (English summary at the end).

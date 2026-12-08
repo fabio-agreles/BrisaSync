@@ -1,7 +1,12 @@
 #!/usr/bin/env node
-// Captura as prévias usadas no README e no metainfo do Flatpak.
-// Roda contra o build web em modo demonstração (dados simulados).
-// As imagens do site vão para site/public/assets/images/ (fonte do site) e chegam a docs/ por `npm run publish`, em site/.
+// Captura as prévias usadas nos READMEs, no metainfo do Flatpak e no site.
+// Roda contra o build web em modo demonstração (dados simulados):
+//   npm run build && npx vite preview --port 4173 &  node scripts/capture-previews.mjs
+//
+// Saída:
+//   docs/previews/preview-*.png      em português (README.pt-BR, app/README, metainfo)
+//   docs/previews/en/preview-*.png   em inglês (README.md)
+//   site/public/assets/images/*.png e images/en/*.png  (chegam a docs/ por `npm run publish`, em site/)
 
 import { mkdir, copyFile } from "node:fs/promises";
 import path from "node:path";
@@ -10,11 +15,42 @@ import { pathToFileURL } from "node:url";
 
 const BASE = process.env.PREVIEW_URL ?? "http://localhost:4173";
 const OUT = process.env.PREVIEW_DIR ?? path.join("docs", "previews");
-const DOCS_IMAGES = path.resolve("..", "site", "public", "assets", "images");
+const SITE_IMAGES = path.resolve("..", "site", "public", "assets", "images");
 
-// 1240x900 @2x = 2480x1800, o tamanho padrão do metainfo e documentação.
+// 1240x900 @2x = 2480x1800, o tamanho padrão do metainfo e da documentação.
 const VIEWPORT = { width: 1240, height: 900 };
 const SCALE = 2;
+
+const TEXTOS = {
+  pt: {
+    visaoGeral: "Visão geral",
+    arquivos: "Arquivos",
+    pastas: "Pastas",
+    atividade: "Atividade",
+    conflitos: "Conflitos",
+    lixeira: "Lixeira",
+    ajustes: "Ajustes",
+    adicionarPasta: "Adicionar pasta",
+    limpar: "Limpar",
+    avancado: "Avançado · Google Drive",
+    abaContas: "Contas e Avançado",
+    tema: /^Ativar tema (escuro|claro)$/,
+  },
+  en: {
+    visaoGeral: "Overview",
+    arquivos: "Files",
+    pastas: "Folders",
+    atividade: "Activity",
+    conflitos: "Conflicts",
+    lixeira: "Trash",
+    ajustes: "Settings",
+    adicionarPasta: "Add folder",
+    limpar: "Clear",
+    avancado: "Advanced · Google Drive",
+    abaContas: "Accounts & Advanced",
+    tema: /^Switch to (dark|light) theme$/,
+  },
+};
 
 async function loadPlaywright() {
   const alvo = process.env.PLAYWRIGHT_CORE;
@@ -22,38 +58,26 @@ async function loadPlaywright() {
     const mod = await import(pathToFileURL(path.resolve(alvo, "index.js")).href);
     return mod.default ?? mod;
   }
-  try {
-    const mod = await import("playwright-core");
-    return mod.default ?? mod;
-  } catch {
-    console.error("capture-previews: playwright-core não encontrado.");
-    process.exit(1);
+  for (const nome of ["playwright-core", "playwright"]) {
+    try {
+      const mod = await import(nome);
+      return mod.default ?? mod;
+    } catch {
+      // tenta o próximo
+    }
   }
+  console.error("capture-previews: playwright-core não encontrado (ou defina PLAYWRIGHT_CORE).");
+  process.exit(1);
 }
 
 async function main() {
   const { chromium } = await loadPlaywright();
-  const executablePath = process.env.CHROME_PATH;
   const browser = await chromium.launch({
-    executablePath: executablePath || undefined,
+    executablePath: process.env.CHROME_PATH || undefined,
     args: ["--no-sandbox", "--disable-setuid-sandbox"],
   });
-  const context = await browser.newContext({
-    viewport: VIEWPORT,
-    deviceScaleFactor: SCALE,
-  });
+  const context = await browser.newContext({ viewport: VIEWPORT, deviceScaleFactor: SCALE });
   const page = await context.newPage();
-
-  await mkdir(OUT, { recursive: true });
-  await mkdir(DOCS_IMAGES, { recursive: true });
-
-  const shot = async (nome) => {
-    const arquivo = path.join(OUT, `preview-${nome}.png`);
-    await page.waitForTimeout(600);
-    await page.screenshot({ path: arquivo });
-    console.log(`✔ ${arquivo}`);
-    return arquivo;
-  };
 
   const nav = async (label) => {
     await page.locator(".sidebar").getByRole("button", { name: new RegExp(`^${label}`) }).first().click();
@@ -64,141 +88,94 @@ async function main() {
     await page.waitForTimeout(400);
   };
 
+  const conjunto = async (lang, dir) => {
+    const T = TEXTOS[lang];
+    await mkdir(dir, { recursive: true });
+    const shot = async (nome) => {
+      const arquivo = path.join(dir, `preview-${nome}.png`);
+      await page.waitForTimeout(600);
+      await page.screenshot({ path: arquivo });
+      console.log(`✔ ${arquivo}`);
+    };
+    const modal = async (botao, nome) => {
+      const alvo = page.getByRole("button", { name: botao, exact: true }).first();
+      if (await alvo.count()) {
+        await alvo.click();
+        await page.waitForTimeout(500);
+        await shot(nome);
+        await page.keyboard.press("Escape");
+        await page.waitForTimeout(300);
+      } else {
+        console.warn(`! botão "${botao}" não encontrado; pulei ${nome}`);
+      }
+    };
+
+    await nav(T.visaoGeral);
+    await shot("dashboard");
+    await nav(T.pastas);
+    await shot("folders");
+    await modal(T.adicionarPasta, "add-folder");
+    await nav(T.arquivos);
+    await shot("files");
+    await nav(T.atividade);
+    await shot("activity");
+    await modal(T.limpar, "activity-clear");
+    await nav(T.conflitos);
+    await shot("conflicts");
+    await nav(T.lixeira);
+    await shot("trash");
+    await nav(T.ajustes);
+    await shot("settings");
+    await page.getByRole("tab", { name: T.abaContas }).first().click();
+    await page.waitForTimeout(400);
+    const adv = page.locator(`text=${T.avancado}`);
+    if (await adv.count()) {
+      await adv.first().scrollIntoViewIfNeeded();
+      await page.waitForTimeout(400);
+      await shot("settings-advanced");
+    }
+    await nav(T.visaoGeral);
+    await page.keyboard.press("Control+k");
+    await page.waitForTimeout(500);
+    await shot("palette");
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(300);
+
+    await page.getByRole("button", { name: T.tema }).first().click();
+    await nav(T.visaoGeral);
+    await shot("dark");
+    await page.getByRole("button", { name: T.tema }).first().click(); // volta ao tema claro
+    await page.waitForTimeout(300);
+  };
+
   await page.goto(BASE, { waitUntil: "networkidle" });
   await page.waitForSelector("text=Visão geral");
+  // Esconde o selo "Modo demonstração" das fotos.
+  await page.addStyleTag({ content: ".sidebar .sidebar-card:last-child { display: none }" });
 
-  // Ocultar selo "Modo demonstração" da foto
-  await page.addStyleTag({
-    content: ".sidebar .sidebar-card:last-child { display: none }",
-  });
+  await conjunto("pt", OUT);
 
-  // 1. Visão geral (tema claro)
-  console.log("Capturando Visão geral...");
-  await shot("dashboard");
-
-  // 2. Pastas
-  console.log("Capturando Pastas...");
-  await nav("Pastas");
-  await page.waitForSelector("text=Pastas");
-  await shot("folders");
-
-  // 3. Adicionar pasta (modal)
-  console.log("Capturando Adicionar pasta...");
-  const btnAdd = page.getByRole("button", { name: "Adicionar pasta" }).first();
-  if (await btnAdd.count()) {
-    await btnAdd.click();
-    await page.waitForTimeout(500);
-    await shot("add-folder");
-    await page.keyboard.press("Escape");
-    await page.waitForTimeout(300);
-  }
-
-  // 4. Arquivos
-  console.log("Capturando Arquivos...");
-  await nav("Arquivos");
-  await page.waitForSelector("text=Arquivos");
-  await shot("files");
-
-  // 5. Atividade
-  console.log("Capturando Atividade...");
-  await nav("Atividade");
-  await page.waitForSelector("text=Atividade");
-  await shot("activity");
-
-  // 6. Limpar atividade (modal)
-  console.log("Capturando Limpar atividade...");
-  const btnLimpar = page.getByRole("button", { name: "Limpar" }).first();
-  if (await btnLimpar.count()) {
-    await btnLimpar.click();
-    await page.waitForTimeout(500);
-    await shot("activity-clear");
-    await page.keyboard.press("Escape");
-    await page.waitForTimeout(300);
-  }
-
-  // 7. Conflitos
-  console.log("Capturando Conflitos...");
-  await nav("Conflitos");
-  await page.waitForSelector("text=Conflitos");
-  await shot("conflicts");
-
-  // 8. Ajustes
-  console.log("Capturando Ajustes...");
-  await nav("Ajustes");
-  await page.waitForSelector("text=Ajustes");
-  await shot("settings");
-
-  // 9. Ajustes Avançados
-  console.log("Capturando Ajustes Avançados...");
-  const adv = page.locator("text=Avançado · Google Drive");
-  if (await adv.count()) {
-    await adv.scrollIntoViewIfNeeded();
-    await page.waitForTimeout(400);
-    await shot("settings-advanced");
-    await page.evaluate(() => window.scrollTo(0, 0));
-  }
-
-  // 10. Paleta de comandos (Ctrl K)
-  console.log("Capturando Paleta de comandos...");
-  await page.keyboard.press("Control+k");
+  // Idioma em Ajustes → Geral (vale na hora).
+  await nav(TEXTOS.pt.ajustes);
+  await page.getByRole("button", { name: "English" }).first().click();
   await page.waitForTimeout(500);
-  await shot("palette");
-  await page.keyboard.press("Escape");
-  await page.waitForTimeout(300);
+  await conjunto("en", path.join(OUT, "en"));
 
-  // 11. Tema escuro
-  console.log("Capturando Tema escuro...");
-  const tema = page.getByRole("button", { name: /^Ativar tema (escuro|claro)$/ });
-  if (await tema.count()) {
-    await tema.first().click();
-    await nav("Visão geral");
-    await page.waitForTimeout(600);
-    await shot("dark");
-
-    // Também salvar cópia para flatpak.png
-    await page.screenshot({ path: path.join(OUT, "flatpak.png") });
-    console.log(`✔ ${path.join(OUT, "flatpak.png")}`);
-
-    await tema.first().click(); // restaura tema
+  // Imagens do site (mesmos nomes de antes).
+  const SITE_EN = path.join(SITE_IMAGES, "en");
+  await mkdir(SITE_EN, { recursive: true });
+  const mapa = {
+    dashboard: "visao-geral.png",
+    folders: "pastas.png",
+    files: "arquivos.png",
+    settings: "ajustes.png",
+    dark: "tema-escuro.png",
+  };
+  for (const [origem, destino] of Object.entries(mapa)) {
+    await copyFile(path.join(OUT, `preview-${origem}.png`), path.join(SITE_IMAGES, destino));
+    await copyFile(path.join(OUT, "en", `preview-${origem}.png`), path.join(SITE_EN, destino));
   }
-
-  // Copiar imagens correspondentes para site/public/assets/images/ do site
-  console.log("Atualizando site/public/assets/images/...");
-  await copyFile(path.join(OUT, "preview-dashboard.png"), path.join(DOCS_IMAGES, "visao-geral.png"));
-  await copyFile(path.join(OUT, "preview-folders.png"), path.join(DOCS_IMAGES, "pastas.png"));
-  await copyFile(path.join(OUT, "preview-files.png"), path.join(DOCS_IMAGES, "arquivos.png"));
-  await copyFile(path.join(OUT, "preview-settings.png"), path.join(DOCS_IMAGES, "ajustes.png"));
-  await copyFile(path.join(OUT, "preview-dark.png"), path.join(DOCS_IMAGES, "tema-escuro.png"));
-
-  // Capturar também as 5 telas em inglês para site/public/assets/images/en/
-  const DOCS_IMAGES_EN = path.join(DOCS_IMAGES, "en");
-  await mkdir(DOCS_IMAGES_EN, { recursive: true });
-  await nav("Ajustes");
-  const btnEn = page.getByRole("button", { name: "English" }).first();
-  if (await btnEn.count()) {
-    await btnEn.click();
-    await page.waitForTimeout(500);
-    await page.screenshot({ path: path.join(DOCS_IMAGES_EN, "ajustes.png") });
-    await nav("Overview");
-    await page.waitForTimeout(500);
-    await page.screenshot({ path: path.join(DOCS_IMAGES_EN, "visao-geral.png") });
-    await nav("Folders");
-    await page.waitForTimeout(500);
-    await page.screenshot({ path: path.join(DOCS_IMAGES_EN, "pastas.png") });
-    await nav("Files");
-    await page.waitForTimeout(500);
-    await page.screenshot({ path: path.join(DOCS_IMAGES_EN, "arquivos.png") });
-    const temaEn = page.getByRole("button", { name: /^Switch to (dark|light) theme$/ });
-    if (await temaEn.count()) {
-      await temaEn.first().click();
-      await nav("Overview");
-      await page.waitForTimeout(600);
-      await page.screenshot({ path: path.join(DOCS_IMAGES_EN, "tema-escuro.png") });
-    }
-    console.log("✔ Capturas em inglês salvas em site/public/assets/images/en/");
-  }
-  await copyFile(path.join(OUT, "preview-dark.png"), path.join(DOCS_IMAGES, "tema-escuro.png"));
-  console.log("✔ Imagens de site/public/assets/images/ atualizadas!");
+  console.log("✔ Imagens do site atualizadas (site/public/assets/images e images/en).");
 
   await context.close();
   await browser.close();

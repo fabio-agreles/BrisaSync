@@ -1,51 +1,77 @@
 # BrisaSync
 
-Two-way sync between folders on this computer and **Google Drive**, **OneDrive**, **Dropbox**, or **Nextcloud** — with a clean, focused interface instead of a cluttered control panel. Built with [Tauri 2](https://tauri.app) (Rust + React), with the [rclone bisync](https://rclone.org/bisync/) engine bundled inside every package.
+[![Latest release](https://img.shields.io/github/v/release/fabio-agreles/BrisaSync?include_prereleases&label=release)](https://github.com/fabio-agreles/BrisaSync/releases/latest)
+[![CI](https://github.com/fabio-agreles/BrisaSync/actions/workflows/ci.yml/badge.svg)](https://github.com/fabio-agreles/BrisaSync/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+![Linux and Windows](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-informational)
 
-**English** · [Português](README.pt-BR.md)
+Two-way sync between folders on your computer and **Google Drive**, **OneDrive**, **Dropbox**, or **Nextcloud**, with a clean, focused interface instead of a cluttered control panel. Built with [Tauri 2](https://tauri.app) (Rust + React), with the [rclone bisync](https://rclone.org/bisync/) engine bundled inside every package.
 
-![BrisaSync in the dark theme](app/docs/previews/preview-dark.png)
+**Website:** [brisasync.com.br](https://brisasync.com.br/) · **English** · [Português](README.pt-BR.md)
 
-## What it does
+![BrisaSync overview in the dark theme](app/docs/previews/en/preview-dark.png)
 
-- **Real bisync**: changes made locally and in the cloud travel both ways automatically — not a one-way mirror.
-- **Four cloud providers**: connect **Google Drive**, **OneDrive**, **Dropbox**, and **Nextcloud** accounts in one place, with support for your own Google OAuth credentials.
-- **Fast cloud change detection**: lightweight polling of the Google Drive, OneDrive, and Dropbox change APIs every 30 seconds (and of the account root listing on Nextcloud), avoiding heavy full scans when nothing changed. On Drive, OneDrive, and Dropbox, only the synced folder that contains the change runs: a new file elsewhere in the account doesn't wake every folder. Local edits made in the middle of a long sync go up right after it finishes.
-- **Visual selective sync**: choose which cloud subfolders to sync or ignore per profile without editing filter rules by hand.
-- **Drag-and-drop cloud browser**: browse remote folders, download individual files, or drag and drop multiple files and folders to upload.
-- **Side-by-side conflict resolution**: compare conflicting versions and pick which one stays, then resume syncing immediately.
-- **Safety brake**: if one side becomes empty while the other is not, sync is blocked instead of wiping the full side.
-- **Folders that can't be synced**: the root (`/` or `C:\`), your whole home folder, the app's own data folder, and rclone's config and cache folders (or any folder containing or inside them) are refused as the local folder. If a local folder that had already synced disappears (for example an unplugged disk), the app reports it and downloads nothing.
-- **Proxy support**: set an `http://` or `https://` proxy in Settings → Sync → Network, or leave it empty to use the system one (`HTTP_PROXY`). It applies to syncing, cloud change checks, sign-in, and updates; the diagnostics report hides its password.
-- **Desktop integration**: system tray with live speed and progress, autostart, native notifications, bandwidth limits, ignore rules, light/dark theme, built-in updater, and a secret-free diagnostics report.
-- **Portuguese and English**, switched in Settings → General → Language (no restart), with zero telemetry. Besides direct traffic to your cloud provider, the app only asks `api.github.com` for the latest release (on launch and once a day, carrying no files or account data) and downloads the update from GitHub when you choose to install it. The automatic check can be turned off in Settings → About → "Check for updates automatically".
-- **Optional Pix donations** in Settings, for anyone who wants to support the project (QR code and copy-and-paste code). No feature depends on it.
+## Highlights
+
+- **Real two-way sync**: changes made locally and in the cloud travel both ways automatically, not a one-way mirror.
+- **Four cloud providers** in one place: Google Drive, OneDrive, Dropbox, and Nextcloud, with the option to use your own Google or Dropbox app credentials.
+- **Fast cloud change detection**: light polling of the Google Drive, OneDrive, and Dropbox change APIs every 30 seconds (and of the account root on Nextcloud). Only the folder that contains the change runs.
+- **Safe by default**:
+  - if one side becomes empty while the other is not, sync stops instead of wiping the full side;
+  - when a sync would delete more than half of a folder, the app asks first;
+  - resyncing (which would bring back deleted files) only happens after you confirm;
+  - replaced or deleted files are kept for 30 days in a trash, on your computer and in your cloud.
+- **Side-by-side conflicts**: compare both versions and pick which one stays.
+- **Visual selective sync**: choose which cloud subfolders to sync, without writing filter rules.
+- **Cloud file browser** with drag and drop to upload files and folders.
+- **Desktop integration**: tray icon with live speed and progress, autostart, native notifications, bandwidth limits, ignore rules, proxy support, light and dark themes, keyboard shortcuts, and a built-in updater.
+- **Portuguese and English**, switched in Settings → General → Language, no restart.
+- **No server and no telemetry**: files go straight between your computer and your cloud provider. The only other request is a release check to `api.github.com` (on launch and once a day), which you can turn off in Settings → About.
+
+## Screenshots
+
+| | |
+| --- | --- |
+| ![Overview](app/docs/previews/en/preview-dashboard.png) | ![Folders](app/docs/previews/en/preview-folders.png) |
+| ![Cloud file browser](app/docs/previews/en/preview-files.png) | ![Conflicts side by side](app/docs/previews/en/preview-conflicts.png) |
+| ![Trash and previous versions](app/docs/previews/en/preview-trash.png) | ![Settings](app/docs/previews/en/preview-settings.png) |
 
 ## Install
 
-Download from [Releases](https://github.com/fabio-agreles/BrisaSync/releases/latest):
+Download from [Releases](https://github.com/fabio-agreles/BrisaSync/releases/latest) or from the [website](https://brisasync.com.br/#baixar):
 
 | Package | For |
 | --- | --- |
-| `BrisaSync_x.y.z_amd64.deb` | Debian, Ubuntu, Mint — `sudo apt install ./*.deb` |
-| `BrisaSync-x.y.z-*.x86_64.rpm` | Fedora, RHEL, openSUSE — `sudo dnf install ./*.rpm` |
-| `brisasync-*-x86_64.pkg.tar.zst` | Arch, Manjaro, EndeavourOS — `sudo pacman -U ./*.pkg.tar.zst`, or build it yourself with the [`PKGBUILD`](packaging/arch/PKGBUILD) (`makepkg -si`) |
+| `BrisaSync_x.y.z_amd64.deb` | Debian, Ubuntu, Mint: `sudo apt install ./*.deb` |
+| `BrisaSync-x.y.z-*.x86_64.rpm` | Fedora, RHEL, openSUSE: `sudo dnf install ./*.rpm` |
+| `brisasync-*-x86_64.pkg.tar.zst` | Arch, Manjaro, EndeavourOS: `sudo pacman -U ./*.pkg.tar.zst`, or build it with the [`PKGBUILD`](packaging/arch/PKGBUILD) (`makepkg -si`) |
 | `BrisaSync_x.y.z_amd64.AppImage` | Any Linux, no install (uses the system WebKitGTK) |
 | `BrisaSync-vx.y.z-x86_64.flatpak` | Flatpak (`app.brisasync.BrisaSync`), sandboxed |
 | `BrisaSync_x.y.z_x64-setup.exe` | Windows 10/11 (NSIS installer, not code-signed) |
 
 rclone ships inside every package: you don't need to install it separately.
 
+**Updates:** on Windows, `.deb`, and AppImage the app updates itself (Settings → About). For Arch and rpm installs it shows the terminal command to run, and Flatpak links to the release page.
+
+## Privacy and security
+
+- [Privacy policy](PRIVACIDADE.md) (in Portuguese, with an English summary at the end; also on the [website](https://brisasync.com.br/privacidade.html)).
+- [Security policy](SECURITY.md): how to report a vulnerability privately (never in a public issue).
+
 ## Documentation
 
-- [`app/README.md`](app/README.md) — architecture, running from source, speed decisions, and known limits.
-- [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD) — Arch Linux package recipe (repackages the release `.deb`; rclone included).
-- [`app/flatpak/README.md`](app/flatpak/README.md) — offline Flatpak build and Flathub manifest details.
-- [`PRIVACIDADE.md`](PRIVACIDADE.md) — privacy policy (English summary at the end).
-- [`SECURITY.md`](SECURITY.md) — how to report a vulnerability (never in a public issue) and what to expect.
+- [`CHANGELOG.md`](CHANGELOG.md): release notes (in Portuguese; short English history on the [website](https://brisasync.com.br/#novidades)).
+- [`app/README.md`](app/README.md): architecture, running from source, and known limits (in Portuguese).
+- [`app/flatpak/README.md`](app/flatpak/README.md): offline Flatpak build and manifest details (in Portuguese).
+- [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD): Arch Linux package recipe (repackages the release `.deb`).
 
 ## Status
 
-Runs on Linux (Flatpak, `.deb`, `.rpm`, Arch package, AppImage) and Windows. Current version: **1.2.0-rc.5** (release candidate). Known limitations: packages are not code-signed (SmartScreen warns on Windows), the AppImage does not bundle WebKitGTK, and the default Google OAuth project is unverified (capped at 100 accounts — you can use your own Google Cloud credentials in Settings → Advanced).
+Runs on Linux (Flatpak, `.deb`, `.rpm`, Arch package, AppImage) and Windows. Current version: **1.2.0-rc.5** (release candidate).
 
-License: [MIT](LICENSE).
+Known limitations:
+- packages are not code-signed, so SmartScreen warns on Windows;
+- the AppImage does not bundle WebKitGTK;
+- the default Google OAuth project is not verified yet: it is capped at 100 accounts and shows an "unverified app" warning. You can use your own Google Cloud credentials in Settings → Accounts & Advanced.
+
+Found a bug? [Open an issue](https://github.com/fabio-agreles/BrisaSync/issues). License: [MIT](LICENSE).
