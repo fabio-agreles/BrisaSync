@@ -68,6 +68,23 @@
   </screenshots>
 
   <releases>
+    <release version="1.2.0-rc.5" date="2026-12-08" type="development">
+      <description>
+        <p>Quinta versão candidata (Release Candidate): correções de uma nova auditoria de lançamento e da revisão de interface.</p>
+        <ul>
+          <li>Uma sincronização interrompida (pausa, saída, atualização, arquivo preso por outro programa) é retomada na rodada seguinte, sem precisar ressincronizar.</li>
+          <li>Quando o motor ainda exige uma ressincronização, a pasta espera a sua confirmação: nenhuma rodada automática traz de volta arquivos que você apagou.</li>
+          <li>Toda ressincronização pedida na tela mostra antes o que vai acontecer. Um erro de causa desconhecida só tenta de novo.</li>
+          <li>Senha de aplicativo do Nextcloud recusada aparece como autorização expirada, com o caminho para reconectar a conta.</li>
+          <li>Na lixeira local, um arquivo apagado de novo no mesmo caminho recebe a data da nova exclusão e fica 30 dias a partir dela.</li>
+          <li>No Wayland (KDE e GNOME), a janela mostra o ícone do BrisaSync em vez do ícone genérico.</li>
+          <li>Erros ganham destaque na Visão geral, com o botão Ver o problema, e os avisos de erro ficam na tela até você fechar e são lidos pelo leitor de tela.</li>
+          <li>Melhor contraste no tema claro, termos técnicos de Conflitos reunidos em Detalhes técnicos e menus navegáveis pelo teclado.</li>
+          <li>Os atalhos das seções passam a ser Alt+1 a Alt+7.</li>
+          <li>Atualização de dependências com correções de segurança.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.2.0-rc.4" date="2026-12-07" type="development">
       <description>
         <p>Quarta versão candidata (Release Candidate): ajustes pedidos depois da rc.3.</p>
