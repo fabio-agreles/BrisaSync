@@ -4,6 +4,7 @@ import { Icon } from "./Icons";
 import { Modal } from "./Modal";
 import { type ToastKind } from "./Toasts";
 import { api, errorMessage, isDesktop } from "../lib/bridge";
+import { causaDoErro } from "../lib/erros";
 import { locale, useT } from "../lib/i18n";
 import { parentPath } from "../lib/format";
 import type { Account, RemoteEntry } from "../lib/types";
@@ -56,7 +57,11 @@ export function AddFolderModal({
       .catch((cause) => {
         if (cancelado) return;
         setFolders([]);
-        setFoldersError(errorMessage(cause));
+        // Causa conhecida (autorização expirada, rede…) em palavras; o texto
+        // cru do rclone só quando não há tradução.
+        const texto = errorMessage(cause);
+        const causa = causaDoErro(texto);
+        setFoldersError(causa ? `${t(causa.titulo)}. ${t(causa.acao)}` : texto);
       })
       .finally(() => {
         if (!cancelado) setLoadingFolders(false);

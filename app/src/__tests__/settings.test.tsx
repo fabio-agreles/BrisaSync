@@ -173,11 +173,11 @@ describe("Ajustes em abas", () => {
           url: "https://github.com/x",
           assetUrl: null,
           assetName: null,
-          comando: "sudo pacman -U https://github.com/x/c.zst",
+          comando: "cd /tmp && curl -fL -o c.zst https://github.com/x/c.zst && sudo pacman -U ./c.zst",
         },
       },
     );
-    expect(screen.getByText("sudo pacman -U https://github.com/x/c.zst")).toBeInTheDocument();
+    expect(screen.getByText("cd /tmp && curl -fL -o c.zst https://github.com/x/c.zst && sudo pacman -U ./c.zst")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Copiar comando" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Atualizar agora" })).toBeNull();
   });

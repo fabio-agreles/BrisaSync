@@ -40,10 +40,14 @@ Rode em cada formato instalado a partir da rc.4. Pré-requisito: a rc.5 publicad
   Esperado: o próprio arquivo do AppImage é atualizado e o app reabre na 1.2.0-rc.5.
   Obs.:
 - [ ] **1.4 Arch.** **Verificar**.
-  Esperado: **não** aparece "Atualizar agora". Aparece "Instalado pelo gerenciador de pacotes: atualize pelo terminal com o comando abaixo." com `sudo pacman -U https://…/brisasync-1.2.0rc5-1-x86_64.pkg.tar.zst`. **Copiar comando** mostra "Comando copiado."; colado no terminal, atualiza, e o app aberto de novo está na rc.5.
+  Esperado: **não** aparece "Atualizar agora". Aparece "Instalado pelo gerenciador de pacotes: atualize pelo terminal com o comando abaixo." com `sudo pacman -U https://…/brisasync-1.2.0rc5-1-x86_64.pkg.tar.zst`, e **Copiar comando** mostra "Comando copiado.". Defeito conhecido da rc.4: o pacman recusa instalar pela URL porque o pacote não tem assinatura GPG. Atualize baixando antes, que é o formato que a rc.5 passa a mostrar:
+  ```bash
+  cd /tmp && curl -fL -o brisasync-1.2.0rc5-1-x86_64.pkg.tar.zst https://github.com/fabio-agreles/BrisaSync/releases/download/v1.2.0-rc.5/brisasync-1.2.0rc5-1-x86_64.pkg.tar.zst && sudo pacman -U ./brisasync-1.2.0rc5-1-x86_64.pkg.tar.zst
+  ```
+  O app aberto de novo está na rc.5. Na rc.5 o comando aparece numa linha só, com rolagem (confira quando houver versão mais nova).
   Obs.:
 - [ ] **1.5 rpm.** **Verificar**.
-  Esperado: igual ao 1.4, com `sudo dnf install https://…/BrisaSync-1.2.0-0.rc.5.x86_64.rpm`.
+  Esperado: igual ao 1.4, com `sudo dnf install https://…/BrisaSync-1.2.0-0.rc.5.x86_64.rpm` (o dnf aceita pela URL). Na rc.5 o comando passa a ser `cd /tmp && curl -fL -o … && sudo dnf install ./…`.
   Obs.:
 - [ ] **1.6 Flatpak.** **Verificar**.
   Esperado: só o botão **Baixar**, que abre a página da versão. Sem "Atualizar agora" e sem comando.

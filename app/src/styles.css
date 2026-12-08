@@ -2763,7 +2763,7 @@ a {
 }
 .menu-item:hover,
 .menu-item:focus-visible {
-  background: var(--surface-2, rgba(127, 127, 127, 0.12));
+  background: var(--surface-3);
 }
 .menu-item:focus-visible {
   outline: 2px solid var(--accent);
@@ -2829,4 +2829,16 @@ a {
   font-size: var(--fs-sm);
   color: var(--muted);
   line-height: 1.35;
+}
+
+/* Comando do terminal em Ajustes → Sobre (Arch e rpm): uma linha, rola na horizontal. */
+.comando-terminal {
+  display: block;
+  margin-top: 6px;
+  padding: 6px 8px;
+  white-space: pre;
+  overflow-x: auto;
+  border-radius: var(--radius-sm);
+  background: var(--surface-3);
+  font-size: var(--fs-sm);
 }

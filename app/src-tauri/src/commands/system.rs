@@ -712,13 +712,31 @@ fn instalacao_atual() -> Instalacao {
     }
 }
 
+/// Comando do terminal para quem instalou pelo pacman ou pelo dnf: baixa o
+/// pacote em /tmp e instala o arquivo local. Instalando direto da URL, o pacman
+/// aplica o `SigLevel` do pacman.conf (`Required` por padrão), procura um
+/// `.sig` que o release não tem e recusa o pacote; arquivo local segue o
+/// `LocalFileSigLevel` (`Optional`). O dnf faz o mesmo nos dois formatos.
+/// Nome e URL vão para o shell, então só passam com caracteres seguros.
 pub(crate) fn comando_de_atualizacao(inst: Instalacao, assets: &[Value]) -> Option<String> {
     let (gerenciador, sufixo) = match inst {
         Instalacao::Pacman => ("sudo pacman -U", ".pkg.tar.zst"),
         Instalacao::Rpm => ("sudo dnf install", ".rpm"),
         Instalacao::Outra => return None,
     };
-    escolher_asset_por_sufixo(assets, sufixo).map(|(url, _)| format!("{gerenciador} {url}"))
+    let (url, nome) = escolher_asset_por_sufixo(assets, sufixo)?;
+    let seguro = |texto: &str, extras: &str| {
+        !texto.is_empty()
+            && texto
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._+-".contains(c) || extras.contains(c))
+    };
+    if !seguro(&nome, "") || !seguro(&url, ":/~%") {
+        return None;
+    }
+    Some(format!(
+        "cd /tmp && curl -fL -o {nome} {url} && {gerenciador} ./{nome}"
+    ))
 }
 
 /// Mensagem para uma resposta HTTP de erro da API de releases.
@@ -1579,11 +1597,24 @@ mod tests {
         let a = assets.as_array().unwrap();
         assert_eq!(
             comando_de_atualizacao(Instalacao::Pacman, a).as_deref(),
-            Some("sudo pacman -U https://github.com/x/c.zst")
+            Some(
+                "cd /tmp && curl -fL -o brisasync-1.2.0rc4-1-x86_64.pkg.tar.zst \
+                 https://github.com/x/c.zst && sudo pacman -U ./brisasync-1.2.0rc4-1-x86_64.pkg.tar.zst"
+            )
         );
         assert_eq!(
             comando_de_atualizacao(Instalacao::Rpm, a).as_deref(),
-            Some("sudo dnf install https://github.com/x/b.rpm")
+            Some(
+                "cd /tmp && curl -fL -o BrisaSync-1.2.0-0.rc.4.x86_64.rpm \
+                 https://github.com/x/b.rpm && sudo dnf install ./BrisaSync-1.2.0-0.rc.4.x86_64.rpm"
+            )
+        );
+        // Nada que o shell interprete passa para o comando.
+        let ruim =
+            json!([{"name":"x;rm -rf ~.rpm","browser_download_url":"https://github.com/x/b.rpm"}]);
+        assert_eq!(
+            comando_de_atualizacao(Instalacao::Rpm, ruim.as_array().unwrap()),
+            None
         );
         assert_eq!(comando_de_atualizacao(Instalacao::Outra, a), None);
         assert_eq!(comando_de_atualizacao(Instalacao::Pacman, &[]), None);

@@ -4,6 +4,12 @@ import { causaDoErro } from "../lib/erros";
 describe("causaDoErro", () => {
   it.each([
     ["bisync aborted: couldn't fetch token: invalid_grant", "autorizacao", false],
+    [
+      "rclone operations/list: error in ListJSON: couldn't list directory: googleapi: Error 401: Request had invalid authentication credentials. More details: Reason: authError, Message: Invalid Credentials",
+      "autorizacao",
+      false,
+    ],
+    ["webdav: Unauthorized: 401 Unauthorized", "autorizacao", false],
     ["dial tcp: lookup graph.microsoft.com: no such host", "rede", false],
     ["googleapi: Error 403: storageQuotaExceeded", "espaco", false],
     ["Error 429: Too Many Requests", "limite", false],

@@ -91,7 +91,8 @@ export function AbaSobre({
                 <div className="row-desc">
                   {t("Instalado pelo gerenciador de pacotes: atualize pelo terminal com o comando abaixo.")}
                   <br />
-                  <code>{atualizacao.comando}</code>
+                  {/* Numa linha só, com rolagem: quebrado na tela, parecia ter espaços. */}
+                  <code className="comando-terminal">{atualizacao.comando}</code>
                 </div>
               ) : null}
             </div>

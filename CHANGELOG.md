@@ -9,7 +9,8 @@ Quinta versão candidata (Release Candidate): correções de uma nova auditoria 
 - Uma sincronização interrompida (pausa, saída, atualização, arquivo preso por outro programa) é retomada na rodada seguinte, sem precisar ressincronizar.
 - Quando o motor ainda exige uma ressincronização, a pasta espera a sua confirmação: nenhuma rodada automática traz de volta arquivos que você apagou.
 - Toda ressincronização pedida na tela mostra antes o que vai acontecer. Um erro de causa desconhecida só tenta de novo.
-- Senha de aplicativo do Nextcloud recusada aparece como autorização expirada, com o caminho para reconectar a conta.
+- Senha de aplicativo do Nextcloud recusada e acesso revogado no Google aparecem como autorização expirada, com o caminho para reconectar a conta, também ao escolher a pasta na nuvem.
+- No Arch e no rpm, o comando de atualização baixa o pacote antes de instalar: o pacman recusava instalar direto do endereço por falta de assinatura.
 - Na lixeira local, um arquivo apagado de novo no mesmo caminho recebe a data da nova exclusão e fica 30 dias a partir dela.
 - No Wayland (KDE e GNOME), a janela mostra o ícone do BrisaSync em vez do ícone genérico.
 - Erros ganham destaque na Visão geral, com o botão Ver o problema, e os avisos de erro ficam na tela até você fechar e são lidos pelo leitor de tela.

@@ -457,6 +457,22 @@ describe("AddFolderModal: trocar a conta", () => {
     expect(campo).toHaveValue("");
     await waitFor(() => expect(api.listRemote).toHaveBeenCalledWith("b", ""));
   });
+
+  it("erro de autorização na lista vira texto em palavras", async () => {
+    vi.spyOn(api, "listRemote").mockRejectedValue(
+      "rclone operations/list: error in ListJSON: couldn't list directory: googleapi: Error 401: Request had invalid authentication credentials.",
+    );
+    render(
+      <AddFolderModal
+        accounts={[{ name: "a", provider: "drive", label: "A", clientOrigem: "brisasync" }]}
+        onClose={() => {}}
+        onCreate={async () => {}}
+        notify={() => {}}
+      />,
+    );
+    expect(await screen.findByText(/^Autorização expirada\. Remova as pastas/)).toBeInTheDocument();
+    expect(screen.queryByText(/googleapi/)).not.toBeInTheDocument();
+  });
 });
 
 describe("Conflitos: linguagem para leigos", () => {

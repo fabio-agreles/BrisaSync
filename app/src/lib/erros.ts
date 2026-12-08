@@ -106,6 +106,8 @@ const POR_TEXTO: { id: IdCausa; agulhas: string[] }[] = [
       "token expired",
       // WebDAV/Nextcloud: senha de aplicativo errada ou revogada.
       "401 unauthorized",
+      // Google: token revogado (Error 401 … authError).
+      "invalid authentication credentials",
       "autorização da conta expirou",
       "account authorization expired",
     ],

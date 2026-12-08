@@ -249,7 +249,9 @@ pub(crate) fn codigo_do_erro(error: &str) -> Option<&'static str> {
     let tem = |agulhas: &[&str]| agulhas.iter().any(|agulha| lower.contains(agulha));
     // WebDAV/Nextcloud não tem token: senha de aplicativo errada ou revogada
     // volta como HTTP 401. A saída é a mesma: conectar a conta de novo.
-    if falha_de_token(error) || tem(&["401 unauthorized"]) {
+    // O Google responde `Error 401: Request had invalid authentication
+    // credentials` (authError) quando o token foi revogado.
+    if falha_de_token(error) || tem(&["401 unauthorized", "invalid authentication credentials"]) {
         return Some("autorizacao");
     }
     if barrou_exclusoes(error) {
@@ -648,6 +650,10 @@ mod tests {
             ("oauth2: \"invalid_grant\"", "autorizacao"),
             (
                 "webdav: couldn't list files: Unauthorized: 401 Unauthorized",
+                "autorizacao",
+            ),
+            (
+                "couldn't list directory: googleapi: Error 401: Request had invalid authentication credentials. Expected OAuth 2 access token, login cookie or other valid authentication credential. More details: Reason: authError, Message: Invalid Credentials",
                 "autorizacao",
             ),
             ("Bisync critical error: too many deletes", "exclusoes"),
