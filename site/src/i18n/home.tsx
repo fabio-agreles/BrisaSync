@@ -1,5 +1,5 @@
 import { defineDict } from "@/i18n";
-import { VERSION } from "@/lib/release";
+import { IS_RC, VERSION } from "@/lib/release";
 
 const GH = "https://github.com/fabio-agreles/BrisaSync";
 const link = "font-medium text-[hsl(var(--primary))] underline underline-offset-4";
@@ -136,22 +136,22 @@ export const homeDict = defineDict(
     /* what's new */
     new_eyebrow: "Novidades",
     new_title: `Novidades da ${VERSION}`,
-    new_1_t: "Mais seguro por padrão",
-    new_1_p: "O Nextcloud por http:// só é aceito para um servidor local de verdade, e as senhas OAuth não ficam mais expostas na interface.",
-    new_2_t: "Pastas sobrepostas recusadas",
-    new_2_p: "Pastas que se sobrepõem são recusadas mesmo com atalhos (symlinks) ou subpastas que ainda não existem.",
-    new_3_t: "Envios e downloads sem esbarrão",
-    new_3_p: "Envios e downloads pela aba Arquivos esperam a sincronização da mesma pasta terminar, e a cópia de segurança do envio fica fora da pasta sincronizada.",
-    new_4_t: "Sair e atualizar com calma",
-    new_4_p: "Fechar o app ou atualizar durante uma sincronização pergunta antes e para as tarefas com calma.",
-    new_5_t: "Observação de pastas mais leve",
-    new_5_p: "A observação de pastas ignora node_modules, as regras de ignorar e as subpastas excluídas.",
-    new_6_t: "Lixeira que se cuida",
-    new_6_p: "Esvaziar a lixeira pede confirmação, e a lixeira de pastas removidas expira sozinha em 30 dias.",
-    new_7_t: "Retentativas e falhas visíveis",
-    new_7_p: "As retentativas automáticas mantêm a espera crescente, e as falhas aparecem no cartão da pasta.",
-    new_8_t: "Arquivos estável e erros em inglês",
-    new_8_p: "Arrastar e soltar fica estável na aba Arquivos, os avisos só aparecem depois de o salvamento ser confirmado e as mensagens de erro também existem em inglês.",
+    new_1_t: "Exclusões respeitadas",
+    new_1_p: "Uma sincronização interrompida é retomada na rodada seguinte, e nenhuma ressincronização roda sem a sua confirmação: arquivos que você apagou não voltam sozinhos.",
+    new_2_t: "Ressincronizar com aviso",
+    new_2_p: "Antes de ressincronizar, o app explica o que vai mudar. Um erro de causa desconhecida só tenta de novo.",
+    new_3_t: "Lixeira com data certa",
+    new_3_p: "A Lixeira tem item próprio na barra lateral, e um arquivo apagado de novo fica 30 dias a partir da nova exclusão.",
+    new_4_t: "Erros que se explicam",
+    new_4_p: "Erros ganham destaque na Visão geral, com o botão Ver o problema, e os avisos de erro ficam na tela até você fechar.",
+    new_5_t: "Nextcloud e Dropbox mais claros",
+    new_5_p: "Senha de aplicativo do Nextcloud recusada pede para reconectar a conta, e o Dropbox avisa sobre o limite de contas e mostra como usar um app próprio.",
+    new_6_t: "Teclado e leitor de tela",
+    new_6_p: "Atalhos Alt+1 a Alt+7, menus navegáveis pelas setas, avisos lidos pelo leitor de tela e mais contraste no tema claro.",
+    new_7_t: "Ícone certo no Wayland",
+    new_7_p: "No KDE e no GNOME com Wayland, a janela mostra o ícone do BrisaSync em vez do ícone genérico.",
+    new_8_t: "Atualização em todos os pacotes",
+    new_8_p: "Quem instalou pelo Arch ou pelo rpm recebe o comando para atualizar pelo terminal, e o motor para antes de a nova versão ser instalada.",
 
     /* downloads */
     dl_eyebrow: "Baixar",
@@ -159,7 +159,8 @@ export const homeDict = defineDict(
     dl_title_i: "É grátis.",
     version_note: (
       <p>
-        Esta é a versão {VERSION}, a atual para todos. É uma versão candidata (RC): pronta para uso, salvo problemas de última hora:{" "}
+        Esta é a versão {VERSION}, a atual para todos.{" "}
+        {IS_RC ? "É uma versão candidata (RC): pronta para uso, salvo problemas de última hora:" : "Se algo der errado,"}{" "}
         <a href={`${GH}/issues`} target="_blank" rel="noreferrer" className={link}>
           conte o que encontrar
         </a>
@@ -364,29 +365,30 @@ export const homeDict = defineDict(
 
     new_eyebrow: "What’s new",
     new_title: `What’s new in ${VERSION}`,
-    new_1_t: "Safer by default",
-    new_1_p: "Nextcloud over http:// is only accepted for a genuinely local server, and OAuth secrets are no longer exposed in the interface.",
-    new_2_t: "Overlapping folders refused",
-    new_2_p: "Overlapping folders are refused even through shortcuts (symlinks) or subfolders that do not exist yet.",
-    new_3_t: "Uploads and downloads no longer collide",
-    new_3_p: "Uploads and downloads in the Files tab wait for the same folder’s sync to finish, and the upload safety copy stays outside the synced folder.",
-    new_4_t: "Quit and update gracefully",
-    new_4_p: "Closing the app or updating during a sync asks first and stops the tasks gently.",
-    new_5_t: "Lighter folder watching",
-    new_5_p: "Folder watching skips node_modules, your ignore rules, and excluded subfolders.",
-    new_6_t: "A trash that looks after itself",
-    new_6_p: "Emptying the trash asks for confirmation, and the trash of removed folders expires on its own after 30 days.",
-    new_7_t: "Visible retries and failures",
-    new_7_p: "Automatic retries keep a growing wait, and failures show on the folder card.",
-    new_8_t: "Stable Files tab and English errors",
-    new_8_p: "Drag and drop is stable in the Files tab, notices only appear once saving is confirmed, and error messages are also available in English.",
+    new_1_t: "Deletions respected",
+    new_1_p: "An interrupted sync resumes on the next run, and no resync runs without your confirmation: files you deleted don’t come back on their own.",
+    new_2_t: "Resync with a heads-up",
+    new_2_p: "Before resyncing, the app explains what will change. An error with an unknown cause just tries again.",
+    new_3_t: "Trash with the right date",
+    new_3_p: "Trash has its own sidebar entry, and a file deleted again stays 30 days from the new deletion.",
+    new_4_t: "Errors that explain themselves",
+    new_4_p: "Errors stand out on the Overview, with a See the problem button, and error notices stay on screen until you close them.",
+    new_5_t: "Clearer Nextcloud and Dropbox",
+    new_5_p: "A rejected Nextcloud app password asks you to reconnect the account, and Dropbox warns about its account limit and shows how to use your own app.",
+    new_6_t: "Keyboard and screen readers",
+    new_6_p: "Alt+1 to Alt+7 shortcuts, menus you can move through with the arrow keys, notices read by screen readers and more contrast in the light theme.",
+    new_7_t: "Right icon on Wayland",
+    new_7_p: "On KDE and GNOME with Wayland, the window shows the BrisaSync icon instead of the generic one.",
+    new_8_t: "Updates for every package",
+    new_8_p: "Arch and rpm installs get the command to update from the terminal, and the sync engine stops before the new version is installed.",
 
     dl_eyebrow: "Download",
     dl_title: "Pick your system.",
     dl_title_i: "It’s free.",
     version_note: (
       <p>
-        This is version {VERSION}, the current one for everyone. It is a release candidate (RC): ready to use unless last-minute problems show up:{" "}
+        This is version {VERSION}, the current one for everyone.{" "}
+        {IS_RC ? "It is a release candidate (RC): ready to use unless last-minute problems show up:" : "If something goes wrong,"}{" "}
         <a href={`${GH}/issues`} target="_blank" rel="noreferrer" className={link}>
           tell us what you find
         </a>

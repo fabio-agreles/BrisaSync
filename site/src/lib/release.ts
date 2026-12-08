@@ -1,4 +1,7 @@
-export const VERSION = "1.2.0-rc.3";
+export const VERSION = "1.2.0-rc.5";
+
+/** Versão candidata (RC): o site mostra o selo e o aviso de pré-lançamento. */
+export const IS_RC = VERSION.includes("-rc.");
 
 export const RELEASE_BASE = `https://github.com/fabio-agreles/BrisaSync/releases/download/v${VERSION}/`;
 

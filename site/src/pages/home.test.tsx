@@ -53,13 +53,13 @@ async function pick(c: ReturnType<typeof render>, os: "linux" | "windows", id: s
 }
 
 describe("Home em português", () => {
-  it("mostra a rc.3, sem 'beta', e o card do Arch com o .pkg.tar.zst e pacman -U", async () => {
+  it("mostra a rc.5, sem 'beta', e o card do Arch com o .pkg.tar.zst e pacman -U", async () => {
     const c = renderHome("pt");
     expect(c.container.textContent).toContain(VERSION);
     expect(c.container.textContent ?? "").not.toMatch(/beta/i);
     expect(c.container.textContent).toContain("Arch, Manjaro, EndeavourOS");
     await pick(c, "linux", "arch");
-    await waitFor(() => expect(c.container.textContent).toContain("sudo pacman -U ./brisasync-1.2.0rc3-1-x86_64.pkg.tar.zst"));
+    await waitFor(() => expect(c.container.textContent).toContain("sudo pacman -U ./brisasync-1.2.0rc5-1-x86_64.pkg.tar.zst"));
     expect(c.container.textContent).not.toContain("makepkg");
     const btn = c.getByTestId("button-download-file");
     expect(btn.getAttribute("href")?.endsWith(".pkg.tar.zst")).toBe(true);
@@ -83,7 +83,7 @@ describe("Home em português", () => {
   it("tem a seção de novidades e o bloco do Pix", () => {
     const c = renderHome("pt");
     expect(c.container.querySelector("#novidades")).not.toBeNull();
-    expect(c.container.textContent).toContain("Novidades da 1.2.0-rc.3");
+    expect(c.container.textContent).toContain("Novidades da 1.2.0-rc.5");
     expect(c.container.textContent).toContain("Apoie o projeto");
   });
 });
@@ -94,7 +94,7 @@ describe("Home em inglês", () => {
     const text = c.container.textContent ?? "";
     for (const m of [" você ", "Baixar", "Privacidade", " não ", "Novidades", "Fotos", "nuvem", "Relatório", "Documentos"]) expect(text).not.toContain(m);
     expect(text).not.toMatch(/beta/i);
-    expect(text).toContain("What’s new in 1.2.0-rc.3");
+    expect(text).toContain("What’s new in 1.2.0-rc.5");
     expect(text).not.toContain("Pix");
   });
 
@@ -108,7 +108,7 @@ describe("Home em inglês", () => {
   it("card do Arch em EN: .pkg.tar.zst, pacman -U e link View PKGBUILD", async () => {
     const c = renderHome("en");
     await pick(c, "linux", "arch");
-    await waitFor(() => expect(c.container.textContent).toContain("sudo pacman -U ./brisasync-1.2.0rc3-1-x86_64.pkg.tar.zst"));
+    await waitFor(() => expect(c.container.textContent).toContain("sudo pacman -U ./brisasync-1.2.0rc5-1-x86_64.pkg.tar.zst"));
     const btn = c.getByTestId("button-download-file");
     expect(btn.getAttribute("href")?.endsWith(".pkg.tar.zst")).toBe(true);
     expect(btn.textContent).toContain("Download .pkg.tar.zst");

@@ -39,7 +39,9 @@ const PAGES = [
       "github.com/fabio-agreles/BrisaSync/issues",
       "https://developers.google.com/terms/api-services-user-data-policy",
     ],
-    same: ["Google", "Microsoft", "%APPDATA%\\rclone", "%APPDATA%\\app.brisasync.BrisaSync", "%APPDATA%", "client_secret", "https://api.github.com", "https://www.googleapis.com/auth/drive", "drive.file", "0600", "rclone.conf", "HTTPS", "OAuth", "MIT", "~/.config/rclone", "(Windows:", "(Google)", "(Microsoft).", "myaccount.google.com/permissions", "account.live.com/consent/Manage", "github.com/fabio-agreles/BrisaSync/issues", ".brisasync-lixeira" /* nome de pasta criada pelo app: igual nos dois idiomas */],
+    same: ["Google", "Microsoft", "%APPDATA%\\rclone", "%APPDATA%\\app.brisasync.BrisaSync", "%APPDATA%", "client_secret", "https://api.github.com", "https://www.googleapis.com/auth/drive", "drive.file", "0600", "rclone.conf", "HTTPS", "OAuth", "MIT", "~/.config/rclone", "(Windows:", "(Google)", "(Microsoft).", "myaccount.google.com/permissions", "account.live.com/consent/Manage", "github.com/fabio-agreles/BrisaSync/issues", ".brisasync-lixeira" /* nome de pasta criada pelo app: igual nos dois idiomas */,
+      /* caminhos, escopos, nomes de provedor e links: iguais nos dois idiomas */
+      "(Flatpak:", "; Windows:", "lixeira/conflitos", "Google Drive.", "OneDrive (Microsoft).", "offline_access", "Dropbox.", "Nextcloud.", "(Google),", "dropbox.com/account/connected_apps"],
   },
   {
     name: "Ajuda",
@@ -156,8 +158,9 @@ describe("Privacidade: cópia de segurança na nuvem (.brisasync-lixeira)", () =
     expect(enText).toContain(".brisasync-lixeira");
     expect(enText).toContain("30 days");
     expect(enText).toContain("your own cloud account");
-    expect(ptRows).toBe(5);
-    expect(enRows).toBe(5);
+    // Cinco linhas mais a lixeira local.
+    expect(ptRows).toBe(6);
+    expect(enRows).toBe(6);
   });
 });
 

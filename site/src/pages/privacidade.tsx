@@ -54,6 +54,7 @@ export default function Privacidade() {
               [t.r2_a, t.r2_b, t.r2_c],
               [t.r3_a, t.r3_b, t.r3_c],
               [t.r5_a, t.r5_b, t.r5_c],
+              [t.r6_a, t.r6_b, t.r6_c],
               [t.r4_a, t.r4_b, t.r4_c],
             ]}
           />
@@ -63,6 +64,9 @@ export default function Privacidade() {
         <section>
           <H2 id="escopo-google">{t.escopo_h}</H2>
           <P>{t.escopo_p}</P>
+          <P>{t.escopo_ms}</P>
+          <P>{t.escopo_dbx}</P>
+          <P>{t.escopo_nc}</P>
         </section>
 
         <section>
@@ -103,6 +107,7 @@ export default function Privacidade() {
           <H2 id="retencao">{t.ret_h}</H2>
           <P>{t.ret_p}</P>
           <P>{t.ret_lixeira}</P>
+          <P>{t.ret_local}</P>
           <ol className="mt-6 space-y-4">
             {[
               t.ret_1,
@@ -110,8 +115,10 @@ export default function Privacidade() {
               <>
                 {t.ret_3_a}
                 <Ext href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</Ext> {t.ret_3_google}
-                {t.ret_3_or}
                 <Ext href="https://account.live.com/consent/Manage">account.live.com/consent/Manage</Ext> {t.ret_3_ms}
+                <Ext href="https://myapps.microsoft.com">myapps.microsoft.com</Ext>
+                {t.ret_3_ms_fim}
+                <Ext href="https://www.dropbox.com/account/connected_apps">dropbox.com/account/connected_apps</Ext> {t.ret_3_dbx}
               </>,
             ].map((it, k) => (
               <li key={k} className="flex gap-4 rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 text-[16px] leading-relaxed text-[hsl(var(--muted-foreground))]">

@@ -39,7 +39,7 @@ import { Link } from "wouter";
 import { usePageMeta } from "@/lib/page-meta";
 import { useLang, useT } from "@/i18n";
 import { homeDict } from "@/i18n/home";
-import { PACKAGES, PKGBUILD_URL, VERSION, formatSize, type Pkg } from "@/lib/release";
+import { IS_RC, PACKAGES, PKGBUILD_URL, VERSION, formatSize, type Pkg } from "@/lib/release";
 import { LangSwitch } from "@/components/lang-switch";
 import { SiGoogledrive, SiDropbox, SiNextcloud, SiLinux } from "react-icons/si";
 import { FaWindows } from "react-icons/fa";
@@ -267,7 +267,9 @@ function Hero() {
             className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.05] py-1 pl-1 pr-3 text-xs text-white/75 transition hover:border-white/30"
             data-testid="link-release-badge"
           >
-            <span className="rounded-full bg-[hsl(38_92%_58%)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[hsl(226_58%_12%)]">RC</span>
+            {IS_RC && (
+              <span className="rounded-full bg-[hsl(38_92%_58%)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[hsl(226_58%_12%)]">RC</span>
+            )}
             v{VERSION} · {t.hero_badge}
             <ArrowUpRight className="h-3 w-3" />
           </motion.a>
