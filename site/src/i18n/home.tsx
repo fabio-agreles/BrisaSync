@@ -136,6 +136,9 @@ export const homeDict = defineDict(
     /* what's new */
     new_eyebrow: "Novidades",
     new_title: `Novidades da ${VERSION}`,
+    hist_title: "Histórico de versões",
+    hist_testing: "em teste",
+    hist_all: "Todas as notas de versão",
     new_1_t: "Exclusões respeitadas",
     new_1_p: "Uma sincronização interrompida é retomada na rodada seguinte, e nenhuma ressincronização roda sem a sua confirmação: arquivos que você apagou não voltam sozinhos.",
     new_2_t: "Ressincronizar com aviso",
@@ -365,6 +368,9 @@ export const homeDict = defineDict(
 
     new_eyebrow: "What’s new",
     new_title: `What’s new in ${VERSION}`,
+    hist_title: "Release history",
+    hist_testing: "in testing",
+    hist_all: "All release notes",
     new_1_t: "Deletions respected",
     new_1_p: "An interrupted sync resumes on the next run, and no resync runs without your confirmation: files you deleted don’t come back on their own.",
     new_2_t: "Resync with a heads-up",

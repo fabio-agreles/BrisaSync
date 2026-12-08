@@ -40,6 +40,7 @@ import { usePageMeta } from "@/lib/page-meta";
 import { useLang, useT } from "@/i18n";
 import { homeDict } from "@/i18n/home";
 import { IS_RC, PACKAGES, PKGBUILD_URL, VERSION, formatSize, type Pkg } from "@/lib/release";
+import { EM_TESTE, ESTAVEIS, formatarData, type Versao } from "@/lib/historico";
 import { LangSwitch } from "@/components/lang-switch";
 import { SiGoogledrive, SiDropbox, SiNextcloud, SiLinux } from "react-icons/si";
 import { FaWindows } from "react-icons/fa";
@@ -624,7 +625,46 @@ function Novelties() {
           </Reveal>
         ))}
       </div>
+      <History />
     </section>
+  );
+}
+
+/* Histórico curto: as candidatas da versão em teste e as versões estáveis. */
+function History() {
+  const { lang } = useLang();
+  const t = useT(homeDict);
+  const linha = (v: Versao) => (
+    <li key={v.versao} className="grid gap-1 py-3 sm:grid-cols-[13rem_1fr] sm:gap-6">
+      <div className="font-mono text-[13px]">
+        <span className="font-semibold">{v.versao}</span>{" "}
+        <span className="text-[hsl(var(--muted-foreground))]">· {formatarData(v.data, lang)}</span>
+      </div>
+      <p className="text-[15px] leading-relaxed text-[hsl(var(--muted-foreground))]">{v.texto[lang]}</p>
+    </li>
+  );
+  return (
+    <Reveal>
+      <div className="mt-16" data-testid="historico">
+        <h3 className="font-display text-xl font-semibold tracking-tight">{t.hist_title}</h3>
+        {EM_TESTE && (
+          <div className="mt-6">
+            <div className="text-[13px] font-semibold uppercase tracking-[0.08em] text-[hsl(var(--primary))]">
+              {EM_TESTE.versao} · {t.hist_testing}
+            </div>
+            <ul className="mt-1 divide-y divide-[hsl(var(--border))]">{EM_TESTE.candidatas.map(linha)}</ul>
+          </div>
+        )}
+        <ul className="mt-4 divide-y divide-[hsl(var(--border))] border-t border-[hsl(var(--border))]">{ESTAVEIS.map(linha)}</ul>
+        <a
+          href="https://github.com/fabio-agreles/BrisaSync/releases"
+          className="mt-4 inline-block text-[15px] font-medium text-[hsl(var(--primary))] underline-offset-4 hover:underline"
+          data-testid="link-historico"
+        >
+          {t.hist_all}
+        </a>
+      </div>
+    </Reveal>
   );
 }
 
