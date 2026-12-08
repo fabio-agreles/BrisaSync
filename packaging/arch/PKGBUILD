@@ -14,7 +14,7 @@ options=('!strip' '!debug')
 source=("BrisaSync_${_tag}_amd64.deb::${url}/releases/download/v${_tag}/BrisaSync_${_tag}_amd64.deb"
         "LICENSE::${url}/raw/v${_tag}/LICENSE")
 noextract=("BrisaSync_${_tag}_amd64.deb")
-sha256sums=('0a2454445ebc6a69190e750e5a2ca662cb627af6aa564bbc9ce665a879e24792'
+sha256sums=('9d23bfca9f606945840f695c5a4482b977a3369b24a02b1daaf8257521147c5a'
             'SKIP')
 
 package() {
