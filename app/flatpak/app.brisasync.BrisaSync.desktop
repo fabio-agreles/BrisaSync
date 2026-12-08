@@ -10,4 +10,4 @@ Terminal=false
 Categories=Network;FileTransfer;
 Keywords=drive;onedrive;dropbox;nextcloud;sync;sincronizacao;nuvem;brisasync;backup;rclone;
 StartupNotify=true
-StartupWMClass=brisasync
+StartupWMClass=app.brisasync.BrisaSync

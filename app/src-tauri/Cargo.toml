@@ -55,6 +55,11 @@ notify = "8"
 [target.'cfg(unix)'.dependencies]
 zbus = "5"
 
+# Nome do programa no GTK, que vira o `app_id` da janela no Wayland (ver
+# `definir_id_da_janela` em lib.rs). Já vem no Cargo.lock pelo Tauri.
+[target.'cfg(target_os = "linux")'.dependencies]
+glib = "0.18"
+
 [profile.release]
 codegen-units = 1
 lto = true

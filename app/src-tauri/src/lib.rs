@@ -31,6 +31,9 @@ use state::AppState;
 use tauri::{Emitter, Manager};
 
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    definir_id_da_janela();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         // Primeiro plugin da lista: se já existe um BrisaSync rodando, esta instância
@@ -175,4 +178,56 @@ pub fn run() {
                 tauri::async_runtime::block_on(commands::parar_ao_sair(&state));
             }
         });
+}
+
+/// No Wayland, o KDE e o GNOME acham o ícone e o nome da janela pelo `app_id`,
+/// que o GTK tira do nome do programa. Sem isto ele seguia o nome do
+/// executável (`brisasync`) e não batia com o atalho instalado
+/// (`BrisaSync.desktop` no .deb, .rpm e Arch; `app.brisasync.BrisaSync.desktop`
+/// no Flatpak): a janela ficava com o ícone genérico do Wayland. Tem de vir antes
+/// de o Tauri iniciar o GTK, que só define o nome quando ninguém definiu. O
+/// `StartupWMClass` dos dois .desktop acompanha este nome (X11).
+#[cfg(target_os = "linux")]
+fn definir_id_da_janela() {
+    let flatpak_id = std::env::var("FLATPAK_ID").ok();
+    glib::set_prgname(Some(nome_do_programa(flatpak_id.as_deref())));
+}
+
+/// Dentro do Flatpak, o id do app (o nome do .desktop de lá); fora dele, o
+/// `productName`, que o empacotador do Tauri usa como nome do .desktop.
+#[cfg(target_os = "linux")]
+fn nome_do_programa(flatpak_id: Option<&str>) -> &str {
+    match flatpak_id {
+        Some(id) if !id.trim().is_empty() => id,
+        _ => "BrisaSync",
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod testes_do_id_da_janela {
+    use super::nome_do_programa;
+
+    #[test]
+    fn fora_do_flatpak_usa_o_nome_do_desktop_dos_pacotes() {
+        assert_eq!(nome_do_programa(None), "BrisaSync");
+        assert_eq!(nome_do_programa(Some("")), "BrisaSync");
+        // O .desktop dos pacotes leva o `productName`: se ele mudar, o ícone
+        // da janela volta a sumir no Wayland.
+        let conf = include_str!("../tauri.conf.json");
+        assert!(conf.contains("\"productName\": \"BrisaSync\""));
+        let deb = include_str!("../deb/brisasync.desktop");
+        assert!(deb.lines().any(|l| l == "StartupWMClass=BrisaSync"));
+    }
+
+    #[test]
+    fn no_flatpak_usa_o_id_do_app() {
+        assert_eq!(
+            nome_do_programa(Some("app.brisasync.BrisaSync")),
+            "app.brisasync.BrisaSync"
+        );
+        let flatpak = include_str!("../../flatpak/app.brisasync.BrisaSync.desktop");
+        assert!(flatpak
+            .lines()
+            .any(|l| l == "StartupWMClass=app.brisasync.BrisaSync"));
+    }
 }
