@@ -4,6 +4,8 @@ import { PACKAGES, PKGBUILD_URL, RELEASE_BASE, VERSION, archVersion, formatSize,
 describe("release", () => {
   it("converte a versão para o formato rpm", () => {
     expect(rpmVersion("1.2.0-rc.3")).toBe("1.2.0-0.rc.3");
+    // Versão estável: o rpm do Tauri sai com release 1 (BrisaSync-1.2.0-1.x86_64.rpm).
+    expect(rpmVersion("1.2.0")).toBe("1.2.0-1");
   });
   it("formata tamanhos por idioma", () => {
     expect(formatSize(34.2, "pt")).toBe("34,2 MB");

@@ -4,10 +4,14 @@ export const RELEASE_BASE = `https://github.com/fabio-agreles/BrisaSync/releases
 
 export const PKGBUILD_URL = "https://github.com/fabio-agreles/BrisaSync/blob/main/packaging/arch/PKGBUILD";
 
-/** "1.2.0-rc.1" -> "1.2.0-0.rc.1" (pré-lançamento no formato rpm). */
+/**
+ * Versão e release do rpm, como no nome do arquivo publicado.
+ * Pré-lançamento: "1.2.0-rc.1" -> "1.2.0-0.rc.1" (o `release.yml` gera o rpm com
+ * release "0.rc.1"). Estável: "1.2.0" -> "1.2.0-1" (o release padrão do Tauri).
+ */
 export function rpmVersion(v: string): string {
   const i = v.indexOf("-");
-  return i === -1 ? v : `${v.slice(0, i)}-0.${v.slice(i + 1)}`;
+  return i === -1 ? `${v}-1` : `${v.slice(0, i)}-0.${v.slice(i + 1)}`;
 }
 
 /** "1.2.0-rc.1" -> "1.2.0rc1" (pkgver do PKGBUILD: sem hífen, sem ponto depois do rc). */
