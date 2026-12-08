@@ -639,7 +639,10 @@ mod tests {
     fn codigo_do_erro_classifica_o_texto_bruto_do_rclone() {
         use super::codigo_do_erro;
         let casos = [
-            ("bisync aborted: couldn't fetch token: invalid_grant", "autorizacao"),
+            (
+                "bisync aborted: couldn't fetch token: invalid_grant",
+                "autorizacao",
+            ),
             ("oauth2: \"invalid_grant\"", "autorizacao"),
             ("Bisync critical error: too many deletes", "exclusoes"),
             ("ObjectHandle is Invalid", "onedrive_protegido"),
