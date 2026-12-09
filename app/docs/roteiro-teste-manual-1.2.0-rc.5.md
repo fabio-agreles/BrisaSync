@@ -234,6 +234,10 @@ Uma rodada interrompida agora é retomada na rodada seguinte. Quando o motor ain
   Esperado: selo **"Autorização expirada"** com a dica "Remova as pastas desta conta, depois remova a conta em Visão geral → Contas e conecte de novo." e o botão **Ir para Contas**. Clicar no selo leva à Visão geral (Contas), sem diálogo de ressincronizar. Para voltar ao normal, siga a dica com uma senha de aplicativo nova.
   Obs.:
 
+- [ ] **12.3 Google com acesso revogado** (conta de teste do Google Drive com uma pasta sincronizada e "em dia"). Em [myaccount.google.com/permissions](https://myaccount.google.com/permissions), remova o acesso do BrisaSync. Deixe o app aberto na Visão geral, **sem clicar em nada**, por até 1 minuto.
+  Esperado: sem esperar a próxima sincronização, a pasta passa a mostrar **"Autorização expirada"** em Pastas, a conta na Visão geral mostra "atenção" em vermelho, o banner fica vermelho e a Atividade ganha "Autorização da conta recusada", uma vez só. Na aba **Arquivos**, a conta mostra "Autorização expirada. Remova as pastas…" com o botão **Ir para Contas**, sem o texto do `googleapi`. **Sincronizar agora** não muda o selo para outro erro. Nada é apagado no computador. Para voltar, remova a pasta e a conta e conecte de novo.
+  Obs.:
+
 ## 13. Data da lixeira local (novo na rc.5)
 
 - [ ] **13.1 Apagado de novo, data nova.** Crie `~/BrisaTeste/data.txt` com "versão 1" e deixe sincronizar. Apague-o **pela web** e sincronize: ele entra na **Lixeira**; anote a data e hora mostradas. Espere pelo menos 5 minutos **sem restaurar**. Crie de novo `~/BrisaTeste/data.txt` com outro conteúdo ("versão 2, mais longa"), sincronize, apague-o pela web outra vez e sincronize.

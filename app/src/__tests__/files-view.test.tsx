@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { api } from "../lib/bridge";
 import type { Account } from "../lib/types";
@@ -22,8 +22,50 @@ describe("Files: erro de listagem", () => {
         notify={() => {}}
       />,
     );
-    await waitFor(() => expect(screen.getByText(/a autorização da conta expirou/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/Autorização expirada\./)).toBeInTheDocument());
     expect(screen.queryByText("Pasta vazia")).toBeNull();
+  });
+
+  it("acesso revogado no Google aparece em palavras, com o atalho para Contas", async () => {
+    vi.spyOn(api, "listRemote").mockRejectedValue({
+      message:
+        "rclone operations/list: error in ListJSON: couldn't list directory: googleapi: Error 401: Request had invalid authentication credentials.",
+    });
+    vi.spyOn(api, "folderSize").mockRejectedValue(new Error("x"));
+    const onOpenAccounts = vi.fn();
+    render(
+      <Files
+        accounts={[{ name: "agnete", provider: "drive", label: "Agnete", clientOrigem: "brisasync" }]}
+        account="agnete"
+        path=""
+        onAccount={() => {}}
+        onPath={() => {}}
+        onAddAccount={() => {}}
+        onOpenAccounts={onOpenAccounts}
+        notify={() => {}}
+      />,
+    );
+    expect(await screen.findByText(/Autorização expirada\./)).toBeInTheDocument();
+    expect(screen.queryByText(/googleapi/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Ir para Contas" }));
+    expect(onOpenAccounts).toHaveBeenCalled();
+  });
+
+  it("erro de causa desconhecida continua com o texto como veio", async () => {
+    vi.spyOn(api, "listRemote").mockRejectedValue({ message: "algo nunca visto" });
+    vi.spyOn(api, "folderSize").mockRejectedValue(new Error("x"));
+    render(
+      <Files
+        accounts={[{ name: "a", provider: "drive", label: "A", clientOrigem: "brisasync" }]}
+        account="a"
+        path=""
+        onAccount={() => {}}
+        onPath={() => {}}
+        onAddAccount={() => {}}
+        notify={() => {}}
+      />,
+    );
+    expect(await screen.findByText("algo nunca visto")).toBeInTheDocument();
   });
 });
 

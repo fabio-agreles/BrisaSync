@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ask, open } from "@tauri-apps/plugin-dialog";
 import { Icon } from "../components/Icons";
+import { causaDoErro } from "../lib/erros";
 import { api, errorCode, errorMessage, isDesktop } from "../lib/bridge";
 import { formatBytes, joinPath, parentPath } from "../lib/format";
 import { locale, useT } from "../lib/i18n";
@@ -17,6 +18,7 @@ export function Files({
   onAccount,
   onPath,
   onAddAccount,
+  onOpenAccounts,
   notify,
 }: {
   accounts: Account[];
@@ -26,6 +28,8 @@ export function Files({
   onAccount: (name: string) => void;
   onPath: (path: string) => void;
   onAddAccount: () => void;
+  /// Leva a Visão geral → Contas, quando o erro se resolve conectando a conta de novo.
+  onOpenAccounts?: () => void;
   notify: (message: string, kind?: "info" | "ok" | "error") => void;
 }) {
   const t = useT();
@@ -584,12 +588,30 @@ export function Files({
         ) : null}
       </div>
 
-      {error ? (
-        <div className="banner danger" style={{ marginBottom: 14 }}>
-          <Icon name="alert" size={16} />
-          {error}
-        </div>
-      ) : null}
+      {error
+        ? (() => {
+            // Causa conhecida (autorização expirada, rede…) em palavras, com o
+            // texto do rclone só na dica; desconhecida, o texto como veio.
+            const causa = causaDoErro(error);
+            return (
+              <div className="banner danger" role="alert" style={{ marginBottom: 14 }} title={causa ? error : undefined}>
+                <Icon name="alert" size={16} />
+                {causa ? (
+                  <span>
+                    <strong>{t(causa.titulo)}.</strong> {t(causa.acao)}
+                  </span>
+                ) : (
+                  error
+                )}
+                {causa?.naConta && onOpenAccounts ? (
+                  <button className="btn ghost sm" onClick={onOpenAccounts}>
+                    {t("Ir para Contas")}
+                  </button>
+                ) : null}
+              </div>
+            );
+          })()
+        : null}
 
       <section className="card" style={{ overflow: "hidden" }}>
         {loading && entries.length === 0 ? (

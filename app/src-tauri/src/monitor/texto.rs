@@ -200,11 +200,17 @@ pub(crate) fn friendly_error(error: &str) -> String {
     error.to_string()
 }
 
-/// O provedor recusou renovar o token da conta (autorização expirada ou
-/// revogada, ou o `client_id` errado numa conta OneDrive antiga).
+/// O provedor recusou a autorização da conta: renovar o token falhou
+/// (expirada ou revogada, ou o `client_id` errado numa conta OneDrive antiga),
+/// ou a API recusou o token em uso com HTTP 401 — o Google responde assim logo
+/// depois de o acesso ser revogado, e o WebDAV/Nextcloud com a senha de
+/// aplicativo errada ou revogada.
 pub(crate) fn falha_de_token(error: &str) -> bool {
     let lower = error.to_lowercase();
-    lower.contains("couldn't fetch token") || lower.contains("invalid_grant")
+    lower.contains("couldn't fetch token")
+        || lower.contains("invalid_grant")
+        || lower.contains("invalid authentication credentials")
+        || lower.contains("401 unauthorized")
 }
 
 /// Mensagens em que o rclone pede uma ressincronização completa.
@@ -222,7 +228,7 @@ pub(crate) fn needs_resync(error: &str) -> bool {
     let lower = error.to_lowercase();
     // Falha de autorização não se resolve ressincronizando; regra explícita e
     // separada da lista abaixo, que pode mudar de agulhas.
-    if lower.contains("couldn't fetch token") {
+    if falha_de_token(&lower) {
         return false;
     }
     [
@@ -247,11 +253,9 @@ pub(crate) fn needs_resync(error: &str) -> bool {
 pub(crate) fn codigo_do_erro(error: &str) -> Option<&'static str> {
     let lower = error.to_lowercase();
     let tem = |agulhas: &[&str]| agulhas.iter().any(|agulha| lower.contains(agulha));
-    // WebDAV/Nextcloud não tem token: senha de aplicativo errada ou revogada
-    // volta como HTTP 401. A saída é a mesma: conectar a conta de novo.
-    // O Google responde `Error 401: Request had invalid authentication
-    // credentials` (authError) quando o token foi revogado.
-    if falha_de_token(error) || tem(&["401 unauthorized", "invalid authentication credentials"]) {
+    // Inclui o 401 do Google (acesso revogado) e do WebDAV/Nextcloud (senha de
+    // aplicativo recusada): a saída é a mesma, conectar a conta de novo.
+    if falha_de_token(error) {
         return Some("autorizacao");
     }
     if barrou_exclusoes(error) {
@@ -372,6 +376,24 @@ mod tests {
         formatar_status_sincronizando, formatar_velocidade, friendly_error, moved_anything,
         needs_resync, precisa_reparar_onedrive, relativo,
     };
+
+    #[test]
+    fn acesso_revogado_e_senha_recusada_sao_falha_de_token() {
+        assert!(falha_de_token(
+            "rclone operations/list: error in ListJSON: couldn't list directory: googleapi: Error 401: Request had invalid authentication credentials."
+        ));
+        assert!(falha_de_token("webdav: Unauthorized: 401 Unauthorized"));
+        assert!(!falha_de_token(
+            "googleapi: Error 403: User rate limit exceeded"
+        ));
+        // O texto explica a saída, sem mandar ressincronizar.
+        let amigavel =
+            friendly_error("googleapi: Error 401: Request had invalid authentication credentials.");
+        assert!(amigavel.contains("autoriza") || amigavel.contains("authorization"));
+        assert!(!needs_resync(
+            "googleapi: Error 401: Request had invalid authentication credentials. Must run --resync"
+        ));
+    }
 
     #[test]
     fn reconhece_falha_de_token() {

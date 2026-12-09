@@ -875,6 +875,9 @@ impl Nuvem {
     }
 }
 
+/// Intervalo mínimo entre duas confirmações de autorização da mesma conta.
+const CONFIRMAR_AUTORIZACAO_A_CADA: Duration = Duration::from_secs(5 * 60);
+
 fn vigiar_nuvem(app: AppHandle) -> Nuvem {
     let (contas, leitor) = watch::channel(HashSet::new());
     let (envio, mudancas) = mpsc::unbounded_channel();
@@ -882,10 +885,30 @@ fn vigiar_nuvem(app: AppHandle) -> Nuvem {
         // O próprio `RemoteWatcher` espera o intervalo entre as consultas
         // (`REMOTE_POLL_INTERVAL`); aqui só se olha a lista de contas de novo.
         let mut remote_watcher = RemoteWatcher::default();
+        // Última confirmação de autorização por conta: no máximo uma a cada
+        // `CONFIRMAR_AUTORIZACAO_A_CADA`, para um 401 que se repete não virar
+        // uma listagem a cada consulta.
+        let mut confirmadas: HashMap<String, Instant> = HashMap::new();
         loop {
             let ativas = leitor.borrow().clone();
             let state = app.state::<AppState>();
             let achadas = remote_watcher.check_accounts(&state, &ativas).await;
+            for conta in remote_watcher.tomar_recusadas() {
+                if confirmadas
+                    .get(&conta)
+                    .is_some_and(|quando| quando.elapsed() < CONFIRMAR_AUTORIZACAO_A_CADA)
+                {
+                    continue;
+                }
+                confirmadas.insert(conta.clone(), Instant::now());
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = app.state::<AppState>();
+                    if crate::commands::confirmar_autorizacao_recusada(&state, &conta).await {
+                        let _ = app.emit("sync://changed", ());
+                    }
+                });
+            }
             if !achadas.is_empty() && envio.send(achadas).is_err() {
                 break;
             }

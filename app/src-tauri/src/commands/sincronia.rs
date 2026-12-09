@@ -2335,13 +2335,112 @@ pub async fn start_sync(
 ) -> AppResult<Snapshot> {
     // Um pedido manual recomeça a contagem de novas tentativas.
     state.reset_attempts(&id).await;
-    let result = if force.unwrap_or(false) {
-        start_profile_confirmando_exclusoes(&state, &id).await?
+    let tentativa = if force.unwrap_or(false) {
+        start_profile_confirmando_exclusoes(&state, &id).await
     } else {
-        start_profile(&state, &id, resync.unwrap_or(false)).await?
+        start_profile(&state, &id, resync.unwrap_or(false)).await
+    };
+    let result = match tentativa {
+        Ok(result) => result,
+        Err(erro) => {
+            // A rodada nem começou (nuvem recusou o acesso, lado vazio…): além
+            // do aviso na tela, o cartão da pasta precisa mostrar o erro, senão
+            // continua "em dia". Pasta já sincronizando, pausa e afins não contam.
+            if falha_manual_conta(&erro, state.paused.load(Ordering::SeqCst)) {
+                registrar_falha_de_inicio(
+                    &state,
+                    &id,
+                    "Falha ao sincronizar",
+                    "Sync failed",
+                    &erro.message,
+                    &erro.message,
+                )
+                .await;
+                let _ = app.emit("sync://changed", ());
+            }
+            return Err(erro);
+        }
     };
     let _ = app.emit("sync://changed", ());
     Ok(result)
+}
+
+/// Falha de um pedido manual que vai para o cartão da pasta: as mesmas da
+/// retomada, menos "a pasta já está sincronizando".
+pub(crate) fn falha_manual_conta(erro: &AppError, pausado_agora: bool) -> bool {
+    falha_de_retomada(erro, pausado_agora) && erro.code.as_deref() != Some(PASTA_SINCRONIZANDO)
+}
+
+/// A verificação da nuvem levou 401 numa conta. Confirma com o rclone, que
+/// renova o token sozinho quando pode: se a listagem da raiz também for
+/// recusada, a autorização acabou e as pastas da conta passam a mostrar
+/// "Autorização expirada" na hora, sem esperar a próxima rodada. Devolve
+/// `true` se alguma pasta mudou.
+pub(crate) async fn confirmar_autorizacao_recusada(state: &AppState, conta: &str) -> bool {
+    let erro = match state
+        .rclone
+        .call(
+            "operations/list",
+            json!({ "fs": format!("{conta}:"), "remote": "" }),
+            Duration::from_secs(30),
+        )
+        .await
+    {
+        Ok(_) => return false,
+        Err(erro) => erro,
+    };
+    if !crate::monitor::texto::falha_de_token(&erro.message) {
+        return false;
+    }
+    marcar_autorizacao_recusada(state, conta, &erro.message).await
+}
+
+/// Marca as pastas ativas da `conta` com a falha de autorização (uma vez:
+/// pasta já marcada fica como está) e registra na atividade.
+pub(crate) async fn marcar_autorizacao_recusada(
+    state: &AppState,
+    conta: &str,
+    bruto: &str,
+) -> bool {
+    let texto = crate::monitor::texto::friendly_error(bruto);
+    let marcou = {
+        let mut profiles = state.profiles.lock().await;
+        let marcou = marcar_pastas_da_conta(&mut profiles, conta, &texto);
+        if marcou {
+            if let Err(erro) = state.save_profiles(&profiles) {
+                eprintln!("não foi possível salvar as pastas: {erro}");
+            }
+        }
+        marcou
+    };
+    if marcou {
+        state
+            .push_activity(
+                "error",
+                crate::idioma::texto(
+                    "Autorização da conta recusada",
+                    "Account authorization refused",
+                ),
+                &format!("{conta}: {texto}"),
+                None,
+            )
+            .await;
+    }
+    marcou
+}
+
+fn marcar_pastas_da_conta(perfis: &mut [Profile], conta: &str, texto: &str) -> bool {
+    let mut marcou = false;
+    for perfil in perfis.iter_mut().filter(|perfil| {
+        perfil.enabled
+            && perfil.account == conta
+            && perfil.last_error_code.as_deref() != Some("autorizacao")
+    }) {
+        perfil.last_error = Some(texto.to_string());
+        perfil.last_error_code = Some("autorizacao".to_string());
+        marcou = true;
+    }
+    marcou
 }
 
 #[tauri::command]
@@ -3044,6 +3143,55 @@ mod tests {
         // faria toda sincronização juntar os dois lados e ignorar exclusões.
         assert!(params(false, false).get("resyncMode").is_none());
         assert_eq!(params(true, false)["resyncMode"], "newer");
+    }
+
+    #[test]
+    fn falha_manual_vai_para_o_cartao_menos_pasta_ocupada() {
+        use super::{falha_manual_conta, PASTA_SINCRONIZANDO, RESSINCRONIZAR_PENDENTE};
+        use crate::error::AppError;
+        assert!(falha_manual_conta(
+            &AppError::new("googleapi: Error 401"),
+            false
+        ));
+        assert!(!falha_manual_conta(
+            &AppError::com_codigo(PASTA_SINCRONIZANDO, "x"),
+            false
+        ));
+        assert!(!falha_manual_conta(
+            &AppError::com_codigo(RESSINCRONIZAR_PENDENTE, "x"),
+            false
+        ));
+    }
+
+    #[test]
+    fn autorizacao_recusada_marca_so_as_pastas_ativas_da_conta_uma_vez() {
+        use super::marcar_pastas_da_conta;
+        let mut base = perfil_de_teste("p1");
+        base.account = "agnete".into();
+        let mut outra = perfil_de_teste("outra");
+        outra.account = "trabalho".into();
+        let mut desligada = perfil_de_teste("desligada");
+        desligada.account = "agnete".into();
+        desligada.enabled = false;
+        let mut perfis = vec![base, outra, desligada];
+        assert!(marcar_pastas_da_conta(
+            &mut perfis,
+            "agnete",
+            "autorização recusada"
+        ));
+        assert_eq!(perfis[0].last_error_code.as_deref(), Some("autorizacao"));
+        assert_eq!(
+            perfis[0].last_error.as_deref(),
+            Some("autorização recusada")
+        );
+        assert_eq!(perfis[1].last_error_code, None);
+        assert_eq!(perfis[2].last_error_code, None);
+        // Já marcada: nada muda (sem atividade repetida).
+        assert!(!marcar_pastas_da_conta(
+            &mut perfis,
+            "agnete",
+            "autorização recusada"
+        ));
     }
 
     #[test]

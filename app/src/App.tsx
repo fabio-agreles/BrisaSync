@@ -627,6 +627,7 @@ export default function App() {
               onAccount={setFilesAccount}
               onPath={setFilesPath}
               onAddAccount={() => setAddAccountOpen(true)}
+              onOpenAccounts={() => setView("dashboard")}
               notify={notify}
             />
           ) : null}

@@ -297,6 +297,9 @@ pub struct RemoteWatcher {
     #[cfg(test)]
     base_do_drive: Option<String>,
     last_check: Option<Instant>,
+    /// Contas cuja API recusou o token (401) mesmo depois de tentar renovar:
+    /// quem chama confirma com o rclone e marca as pastas (`tomar_recusadas`).
+    recusadas: HashSet<String>,
 }
 
 impl RemoteWatcher {
@@ -327,6 +330,11 @@ impl RemoteWatcher {
 
     /// Verifica se alguma das contas ativas teve alterações na nuvem desde a
     /// última consulta. Devolve, por conta com mudanças, onde elas caíram.
+    /// Contas que levaram 401 desde a última chamada (e esvazia a lista).
+    pub fn tomar_recusadas(&mut self) -> HashSet<String> {
+        std::mem::take(&mut self.recusadas)
+    }
+
     pub async fn check_accounts(
         &mut self,
         state: &AppState,
@@ -425,10 +433,19 @@ impl RemoteWatcher {
         let token = self.token_atual(conta.nome, conta.config)?;
         let mut resp = montar(&token).send().await.ok()?;
         if resp.status() == StatusCode::UNAUTHORIZED {
-            let novo = self
+            let Some(novo) = self
                 .refresh_for_account(conta.state, conta.nome, conta.provider, conta.config)
-                .await?;
+                .await
+            else {
+                // Sem renovar não se sabe se é acesso revogado ou só um token
+                // que o rclone ainda vai renovar: fica para a confirmação.
+                self.recusadas.insert(conta.nome.to_string());
+                return None;
+            };
             resp = montar(&novo).send().await.ok()?;
+            if resp.status() == StatusCode::UNAUTHORIZED {
+                self.recusadas.insert(conta.nome.to_string());
+            }
         }
         if !resp.status().is_success() {
             return None;
