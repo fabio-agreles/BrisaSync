@@ -41,7 +41,10 @@ const PAGES = [
     ],
     same: ["Google", "Microsoft", "%APPDATA%\\rclone", "%APPDATA%\\app.brisasync.BrisaSync", "%APPDATA%", "client_secret", "https://api.github.com", "https://www.googleapis.com/auth/drive", "drive.file", "0600", "rclone.conf", "HTTPS", "OAuth", "MIT", "~/.config/rclone", "(Windows:", "(Google)", "(Microsoft).", "myaccount.google.com/permissions", "account.live.com/consent/Manage", "github.com/fabio-agreles/BrisaSync/issues", ".brisasync-lixeira" /* nome de pasta criada pelo app: igual nos dois idiomas */,
       /* caminhos, escopos, nomes de provedor e links: iguais nos dois idiomas */
-      "(Flatpak:", "; Windows:", "lixeira/conflitos", "Google Drive.", "OneDrive (Microsoft).", "offline_access", "Dropbox.", "Nextcloud.", "(Google),", "dropbox.com/account/connected_apps"],
+      "(Flatpak:", "; Windows:", "lixeira/conflitos", "Google Drive.", "OneDrive (Microsoft).", "offline_access", "Dropbox.", "Nextcloud.", "(Google),", "dropbox.com/account/connected_apps",
+      "Linux (.deb, .rpm, Arch, AppImage)", "lixeira/", "OneDrive (Microsoft)",
+      /* pedaços dos caminhos da tabela "Onde os arquivos ficam" (quebra de linha em "/" e ".") */
+      "config/", "brisasync.", "rclone/", "rclone.", "conf", "BrisaSync/", "%APPDATA%\\", "rclone\\"],
   },
   {
     name: "Ajuda",
@@ -114,9 +117,9 @@ for (const g of PAGES) {
     });
 
     it("mantém intactos URLs, comandos e caminhos", () => {
-      const pt = renderPage(g.Page, "pt").container.innerHTML;
+      const pt = renderPage(g.Page, "pt").container.innerHTML.replaceAll("<wbr>", "");
       cleanup();
-      const en = renderPage(g.Page, "en").container.innerHTML;
+      const en = renderPage(g.Page, "en").container.innerHTML.replaceAll("<wbr>", "");
       for (const k of g.keep) {
         expect(pt, `PT ${k}`).toContain(k);
         expect(en, `EN ${k}`).toContain(k);
@@ -158,9 +161,9 @@ describe("Privacidade: cópia de segurança na nuvem (.brisasync-lixeira)", () =
     expect(enText).toContain(".brisasync-lixeira");
     expect(enText).toContain("30 days");
     expect(enText).toContain("your own cloud account");
-    // Cinco linhas mais a lixeira local.
-    expect(ptRows).toBe(6);
-    expect(enRows).toBe(6);
+    // Seis linhas na tabela de dados e três na de caminhos por instalação.
+    expect(ptRows).toBe(9);
+    expect(enRows).toBe(9);
   });
 });
 

@@ -15,12 +15,18 @@ function Bullets({ items }: { items: ReactNode[] }) {
   );
 }
 
+function H3({ children }: { children: ReactNode }) {
+  return <h3 className="font-display mt-8 text-lg font-semibold tracking-tight">{children}</h3>;
+}
+
 export default function Privacidade() {
   const { lang } = useLang();
   const t = useT(privacidadeDict);
   usePageMeta(String(t.meta_title), String(t.meta_desc), undefined, lang);
   const toc = [
+    { id: "resumo", label: String(t.toc_resumo) },
     { id: "dados", label: String(t.toc_dados) },
+    { id: "onde", label: String(t.toc_onde) },
     { id: "escopo-google", label: String(t.toc_escopo) },
     { id: "o-que-sai", label: String(t.toc_sai) },
     { id: "uso", label: String(t.toc_uso) },
@@ -46,26 +52,54 @@ export default function Privacidade() {
     >
       <article className="space-y-14">
         <section>
+          <H2 id="resumo">{t.resumo_h}</H2>
+          <DocReveal>
+            <div className="mt-6 rounded-2xl border border-[hsl(174_72%_42%)]/35 bg-[hsl(174_72%_42%)]/[0.07] p-5">
+              <Bullets items={[t.resumo_1, t.resumo_2, t.resumo_3, t.resumo_4]} />
+            </div>
+          </DocReveal>
+        </section>
+
+        <section>
           <H2 id="dados">{t.dados_h}</H2>
           <DocTable
             head={[t.th_dado, t.th_para, t.th_onde]}
+            widths={[36, 32, 32]}
             rows={[
               [t.r1_a, t.r1_b, t.r1_c],
               [t.r2_a, t.r2_b, t.r2_c],
               [t.r3_a, t.r3_b, t.r3_c],
-              [t.r5_a, t.r5_b, t.r5_c],
-              [t.r6_a, t.r6_b, t.r6_c],
               [t.r4_a, t.r4_b, t.r4_c],
+              [t.r6_a, t.r6_b, t.r6_c],
+              [t.r5_a, t.r5_b, t.r5_c],
             ]}
           />
           <P>{t.dados_note}</P>
         </section>
 
         <section>
+          <H2 id="onde">{t.onde_h}</H2>
+          <DocTable
+            head={[t.th_inst, t.th_app, t.th_cred]}
+            widths={[22, 41, 37]}
+            rows={[
+              [t.o1_a, t.o1_b, t.o1_c],
+              [t.o2_a, t.o2_b, t.o2_c],
+              [t.o3_a, t.o3_b, t.o3_c],
+            ]}
+          />
+          <P>{t.onde_p}</P>
+        </section>
+
+        <section>
           <H2 id="escopo-google">{t.escopo_h}</H2>
+          <H3>{t.escopo_g_h}</H3>
           <P>{t.escopo_p}</P>
+          <H3>{t.escopo_ms_h}</H3>
           <P>{t.escopo_ms}</P>
+          <H3>{t.escopo_dbx_h}</H3>
           <P>{t.escopo_dbx}</P>
+          <H3>{t.escopo_nc_h}</H3>
           <P>{t.escopo_nc}</P>
         </section>
 
@@ -106,12 +140,16 @@ export default function Privacidade() {
         <section>
           <H2 id="retencao">{t.ret_h}</H2>
           <P>{t.ret_p}</P>
-          <P>{t.ret_lixeira}</P>
-          <P>{t.ret_local}</P>
-          <ol className="mt-6 space-y-4">
+          <Bullets items={[t.ret_i1, t.ret_i2, t.ret_i3, t.ret_i4, t.ret_i5]} />
+          <H3>{t.ret_como_h}</H3>
+          <ol className="mt-4 space-y-4">
             {[
               t.ret_1,
-              t.ret_2,
+              <>
+                {t.ret_2_a}
+                <a href="#onde" className="font-medium text-[hsl(var(--primary))] underline underline-offset-4">{t.ret_2_link}</a>
+                {t.ret_2_b}
+              </>,
               <>
                 {t.ret_3_a}
                 <Ext href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</Ext> {t.ret_3_google}

@@ -1,16 +1,17 @@
 import { defineDict } from "@/i18n";
 import { B, C, Ext } from "@/components/docs/blocks";
+import { Caminho } from "@/components/docs/privacy-blocks";
 
 /**
- * Texts of the privacy policy page. EN comes from the English body of docs/privacidade.html
- * (same legal substance as PRIVACIDADE.md); PT is the Revamp text. Commands, paths, URLs
+ * Texts of the privacy policy page. Same legal substance as PRIVACIDADE.md, organized for
+ * the web: a summary first, short tables, paths in one place. Commands, paths, URLs
  * and product names are identical in both languages.
  */
 export const privacidadeDict = defineDict(
   {
     meta_title: "Política de privacidade — BrisaSync",
     meta_desc:
-      "Não existe servidor do BrisaSync. Veja que dados o aplicativo acessa, o que sai do seu computador, as permissões pedidas a cada provedor, retenção e como apagar tudo.",
+      "Não existe servidor do BrisaSync. Veja que dados o aplicativo acessa, onde eles ficam, o que sai do seu computador, as permissões pedidas a cada provedor e como apagar tudo.",
     eyebrow: "Privacidade",
     title_a: "Política de privacidade ",
     title_i: "do BrisaSync",
@@ -21,7 +22,9 @@ export const privacidadeDict = defineDict(
       </>
     ),
 
+    toc_resumo: "Em resumo",
     toc_dados: "Que dados o aplicativo acessa",
+    toc_onde: "Onde os arquivos ficam",
     toc_escopo: "Permissões de cada provedor",
     toc_sai: "O que sai do seu computador",
     toc_uso: "Como os dados são usados",
@@ -32,39 +35,64 @@ export const privacidadeDict = defineDict(
     toc_retencao: "Retenção e exclusão",
     toc_contato: "Contato",
 
+    resumo_h: "Em resumo",
+    resumo_1: (<><B>Sem servidor do BrisaSync:</B> os arquivos vão direto entre o seu computador e o seu provedor de nuvem.</>),
+    resumo_2: (<><B>Sem telemetria, análise de uso ou publicidade.</B> A única outra conexão é a consulta de versão nova no GitHub, que pode ser desligada.</>),
+    resumo_3: (<><B>Credenciais e ajustes ficam só no seu computador.</B> Nada disso é enviado a ninguém.</>),
+    resumo_4: (<><B>Os dados do Google servem só para sincronizar</B> as pastas que você escolheu, dentro das regras de Uso Limitado do Google.</>),
+
     dados_h: "Que dados o aplicativo acessa",
     th_dado: "Dado",
     th_para: "Para quê",
     th_onde: "Onde fica",
     r1_a: (<>Arquivos e pastas da nuvem <B>que você escolhe sincronizar</B></>),
-    r1_b: "Copiar de/para a pasta local que você indicou (bisync)",
-    r1_c: "No seu computador e no provedor que você conectou",
-    r2_a: "Nome, e-mail e cota da sua conta (Google, OneDrive, Dropbox ou Nextcloud)",
-    r2_b: "Mostrar o card da conta e o uso de armazenamento",
+    r1_b: "Copiar de e para a pasta local que você indicou",
+    r1_c: "No seu computador e na sua conta na nuvem",
+    r2_a: "Nome, e-mail e cota da sua conta",
+    r2_b: "Mostrar o cartão da conta e o uso de armazenamento",
     r2_c: "No seu computador",
     r3_a: "Tokens de acesso (OAuth) e senha de aplicativo do Nextcloud",
-    r3_b: "Falar com a API do provedor sem pedir sua senha a cada vez",
-    r3_c: (<><C>~/.config/rclone/rclone.conf</C> (Flatpak: <C>~/.var/app/app.brisasync.BrisaSync/config/rclone/rclone.conf</C>; Windows: <C>%APPDATA%\rclone</C>), permissão <C>0600</C>. A senha do Nextcloud fica apenas <B>obscurecida</B> pelo rclone: é uma codificação reversível, não criptografia</>),
-    r6_a: "Cópia local de arquivos substituídos ou apagados no computador durante a sincronização, e versões descartadas ao resolver conflitos",
-    r6_b: "Recuperar pela aba Lixeira",
-    r6_c: (<><C>&lt;pasta de dados do app&gt;/lixeira/&lt;id da pasta&gt;</C> (conflitos em <C>lixeira/conflitos</C>); apagadas sozinhas depois de 30 dias</>),
-    r5_a: "Cópia de segurança de arquivos substituídos ou apagados na nuvem durante a sincronização",
-    r5_b: "Não perder um arquivo que o outro lado sobrescreveu ou apagou",
-    r5_c: (<>Na <B>sua própria conta</B> na nuvem, na pasta <C>.brisasync-lixeira/&lt;id da pasta&gt;</C>; nada fica em máquinas nossas</>),
+    r3_b: "Falar com o provedor sem pedir sua senha a cada vez",
+    r3_c: (<>No seu computador, no arquivo de configuração do rclone (permissão <C>0600</C>)</>),
     r4_a: "Ajustes e histórico de atividade",
     r4_b: "Manter as preferências e mostrar o que foi sincronizado",
-    r4_c: (<>Pasta de dados do app: <C>~/.config/app.brisasync.BrisaSync</C> (Flatpak: <C>~/.var/app/app.brisasync.BrisaSync/config/app.brisasync.BrisaSync</C>; Windows: <C>%APPDATA%\app.brisasync.BrisaSync</C>)</>),
+    r4_c: "No seu computador, na pasta de dados do app",
+    r6_a: "Cópia de arquivos substituídos ou apagados no computador, e versões descartadas em conflitos",
+    r6_b: "Recuperar pela aba Lixeira",
+    r6_c: "No seu computador, na lixeira do app, por 30 dias",
+    r5_a: "Cópia de arquivos substituídos ou apagados na nuvem",
+    r5_b: "Não perder um arquivo que o outro lado sobrescreveu ou apagou",
+    r5_c: (<>Na <B>sua própria conta</B> na nuvem, na pasta <C>.brisasync-lixeira</C>, por 30 dias</>),
     dados_note: (
       <>O aplicativo <B>não</B> lê arquivos fora das pastas que você adicionou, <B>não</B> acessa Gmail, contatos, calendário ou fotos, e <B>não</B> guarda cópia do seu conteúdo em lugar nenhum além do computador e da conta que você conectou.</>
     ),
 
+    onde_h: "Onde os arquivos ficam no computador",
+    onde_p: (<>A lixeira local fica dentro da pasta de dados do app, em <C>lixeira/</C>. Apagar as duas pastas da sua instalação remove tudo o que o BrisaSync guardou no computador.</>),
+    th_inst: "Instalação",
+    th_app: "Ajustes, histórico e lixeira",
+    th_cred: "Credenciais das contas",
+    o1_a: "Linux (.deb, .rpm, Arch, AppImage)",
+    o1_b: (<Caminho>{String.raw`~/.config/app.brisasync.BrisaSync`}</Caminho>),
+    o1_c: (<Caminho>{String.raw`~/.config/rclone/rclone.conf`}</Caminho>),
+    o2_a: "Flatpak",
+    o2_b: (<Caminho>{String.raw`~/.var/app/app.brisasync.BrisaSync/config/app.brisasync.BrisaSync`}</Caminho>),
+    o2_c: (<Caminho>{String.raw`~/.var/app/app.brisasync.BrisaSync/config/rclone/rclone.conf`}</Caminho>),
+    o3_a: "Windows",
+    o3_b: (<Caminho>{String.raw`%APPDATA%\app.brisasync.BrisaSync`}</Caminho>),
+    o3_c: (<Caminho>{String.raw`%APPDATA%\rclone\rclone.conf`}</Caminho>),
+
     escopo_h: "Permissões pedidas a cada provedor",
+    escopo_g_h: "Google Drive",
     escopo_p: (
-      <><B>Google Drive.</B> O BrisaSync pede o escopo <C>https://www.googleapis.com/auth/drive</C> porque a sincronização precisa ler e gravar arquivos que <B>já existem</B> na sua conta — é o caso de uma pasta de trabalho que você quer manter igual nos dois lados. O escopo mais restrito (<C>drive.file</C>) só enxerga arquivos criados pelo próprio aplicativo, o que impediria a sincronização de pastas existentes. O acesso é usado exclusivamente para transferir os arquivos das pastas que você escolheu.</>
+      <>O BrisaSync pede o escopo <C>https://www.googleapis.com/auth/drive</C> porque a sincronização precisa ler e gravar arquivos que <B>já existem</B> na sua conta — é o caso de uma pasta de trabalho que você quer manter igual nos dois lados. O escopo mais restrito (<C>drive.file</C>) só enxerga arquivos criados pelo próprio aplicativo, o que impediria a sincronização de pastas existentes. O acesso é usado exclusivamente para transferir os arquivos das pastas que você escolheu.</>
     ),
-    escopo_ms: (<><B>OneDrive (Microsoft).</B> <C>Files.ReadWrite.All</C> (ler e gravar os arquivos do seu OneDrive), <C>User.Read</C> (nome e e-mail da conta) e <C>offline_access</C> (renovar o acesso sem pedir login de novo).</>),
-    escopo_dbx: (<><B>Dropbox.</B> O pedido de autorização não lista escopos: valem as permissões do app registrado no Dropbox. O guia de credenciais próprias (Ajustes → Avançado · Dropbox) pede <C>account_info.read</C>, <C>files.metadata.read</C>, <C>files.metadata.write</C>, <C>files.content.read</C> e <C>files.content.write</C>.</>),
-    escopo_nc: (<><B>Nextcloud.</B> Não usa OAuth: você informa o endereço do servidor, o usuário e uma senha de aplicativo criada no próprio Nextcloud. O acesso é o dessa senha (WebDAV).</>),
+    escopo_ms_h: "OneDrive (Microsoft)",
+    escopo_ms: (<><C>Files.ReadWrite.All</C> (ler e gravar os arquivos do seu OneDrive), <C>User.Read</C> (nome e e-mail da conta) e <C>offline_access</C> (renovar o acesso sem pedir login de novo).</>),
+    escopo_dbx_h: "Dropbox",
+    escopo_dbx: (<>O pedido de autorização não lista escopos: valem as permissões do app registrado no Dropbox. O guia de credenciais próprias (Ajustes → Contas e Avançado) pede <C>account_info.read</C>, <C>files.metadata.read</C>, <C>files.metadata.write</C>, <C>files.content.read</C> e <C>files.content.write</C>.</>),
+    escopo_nc_h: "Nextcloud",
+    escopo_nc: "Não usa OAuth: você informa o endereço do servidor, o usuário e uma senha de aplicativo criada no próprio Nextcloud. O acesso é o dessa senha (WebDAV).",
 
     sai_h: "O que sai do seu computador",
     sai_1: (
@@ -85,7 +113,7 @@ export const privacidadeDict = defineDict(
     ),
 
     prot_h: "Como os dados são protegidos",
-    prot_1: (<>O token OAuth fica só no seu computador, em <C>rclone.conf</C>, com permissão <C>0600</C> (só o seu usuário lê).</>),
+    prot_1: (<>Os tokens e a senha do Nextcloud ficam só no seu computador, no <C>rclone.conf</C>, com permissão <C>0600</C> (só o seu usuário lê). A senha do Nextcloud fica apenas <B>obscurecida</B> pelo rclone: é uma codificação reversível, não criptografia.</>),
     prot_2: "Todo o tráfego com os provedores vai por HTTPS, com verificação de certificado.",
     prot_3: "Não existe servidor do BrisaSync, então não existe base de dados nossa para vazar: o que não é coletado não pode ser perdido.",
     prot_4: "O código é aberto (licença MIT): qualquer pessoa pode conferir o que o aplicativo faz com os dados.",
@@ -103,19 +131,17 @@ export const privacidadeDict = defineDict(
     ),
 
     ret_h: "Por quanto tempo os dados ficam e como apagá-los",
-    ret_p: (
-      <><B>Retenção:</B> nada é guardado em servidores nossos, porque não temos nenhum. No seu computador, o token da conta fica até você desconectar a conta no aplicativo; os ajustes e o histórico ficam até você desinstalar e apagar as pastas de configuração; os arquivos sincronizados ficam na pasta local e no Drive, e apagar de um lado apaga do outro, como em qualquer sincronização.</>
-    ),
-    ret_lixeira: (
-      <><B>Cópia de segurança na nuvem:</B> na pasta <C>.brisasync-lixeira</C> cada arquivo fica numa subpasta com a data em que entrou nela; o aplicativo apaga sozinho o que tem mais de 30 dias (como na lixeira local). Para liberar espaço antes disso, apague-a você mesmo, no provedor.</>
-    ),
-    ret_local: (
-      <><B>Lixeira local:</B> a pasta <C>&lt;pasta de dados do app&gt;/lixeira/&lt;id da pasta&gt;</C> guarda a cópia do que foi substituído ou apagado no computador durante a sincronização e as versões descartadas em conflitos. O que tem mais de 30 dias é apagado sozinho; dá para esvaziar antes pela aba Lixeira.</>
-    ),
-    ret_1: (<><B>Desconectar uma conta</B> (Visão geral → Contas): apaga as credenciais dela do <C>rclone.conf</C> e o estado do bisync daquelas pastas.</>),
-    ret_2: (
-      <><B>Desinstalar</B> o aplicativo: os arquivos ficam em <C>~/.config/app.brisasync.BrisaSync</C> e <C>~/.config/rclone</C> (Windows: <C>%APPDATA%</C>; Flatpak: tudo em <C>~/.var/app/app.brisasync.BrisaSync</C>). Apague essas pastas para remover tudo, inclusive a lixeira local. Seus arquivos na nuvem não são tocados.</>
-    ),
+    ret_p: "Nada fica em servidores nossos, porque não temos nenhum. O que fica no seu computador e na sua conta:",
+    ret_i1: (<><B>Credenciais da conta:</B> até você remover a conta no aplicativo.</>),
+    ret_i2: (<><B>Ajustes e histórico:</B> até você desinstalar o app e apagar a pasta de dados.</>),
+    ret_i3: (<><B>Arquivos sincronizados:</B> na pasta local e na nuvem. Apagar de um lado apaga do outro, como em qualquer sincronização.</>),
+    ret_i4: (<><B>Lixeira local:</B> 30 dias, e o app apaga sozinho depois disso. Dá para esvaziar antes pela aba Lixeira.</>),
+    ret_i5: (<><B>Cópias na nuvem</B> (<C>.brisasync-lixeira</C>, na sua própria conta): cada arquivo fica numa subpasta com a data em que entrou nela, por 30 dias, e o app apaga sozinho depois disso. Para liberar espaço antes, apague a pasta no provedor.</>),
+    ret_como_h: "Como apagar tudo",
+    ret_1: (<><B>Remover uma conta</B> (Visão geral → Contas): apaga as credenciais dela do <C>rclone.conf</C> e o estado do bisync daquelas pastas.</>),
+    ret_2_a: (<><B>Desinstalar</B> o aplicativo e apagar as duas pastas da sua instalação, listadas em </>),
+    ret_2_link: "Onde os arquivos ficam",
+    ret_2_b: ". Isso remove tudo, inclusive a lixeira local. Seus arquivos na nuvem não são tocados.",
     ret_3_a: (<><B>Revogar o acesso</B> direto no provedor: </>),
     ret_3_google: "(Google), ",
     ret_3_ms: "(Microsoft, conta pessoal; conta corporativa ou de escola: ",
@@ -128,7 +154,7 @@ export const privacidadeDict = defineDict(
   {
     meta_title: "Privacy Policy — BrisaSync",
     meta_desc:
-      "There is no BrisaSync server. See what data the app accesses, what leaves your computer, the permissions requested from each provider, retention, and how to delete everything.",
+      "There is no BrisaSync server. See what data the app accesses, where it is stored, what leaves your computer, the permissions requested from each provider, and how to delete everything.",
     eyebrow: "Privacy",
     title_a: "BrisaSync ",
     title_i: "Privacy Policy",
@@ -139,7 +165,9 @@ export const privacidadeDict = defineDict(
       </>
     ),
 
+    toc_resumo: "In short",
     toc_dados: "What data the app accesses",
+    toc_onde: "Where files are stored",
     toc_escopo: "Permissions per provider",
     toc_sai: "What leaves your computer",
     toc_uso: "How data is used",
@@ -150,39 +178,64 @@ export const privacidadeDict = defineDict(
     toc_retencao: "Retention and deletion",
     toc_contato: "Contact",
 
+    resumo_h: "In short",
+    resumo_1: (<><B>No BrisaSync server:</B> files go straight between your computer and your cloud provider.</>),
+    resumo_2: (<><B>No telemetry, usage analytics, or advertising.</B> The only other connection is the new-version check on GitHub, which can be turned off.</>),
+    resumo_3: (<><B>Credentials and settings stay on your computer only.</B> None of it is sent to anyone.</>),
+    resumo_4: (<><B>Google data is used only to sync</B> the folders you chose, under Google's Limited Use rules.</>),
+
     dados_h: "What data the application accesses",
     th_dado: "Data",
     th_para: "Purpose",
     th_onde: "Where it is stored",
     r1_a: (<>Cloud files and folders <B>that you choose to sync</B></>),
-    r1_b: "Copy to/from the local folder you selected (bisync)",
-    r1_c: "On your computer and on the cloud provider you connected",
-    r2_a: "Your account name, e-mail address, and storage quota (Google, OneDrive, Dropbox, or Nextcloud)",
-    r2_b: "Display the account card and storage usage in the app",
+    r1_b: "Copy to and from the local folder you selected",
+    r1_c: "On your computer and in your cloud account",
+    r2_a: "Your account name, e-mail address, and storage quota",
+    r2_b: "Display the account card and storage usage",
     r2_c: "On your computer",
     r3_a: "OAuth access tokens and the Nextcloud app password",
-    r3_b: "Communicate with the provider API without asking for your password every time",
-    r3_c: (<><C>~/.config/rclone/rclone.conf</C> (Flatpak: <C>~/.var/app/app.brisasync.BrisaSync/config/rclone/rclone.conf</C>; Windows: <C>%APPDATA%\rclone</C>), permission <C>0600</C>. The Nextcloud password is only <B>obscured</B> by rclone: a reversible encoding, not encryption</>),
-    r6_a: "Local copy of files replaced or deleted on your computer during sync, and versions discarded when resolving conflicts",
-    r6_b: "Recover them from the Trash tab",
-    r6_c: (<><C>&lt;app data folder&gt;/lixeira/&lt;folder id&gt;</C> (conflicts in <C>lixeira/conflitos</C>); removed automatically after 30 days</>),
-    r5_a: "Backup copy of files replaced or deleted in the cloud during sync",
-    r5_b: "Not losing a file that the other side overwrote or deleted",
-    r5_c: (<>In <B>your own</B> cloud account, in the <C>.brisasync-lixeira/&lt;folder id&gt;</C> folder; nothing is stored on our machines</>),
+    r3_b: "Talk to the provider without asking for your password every time",
+    r3_c: (<>On your computer, in rclone's configuration file (permission <C>0600</C>)</>),
     r4_a: "Settings and activity history",
     r4_b: "Keep your preferences and show what was synced",
-    r4_c: (<>App data folder: <C>~/.config/app.brisasync.BrisaSync</C> (Flatpak: <C>~/.var/app/app.brisasync.BrisaSync/config/app.brisasync.BrisaSync</C>; Windows: <C>%APPDATA%\app.brisasync.BrisaSync</C>)</>),
+    r4_c: "On your computer, in the app data folder",
+    r6_a: "Copies of files replaced or deleted on your computer, and versions discarded in conflicts",
+    r6_b: "Recover them from the Trash tab",
+    r6_c: "On your computer, in the app's trash, for 30 days",
+    r5_a: "Copies of files replaced or deleted in the cloud",
+    r5_b: "Not losing a file that the other side overwrote or deleted",
+    r5_c: (<>In <B>your own</B> cloud account, in the <C>.brisasync-lixeira</C> folder, for 30 days</>),
     dados_note: (
       <>The application does <B>not</B> read files outside the folders you added, does <B>not</B> access Gmail, contacts, calendar, or photos, and does <B>not</B> store copies of your content anywhere other than your computer and the account you connected.</>
     ),
 
+    onde_h: "Where files are stored on your computer",
+    onde_p: (<>The local trash lives inside the app data folder, in <C>lixeira/</C>. Deleting both folders of your installation removes everything BrisaSync stored on your computer.</>),
+    th_inst: "Installation",
+    th_app: "Settings, history, and trash",
+    th_cred: "Account credentials",
+    o1_a: "Linux (.deb, .rpm, Arch, AppImage)",
+    o1_b: (<Caminho>{String.raw`~/.config/app.brisasync.BrisaSync`}</Caminho>),
+    o1_c: (<Caminho>{String.raw`~/.config/rclone/rclone.conf`}</Caminho>),
+    o2_a: "Flatpak",
+    o2_b: (<Caminho>{String.raw`~/.var/app/app.brisasync.BrisaSync/config/app.brisasync.BrisaSync`}</Caminho>),
+    o2_c: (<Caminho>{String.raw`~/.var/app/app.brisasync.BrisaSync/config/rclone/rclone.conf`}</Caminho>),
+    o3_a: "Windows",
+    o3_b: (<Caminho>{String.raw`%APPDATA%\app.brisasync.BrisaSync`}</Caminho>),
+    o3_c: (<Caminho>{String.raw`%APPDATA%\rclone\rclone.conf`}</Caminho>),
+
     escopo_h: "Permissions requested from each provider",
+    escopo_g_h: "Google Drive",
     escopo_p: (
-      <><B>Google Drive.</B> BrisaSync requests the <C>https://www.googleapis.com/auth/drive</C> scope because two-way sync needs to read and write files that <B>already exist</B> in your account — for example, an existing work folder you want to keep in sync on both sides. The narrower <C>drive.file</C> scope only sees files created by the app itself, which would prevent syncing existing folders. Access is used exclusively to transfer files in the folders you selected.</>
+      <>BrisaSync requests the <C>https://www.googleapis.com/auth/drive</C> scope because two-way sync needs to read and write files that <B>already exist</B> in your account — for example, an existing work folder you want to keep in sync on both sides. The narrower <C>drive.file</C> scope only sees files created by the app itself, which would prevent syncing existing folders. Access is used exclusively to transfer files in the folders you selected.</>
     ),
-    escopo_ms: (<><B>OneDrive (Microsoft).</B> <C>Files.ReadWrite.All</C> (read and write the files in your OneDrive), <C>User.Read</C> (account name and e-mail) and <C>offline_access</C> (renew access without signing in again).</>),
-    escopo_dbx: (<><B>Dropbox.</B> The authorization request lists no scopes: the permissions of the app registered with Dropbox apply. The own-credentials guide (Settings → Advanced · Dropbox) asks for <C>account_info.read</C>, <C>files.metadata.read</C>, <C>files.metadata.write</C>, <C>files.content.read</C> and <C>files.content.write</C>.</>),
-    escopo_nc: (<><B>Nextcloud.</B> No OAuth: you enter the server address, the user and an app password created in Nextcloud itself. Access is whatever that password allows (WebDAV).</>),
+    escopo_ms_h: "OneDrive (Microsoft)",
+    escopo_ms: (<><C>Files.ReadWrite.All</C> (read and write the files in your OneDrive), <C>User.Read</C> (account name and e-mail) and <C>offline_access</C> (renew access without signing in again).</>),
+    escopo_dbx_h: "Dropbox",
+    escopo_dbx: (<>The authorization request lists no scopes: the permissions of the app registered with Dropbox apply. The own-credentials guide (Settings → Accounts &amp; Advanced) asks for <C>account_info.read</C>, <C>files.metadata.read</C>, <C>files.metadata.write</C>, <C>files.content.read</C> and <C>files.content.write</C>.</>),
+    escopo_nc_h: "Nextcloud",
+    escopo_nc: "No OAuth: you enter the server address, the user and an app password created in Nextcloud itself. Access is whatever that password allows (WebDAV).",
 
     sai_h: "What leaves your computer",
     sai_1: (
@@ -203,7 +256,7 @@ export const privacidadeDict = defineDict(
     ),
 
     prot_h: "How data is protected",
-    prot_1: (<>The OAuth token stays only on your computer, in <C>rclone.conf</C>, with <C>0600</C> permissions (readable only by your user).</>),
+    prot_1: (<>Tokens and the Nextcloud password stay only on your computer, in <C>rclone.conf</C>, with <C>0600</C> permissions (readable only by your user). The Nextcloud password is only <B>obscured</B> by rclone: a reversible encoding, not encryption.</>),
     prot_2: "All traffic with cloud providers uses HTTPS with certificate verification.",
     prot_3: "There is no BrisaSync server, so there is no database of ours that could leak: what is not collected cannot be lost.",
     prot_4: "The source code is open (MIT license): anyone can inspect how the application handles data.",
@@ -221,19 +274,17 @@ export const privacidadeDict = defineDict(
     ),
 
     ret_h: "Data retention and deletion",
-    ret_p: (
-      <><B>Retention:</B> nothing is stored on our servers, because we have none. On your computer, the account token stays until you disconnect the account in the app; settings and history stay until you uninstall and remove the configuration folders; synced files stay in your local folder and in Drive, and deleting from one side deletes from the other, as in any sync tool.</>
-    ),
-    ret_lixeira: (
-      <><B>Cloud trash folder:</B> files replaced or deleted on the cloud side during a sync are moved to <C>.brisasync-lixeira/&lt;folder id&gt;</C> in your own cloud account (never to a server of ours), in a subfolder named after the day they got there. The app removes items older than 30 days automatically (as with the local trash); to free space sooner, delete the folder yourself at the provider.</>
-    ),
-    ret_local: (
-      <><B>Local trash:</B> files replaced or deleted on your computer during a sync, and versions discarded when resolving conflicts, are kept in <C>&lt;app data folder&gt;/lixeira/&lt;folder id&gt;</C> for 30 days, then removed automatically. You can empty it sooner in the Trash tab.</>
-    ),
-    ret_1: (<><B>Disconnect an account</B> (Overview → Accounts): removes its credentials from <C>rclone.conf</C> and the bisync state for those folders.</>),
-    ret_2: (
-      <><B>Uninstall</B> the application: files are stored in <C>~/.config/app.brisasync.BrisaSync</C> and <C>~/.config/rclone</C> (Windows: <C>%APPDATA%</C>; Flatpak: everything under <C>~/.var/app/app.brisasync.BrisaSync</C>). Delete those folders to remove everything, including the local trash. Your cloud files are not touched.</>
-    ),
+    ret_p: "Nothing is stored on our servers, because we have none. What stays on your computer and in your account:",
+    ret_i1: (<><B>Account credentials:</B> until you remove the account in the app.</>),
+    ret_i2: (<><B>Settings and history:</B> until you uninstall the app and delete its data folder.</>),
+    ret_i3: (<><B>Synced files:</B> in your local folder and in the cloud. Deleting from one side deletes from the other, as in any sync tool.</>),
+    ret_i4: (<><B>Local trash:</B> 30 days, then the app removes items automatically. You can empty it sooner in the Trash tab.</>),
+    ret_i5: (<><B>Cloud copies</B> (<C>.brisasync-lixeira</C>, in your own account): each file sits in a subfolder named after the day it got there, for 30 days, then the app removes it automatically. To free space sooner, delete the folder at the provider.</>),
+    ret_como_h: "How to delete everything",
+    ret_1: (<><B>Remove an account</B> (Overview → Accounts): removes its credentials from <C>rclone.conf</C> and the bisync state for those folders.</>),
+    ret_2_a: (<><B>Uninstall</B> the application and delete the two folders of your installation, listed in </>),
+    ret_2_link: "Where files are stored",
+    ret_2_b: ". This removes everything, including the local trash. Your cloud files are not touched.",
     ret_3_a: (<><B>Revoke access</B> directly at the provider: </>),
     ret_3_google: "(Google), ",
     ret_3_ms: "(Microsoft personal account; work or school: ",
