@@ -3,7 +3,9 @@
 #   - remove duplicatas em Depends (o bundler mescla o autodetectado com o configurado);
 #   - tira `libappindicator3-1` do Depends e deixa `libayatana-appindicator3-1` em
 #     Recommends, porque a bandeja usa dlopen (libappindicator-sys) e o pacote
-#     `libappindicator3-1` não existe em distros novas (ex.: Ubuntu 24.04+).
+#     `libappindicator3-1` não existe em distros novas (ex.: Ubuntu 24.04+);
+#   - garante no Depends as bibliotecas que o binário usa em runtime: libsecret
+#     (cofre de credenciais), fuse3 (montagem do bisync) e xdg-utils (abrir links).
 #
 # Uso: scripts/fix-deb.sh [caminho/do/arquivo.deb]
 set -euo pipefail
@@ -39,6 +41,10 @@ lines = path.read_text().splitlines()
 
 OPTIONAL = {"libappindicator3-1", "libayatana-appindicator3-1"}
 
+# O binário linka libsecret em runtime e o motor bisync monta via FUSE; sem eles
+# o app abre mas quebra ao guardar credenciais ou montar as pastas.
+REQUIRED = ["libsecret-1-0", "fuse3 | fuse", "xdg-utils"]
+
 
 def clean(value, drop_optional):
     deps, seen = [], set()
@@ -52,12 +58,19 @@ def clean(value, drop_optional):
     return deps
 
 
+def with_required(deps):
+    for need in REQUIRED:
+        if need not in deps:
+            deps.append(need)
+    return deps
+
+
 depends, recommends = [], []
 out, emitted = [], set()
 for line in lines:
     key = line.split(":", 1)[0] if ":" in line and not line.startswith(" ") else None
     if key == "Depends":
-        depends = clean(line.split(":", 1)[1], drop_optional=True)
+        depends = with_required(clean(line.split(":", 1)[1], drop_optional=True))
         if "Depends" not in emitted and depends:
             emitted.add("Depends")
             out.append("Depends: " + ", ".join(depends))
@@ -72,6 +85,9 @@ for line in lines:
             out.append("Recommends: " + ", ".join(merged))
         continue
     out.append(line)
+
+if "Depends" not in emitted:
+    out.append("Depends: " + ", ".join(with_required(depends)))
 
 if "Recommends" not in emitted:
     out.append("Recommends: libayatana-appindicator3-1")
