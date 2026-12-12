@@ -26,6 +26,10 @@ if [[ -z "$deb" || ! -f "$deb" ]]; then
   exit 1
 fi
 
+# O script troca de pasta (mktemp) mais adiante: um caminho relativo deixaria de
+# valer justamente na hora de abrir o .deb.
+deb="$(cd "$(dirname "$deb")" && pwd)/$(basename "$deb")"
+
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 cd "$work"
