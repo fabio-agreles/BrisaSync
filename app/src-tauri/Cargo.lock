@@ -312,6 +312,7 @@ version = "1.2.0-rc.5"
 dependencies = [
  "getrandom 0.3.4",
  "glib",
+ "libloading",
  "minisign-verify",
  "notify",
  "reqwest 0.12.28",

@@ -59,6 +59,10 @@ zbus = "5"
 # `definir_id_da_janela` em lib.rs). Já vem no Cargo.lock pelo Tauri.
 [target.'cfg(target_os = "linux")'.dependencies]
 glib = "0.18"
+# Sondagem das bibliotecas da bandeja (libayatana-appindicator3/libappindicator3)
+# antes de criar o ícone: o `libappindicator-sys` entra em `panic` quando nenhuma
+# existe, e com `panic = "abort"` isso derruba o app inteiro.
+libloading = "0.7"
 
 [profile.release]
 codegen-units = 1

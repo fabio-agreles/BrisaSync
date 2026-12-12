@@ -79,6 +79,43 @@ static ESTADO_U8: AtomicU8 = AtomicU8::new(0);
 /// Combinação já aplicada (estado × tema) para não reescrever o PNG à toa: o
 /// painel pisca quando o arquivo é regravado sem mudança.
 static APLICADO: AtomicU16 = AtomicU16::new(u16::MAX);
+/// Se a bandeja foi montada nesta execução. Ver `biblioteca_da_bandeja_existe`.
+static BANDEJA_DISPONIVEL: AtomicBool = AtomicBool::new(false);
+
+/// O app está rodando com ícone na bandeja?
+pub fn disponivel() -> bool {
+    BANDEJA_DISPONIVEL.load(Ordering::Relaxed)
+}
+
+/// Nomes que o `libappindicator-sys` tenta carregar com `dlopen`, na mesma
+/// ordem. `libappindicator3-1` sumiu das distros novas (Ubuntu 24.04+); o nome
+/// atual é `libayatana-appindicator3-1`.
+#[cfg(target_os = "linux")]
+const BIBLIOTECAS_DA_BANDEJA: [&str; 4] = [
+    "libayatana-appindicator3.so.1",
+    "libappindicator3.so.1",
+    "libayatana-appindicator3.so",
+    "libappindicator3.so",
+];
+
+/// A bandeja do Linux depende de uma biblioteca carregada em tempo de execução.
+/// Faltando as duas variações, o `libappindicator-sys` entra em `panic` — e com
+/// `panic = "abort"` no release não há como interceptar: o processo morre. Por
+/// isso a biblioteca é sondada aqui, antes de criar o ícone, e o app segue sem
+/// bandeja quando ela não existe.
+#[cfg(target_os = "linux")]
+fn biblioteca_da_bandeja_existe() -> bool {
+    BIBLIOTECAS_DA_BANDEJA
+        .iter()
+        .any(|nome| unsafe { libloading::Library::new(*nome) }.is_ok())
+}
+
+/// Fora do Linux a bandeja é parte da janela do sistema e não depende de uma
+/// biblioteca opcional.
+#[cfg(not(target_os = "linux"))]
+fn biblioteca_da_bandeja_existe() -> bool {
+    true
+}
 
 fn bytes(escuro: bool, estado: Estado) -> &'static [u8] {
     // Se o tema/painel do sistema for escuro (escuro = true), o ícone da bandeja
@@ -252,6 +289,9 @@ pub fn pedir_saida(app: &AppHandle) {
 /// só saiu da frente. Sem isso a impressão é de que ele "sumiu" — e a próxima
 /// ideia é abrir uma segunda cópia.
 pub fn avisar_bandeja(app: &AppHandle) {
+    if !disponivel() {
+        return;
+    }
     let estado = app.state::<crate::state::AppState>();
     if estado.bandeja_avisada() {
         return;
@@ -272,7 +312,42 @@ pub fn avisar_bandeja(app: &AppHandle) {
         .show();
 }
 
+/// Sem a biblioteca da bandeja o app abre, mas não sobra um ícone por onde
+/// reabrir a janela — fechar passa a encerrar. Avisa uma vez, na atividade, com
+/// o que instalar, em vez de deixar a impressão de que o app "sumiu".
+fn avisar_sem_bandeja(app: &mut App) {
+    let estado = app.state::<crate::state::AppState>();
+    if estado.bandeja_avisada() {
+        return;
+    }
+    estado.marcar_bandeja_avisada();
+    let handle = app.handle().clone();
+    tauri::async_runtime::spawn(async move {
+        let estado = handle.state::<crate::state::AppState>();
+        estado
+            .push_activity(
+                "error",
+                crate::idioma::texto("Bandeja indisponível", "Tray unavailable"),
+                crate::idioma::texto(
+                    "Falta a biblioteca libayatana-appindicator3. O BrisaSync abre normalmente, mas sem ícone na bandeja — e fechar a janela encerra o app. No Debian/Ubuntu: sudo apt install libayatana-appindicator3-1",
+                    "The libayatana-appindicator3 library is missing. BrisaSync runs, but without a tray icon — and closing the window quits the app. On Debian/Ubuntu: sudo apt install libayatana-appindicator3-1",
+                ),
+                None,
+            )
+            .await;
+        let _ = handle.emit("sync://changed", ());
+    });
+}
+
 pub fn init(app: &mut App) -> tauri::Result<()> {
+    if !biblioteca_da_bandeja_existe() {
+        eprintln!(
+            "bandeja: libayatana-appindicator3/libappindicator3 não encontrada — o app segue sem ícone na bandeja"
+        );
+        avisar_sem_bandeja(app);
+        return Ok(());
+    }
+
     let menu = montar_menu(app.handle())?;
 
     // Antes de a janela carregar o tema, usa o do sistema. O front-end confirma
@@ -329,6 +404,7 @@ pub fn init(app: &mut App) -> tauri::Result<()> {
     APLICADO.store(u16::from(escuro), Ordering::Relaxed);
 
     builder.build(app)?;
+    BANDEJA_DISPONIVEL.store(true, Ordering::Relaxed);
     Ok(())
 }
 
@@ -355,6 +431,18 @@ mod tests {
         assert!(
             !conf.contains("\"trayIcon\""),
             "tire o bloco `trayIcon` do tauri.conf.json: ele cria um segundo ícone"
+        );
+    }
+
+    /// O `.deb` precisa garantir a biblioteca da bandeja. Só em `Recommends`,
+    /// `dpkg -i`/GDebi não instalam e a bandeja fica sem ícone (o app abre, mas
+    /// o pânico do `libappindicator-sys` já foi a causa de "não abre nada").
+    #[test]
+    fn deb_exige_a_biblioteca_da_bandeja() {
+        let conf = include_str!("../tauri.conf.json");
+        assert!(
+            conf.contains("libayatana-appindicator3-1 | libappindicator3-1"),
+            "o Depends do .deb precisa trazer a alternativa da biblioteca da bandeja"
         );
     }
 

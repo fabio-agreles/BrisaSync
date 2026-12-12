@@ -95,7 +95,9 @@ pub fn run() {
             autosync::spawn(app.handle().clone());
             atualizacao::spawn(app.handle().clone());
 
-            if std::env::args().any(|argument| argument == "--minimized") {
+            // Sem bandeja (falta a libayatana-appindicator3) não há como reabrir
+            // a janela: abrir minimizado deixaria o app rodando invisível.
+            if tray::disponivel() && std::env::args().any(|argument| argument == "--minimized") {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.hide();
                 }
@@ -105,6 +107,13 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let app = window.app_handle();
+                // Sem bandeja não existe ícone para reabrir a janela: fechar
+                // encerra (perguntando antes, se houver sincronização rodando).
+                if !tray::disponivel() {
+                    api.prevent_close();
+                    tray::pedir_saida(app);
+                    return;
+                }
                 // Ajuste "fechar a janela encerra o app": fecha de verdade e o
                 // motor para junto (o `RunEvent::ExitRequested` desliga o rclone).
                 // Com tarefa rodando, `pedir_saida` pergunta antes (e sem tarefa
