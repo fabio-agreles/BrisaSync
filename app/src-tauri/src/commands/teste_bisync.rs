@@ -1897,3 +1897,173 @@ async fn lixeira_da_nuvem_mede_e_esvazia_sem_tocar_na_pasta_em_rodada() {
     state.rclone.stop().await;
     let _ = fs::remove_dir_all(&raiz);
 }
+
+/// Conclui, como o monitor, as tarefas já terminadas: `(pasta, moveu, nomes)`.
+async fn colher_rodadas(state: &crate::state::AppState) -> Vec<(String, bool, usize)> {
+    let mut colhidas = Vec::new();
+    for (id, record) in state.pending_jobs().await {
+        let Some(resultado) = crate::monitor::ler_tarefa(state, id, record.geracao).await else {
+            continue;
+        };
+        if !resultado.finished {
+            continue;
+        }
+        assert!(resultado.success, "{}\n{}", resultado.error, resultado.log);
+        let (alvo, log) = (&record.alvo, &resultado.log);
+        let nomes = crate::monitor::texto::total_de_mudancas(log, &alvo.0, &alvo.1);
+        state.mark_job_done(id, record.geracao).await;
+        colhidas.push((record.profile_id, resultado.moved, nomes));
+    }
+    colhidas
+}
+
+/// O rclone captura o log do bisync num único destino por processo: duas
+/// rodadas juntas misturavam os logs, e o "No changes found" de uma pasta
+/// parada escondia da atividade os envios da outra. As rodadas vão em fila.
+#[tokio::test]
+async fn rodadas_de_pastas_diferentes_vao_em_fila_e_registram_os_envios() {
+    if !achar_rclone() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "rclone não encontrado no CI"
+        );
+        eprintln!("rclone não encontrado: teste pulado");
+        return;
+    }
+    let raiz = pasta_temporaria("fila");
+    let state = crate::state::AppState::load(raiz.join("dados"));
+    // As contas vêm do ambiente do daemon: as duas antes de ele subir.
+    for id in ["fila1", "fila2"] {
+        let (base, local) = (raiz.join(id), raiz.join(format!("{id}-local")));
+        escrever(&base.join("nuvem"), "da-nuvem.txt", "nuvem");
+        escrever(&local, "base.txt", "local");
+        let conta = conta_de_teste(id, &base);
+        let mut perfil = perfil_real(id, &conta, &local);
+        perfil.resync_needed = true;
+        state.profiles.lock().await.push(perfil);
+    }
+    let _limpeza = LimpezaDoCache::preparar(&state, &raiz).await;
+
+    // Primeira rodada (ressincronização) das duas; depois 200 arquivos novos só
+    // na fila1, com a fila2 parada.
+    for novos in [0, 200] {
+        for i in 0..novos {
+            escrever(&raiz.join("fila1-local"), &format!("Lote/m{i}.mp3"), "x");
+        }
+        let colheita = async {
+            let mut colhidas = Vec::new();
+            for _ in 0..600 {
+                assert!(
+                    state.running_job_ids().await.len() <= 1,
+                    "duas rodadas ao mesmo tempo"
+                );
+                colhidas.extend(colher_rodadas(&state).await);
+                if colhidas.len() == 2 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            colhidas
+        };
+        let (a, b, mut colhidas) = tokio::join!(
+            super::start_profile_auto(&state, "fila1"),
+            super::start_profile_auto(&state, "fila2"),
+            colheita
+        );
+        a.expect("fila1");
+        b.expect("fila2");
+        colhidas.sort();
+        let esperado = if novos == 0 {
+            // Um arquivo de cada lado: a ressincronização também conta.
+            vec![("fila1".into(), true, 2), ("fila2".into(), true, 2)]
+        } else {
+            vec![("fila1".into(), true, 200), ("fila2".into(), false, 0)]
+        };
+        assert_eq!(colhidas, esperado);
+        for perfil in state.profiles.lock().await.iter_mut() {
+            perfil.resync_needed = false;
+            perfil.filters_applied = None;
+        }
+    }
+    assert!(raiz.join("fila1/nuvem/Lote/m199.mp3").is_file());
+
+    state.rclone.stop().await;
+    let _ = fs::remove_dir_all(&raiz);
+}
+
+/// Quem espera a vez desiste em silêncio se o app pausar ou a pasta for
+/// desativada, e um segundo pedido da mesma pasta não entra de novo na fila.
+#[tokio::test]
+async fn espera_na_fila_respeita_pausa_e_pasta_desativada() {
+    let raiz = pasta_temporaria("fila-pausa");
+    let state = crate::state::AppState::load(raiz.join("dados"));
+    let registro = crate::state::JobRecord {
+        profile_id: "outra".into(),
+        profile_name: "outra".into(),
+        started_at: 0,
+        resync: false,
+        done: false,
+        misses: 0,
+        manual: false,
+        filtros: String::new(),
+        escritas_locais: None,
+        alvo: (String::new(), String::new()),
+        parada_pedida: false,
+        geracao: 0,
+    };
+    state.jobs.lock().await.insert(1, registro);
+    state
+        .profiles
+        .lock()
+        .await
+        .push(perfil_real("p1", "conta", &raiz));
+
+    let na_fila = async {
+        for _ in 0..100 {
+            if state.esperando_na_fila("p1") {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("p1 não entrou na fila");
+    };
+    let pausar = async {
+        na_fila.await;
+        // Ocupada para o agendador, mas não "sincronizando", e livre para envios.
+        assert_eq!(state.pastas_em_andamento().await, vec!["outra", "p1"]);
+        assert_eq!(state.pastas_sincronizando().await, vec!["outra"]);
+        let repetido = super::start_profile(&state, "p1", false).await;
+        assert_eq!(
+            repetido.unwrap_err().code.as_deref(),
+            Some(super::sincronia::PASTA_SINCRONIZANDO)
+        );
+        state
+            .paused
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    };
+    let (erro, ()) = tokio::join!(super::start_profile_auto(&state, "p1"), pausar);
+    assert_eq!(
+        erro.unwrap_err().code.as_deref(),
+        Some(super::sincronia::PAUSADA)
+    );
+    assert!(!state.esperando_na_fila("p1"));
+
+    state
+        .paused
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let desativar = async {
+        for _ in 0..100 {
+            if state.esperando_na_fila("p1") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        state.profiles.lock().await[0].enabled = false;
+    };
+    let (erro, ()) = tokio::join!(super::start_profile_auto(&state, "p1"), desativar);
+    assert_eq!(
+        erro.unwrap_err().code.as_deref(),
+        Some(super::sincronia::PASTA_ALTERADA)
+    );
+    let _ = fs::remove_dir_all(&raiz);
+}

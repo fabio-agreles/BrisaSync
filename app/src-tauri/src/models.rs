@@ -118,6 +118,8 @@ pub struct Snapshot {
     pub jobs: usize,
     /// Ids das pastas com rodada em preparação ou em andamento (vazio em pausa).
     pub running_profiles: Vec<String>,
+    /// Ids das pastas que esperam outra terminar para começar (vazio em pausa).
+    pub queued_profiles: Vec<String>,
 }
 
 impl Snapshot {
@@ -134,6 +136,7 @@ impl Snapshot {
             transfers: Vec::new(),
             jobs: 0,
             running_profiles: Vec::new(),
+            queued_profiles: Vec::new(),
         }
     }
 }

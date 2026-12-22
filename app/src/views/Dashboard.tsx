@@ -503,7 +503,13 @@ export function Dashboard({
                         whiteSpace: "nowrap",
                       }}
                     >
-                      <SeloDaPasta estado={estadoDaPasta(profile, snapshot.runningProfiles)} />
+                      <SeloDaPasta
+                        estado={estadoDaPasta(
+                          profile,
+                          snapshot.runningProfiles,
+                          snapshot.queuedProfiles,
+                        )}
+                      />
                       <button
                         className="tiny-btn"
                         onClick={() => onSyncProfile(profile.id)}
@@ -643,6 +649,12 @@ function SeloDaPasta({ estado }: { estado: ReturnType<typeof estadoDaPasta> }) {
   switch (estado) {
     case "sincronizando":
       return <span className="badge info">{t("sincronizando")}</span>;
+    case "naFila":
+      return (
+        <span className="badge muted" title={t("Começa quando a outra pasta terminar.")}>
+          {t("na fila")}
+        </span>
+      );
     case "erro":
       return <span className="badge danger">{t("erro")}</span>;
     case "desativada":

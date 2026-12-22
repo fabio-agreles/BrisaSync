@@ -1,6 +1,6 @@
 use super::{
-    completar_onedrive, list_accounts_inner, remote_fs, require_account, snapshot, split_remote,
-    start_profile, start_profile_auto,
+    completar_onedrive, falha_manual_conta, list_accounts_inner, remote_fs, require_account,
+    snapshot, split_remote, start_profile, start_profile_auto,
 };
 use crate::{
     error::{AppError, AppResult},
@@ -15,7 +15,7 @@ use std::{
     sync::atomic::Ordering,
     time::Duration,
 };
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 /// Regras de filtro do `operations/size`: na raiz, deixa de fora a lixeira da
 /// nuvem do app e o Cofre Pessoal, como `ocultar_cofre` faz na listagem.
@@ -981,7 +981,13 @@ pub async fn upload_file(
         )
         .await;
     let _ = app.emit("sync://changed", ());
-    sincronizar_depois_do_envio(&state, &cobertos).await;
+    // Em segundo plano: a rodada pode esperar outra pasta na fila, e o envio já
+    // terminou para quem o pediu.
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        sincronizar_depois_do_envio(&state, &cobertos).await;
+        let _ = app.emit("sync://changed", ());
+    });
     Ok(remote_path)
 }
 
@@ -1008,6 +1014,10 @@ async fn sincronizar_depois_do_envio(state: &AppState, cobertos: &[String]) {
         .collect();
     for id in prontas {
         if let Err(erro) = start_profile_auto(state, &id).await {
+            // Pausa ou pasta desativada durante a espera na fila não é falha.
+            if !falha_manual_conta(&erro, state.paused.load(Ordering::SeqCst)) {
+                continue;
+            }
             state
                 .push_activity(
                     "info",
@@ -1420,30 +1430,37 @@ pub async fn resolve_conflict(
     // Rodada normal, sem `force`: o `force` só sai do botão "Confirmar
     // exclusões".
     state.reset_attempts(&profile_id).await;
-    // Pasta ocupada não é falha: a rodada que a ocupa já cuida do resto.
-    if let Err(erro) = start_profile(&state, &profile_id, false)
-        .await
-        .map(|_| ())
-        .or_else(|erro| {
-            if erro.code.as_deref() == Some(super::sincronia::PASTA_SINCRONIZANDO) {
-                Ok(())
-            } else {
-                Err(erro)
-            }
-        })
-    {
-        state
-            .push_activity(
-                "info",
-                crate::idioma::texto(
-                    "Sincronização após resolver o conflito não começou",
-                    "Sync after resolving the conflict didn't start",
-                ),
-                &erro.message,
-                Some(&profile_id),
-            )
-            .await;
-    }
+    // Em segundo plano: ela pode esperar outra pasta na fila.
+    let app_da_rodada = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let (app, state) = (&app_da_rodada, app_da_rodada.state::<AppState>());
+        // Pasta ocupada não é falha: a rodada que a ocupa já cuida do resto.
+        if let Err(erro) = start_profile(&state, &profile_id, false)
+            .await
+            .map(|_| ())
+            .or_else(|erro| {
+                // Nem pausa ou pasta desativada durante a espera na fila.
+                if falha_manual_conta(&erro, state.paused.load(Ordering::SeqCst)) {
+                    Err(erro)
+                } else {
+                    Ok(())
+                }
+            })
+        {
+            state
+                .push_activity(
+                    "info",
+                    crate::idioma::texto(
+                        "Sincronização após resolver o conflito não começou",
+                        "Sync after resolving the conflict didn't start",
+                    ),
+                    &erro.message,
+                    Some(&profile_id),
+                )
+                .await;
+        }
+        let _ = app.emit("sync://changed", ());
+    });
     let _ = app.emit("sync://changed", ());
     let _ = app.emit("sync://snapshot", snapshot(&state).await);
 

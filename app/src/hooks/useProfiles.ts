@@ -24,8 +24,15 @@ export function useProfiles(
   const syncProfile = useCallback(
     async (id: string, resync = false, force = false) => {
       try {
-        setSnapshot(await api.startSync(id, resync, force));
-        notify(tr("Sincronização iniciada."), "ok");
+        const snapshot = await api.startSync(id, resync, force);
+        setSnapshot(snapshot);
+        // As pastas sincronizam uma de cada vez: o pedido pode ter ficado na fila.
+        notify(
+          snapshot.queuedProfiles?.includes(id)
+            ? tr("Na fila: começa quando a outra pasta terminar.")
+            : tr("Sincronização iniciada."),
+          "ok",
+        );
       } catch (cause) {
         // Pasta já sincronizando: nada falhou, só não há o que iniciar.
         notify(errorMessage(cause), errorCode(cause) === "pasta_sincronizando" ? "info" : "error");

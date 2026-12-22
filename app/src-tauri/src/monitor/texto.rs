@@ -51,8 +51,32 @@ pub(super) fn file_changes(log: &str, remote: &str, local: &str) -> ArquivosDaRo
     let mut rodada = ArquivosDaRodada::default();
     let mut vistos: HashSet<(String, &'static str)> = HashSet::new();
 
+    let mut registrar = |name: String, action: &'static str| {
+        if name.is_empty() || !vistos.insert((name.clone(), action)) {
+            return;
+        }
+        if rodada.files.len() < LIMITE_DE_NOMES {
+            rodada.files.push(FileChange {
+                name,
+                action: action.to_string(),
+            });
+        } else {
+            *rodada.omitidos.entry(action.to_string()).or_insert(0) += 1;
+        }
+    };
+    // Metade da ressincronização em que o log está (`None` fora dela).
+    let mut copiando: Option<&'static str> = None;
+
     for raw in log.lines() {
         let line = clean_error(raw);
+        if let Some(direcao) = metade_da_ressincronizacao(&line) {
+            copiando = direcao;
+            continue;
+        }
+        if let (Some(action), Some(nome)) = (copiando, arquivo_copiado(&line)) {
+            registrar(nome.to_string(), action);
+            continue;
+        }
         let Some((descricao, caminho)) = linha_de_fila(&line) else {
             continue;
         };
@@ -76,23 +100,49 @@ pub(super) fn file_changes(log: &str, remote: &str, local: &str) -> ArquivosDaRo
             continue;
         };
 
-        let name = relativo(caminho, base);
-        if name.is_empty() {
-            continue;
-        }
-        if !vistos.insert((name.clone(), action)) {
-            continue;
-        }
-        if rodada.files.len() < LIMITE_DE_NOMES {
-            rodada.files.push(FileChange {
-                name,
-                action: action.to_string(),
-            });
-        } else {
-            *rodada.omitidos.entry(action.to_string()).or_insert(0) += 1;
-        }
+        registrar(relativo(caminho, base), action);
     }
     rodada
+}
+
+/// O texto de uma linha `INFO` do log, sem data e nível.
+fn mensagem_info(line: &str) -> Option<&str> {
+    line.split_once("INFO  : ").map(|(_, mensagem)| mensagem)
+}
+
+/// A ressincronização não tem linhas de fila: copia direto, primeiro num
+/// sentido e depois no outro, cada metade com um cabeçalho
+/// (`- Path2    Resync is copying files to    - Path1`). `Some(Some(ação))` no
+/// cabeçalho, `Some(None)` no fim das cópias, `None` nas outras linhas.
+fn metade_da_ressincronizacao(line: &str) -> Option<Option<&'static str>> {
+    let mensagem = mensagem_info(line)?;
+    if mensagem == "Resync updating listings" {
+        return Some(None);
+    }
+    if !mensagem.starts_with("- Path") {
+        return None;
+    }
+    let (_, destino) = mensagem.split_once("Resync is copying files to")?;
+    Some(match destino.trim_start_matches([' ', '-']) {
+        "Path1" => Some("sent"),
+        "Path2" => Some("received"),
+        _ => None,
+    })
+}
+
+/// `sub/a.mp3: Copied (new)` → `sub/a.mp3` (relativo à pasta sincronizada).
+fn arquivo_copiado(line: &str) -> Option<&str> {
+    let mensagem = mensagem_info(line)?;
+    [": Copied (", ": Multi-thread Copied ("]
+        .iter()
+        .find_map(|marca| mensagem.rfind(marca).map(|fim| &mensagem[..fim]))
+}
+
+/// Quantas mudanças a rodada teve, com as que passaram do limite de nomes.
+#[cfg(test)]
+pub(crate) fn total_de_mudancas(log: &str, remote: &str, local: &str) -> usize {
+    let rodada = file_changes(log, remote, local);
+    rodada.files.len() + rodada.omitidos.values().sum::<u32>() as usize
 }
 
 /// Separa uma linha de fila do bisync (já sem cores) em descrição e caminho:
@@ -216,7 +266,8 @@ pub(super) fn moved_anything(log: &str) -> bool {
     if log.contains("No changes found") {
         return false;
     }
-    log.contains(" changes:")
+    // A ressincronização não traz o resumo de mudanças: valem as cópias dela.
+    log.contains(" changes:") || !file_changes(log, "", "").files.is_empty()
 }
 
 /// Texto do erro de uma rodada, para classificar e mostrar. Quase toda falha
@@ -935,6 +986,43 @@ mod tests {
     fn reconhece_arquivo_novo() {
         let log = "INFO  : Path2:    1 changes:    1 new,    0 modified,    0 deleted\nINFO  : dois.txt: Copied (new)\n";
         assert!(moved_anything(log));
+    }
+
+    /// Log real do rclone 1.75.2: a ressincronização não tem linhas de fila; a
+    /// direção vem do cabeçalho de cada metade.
+    #[test]
+    fn ressincronizacao_lista_o_que_copiou() {
+        let log = "2026/12/22 19:04:32 INFO  : Copying Path2 files to Path1\n\
+2026/12/22 19:04:32 INFO  : - \u{1b}[34mPath2\u{1b}[0m    \u{1b}[35mResync is copying files to\u{1b}[0m         - \u{1b}[36mPath1\u{1b}[0m\n\
+2026/12/22 19:04:33 INFO  : rs/m0.mp3: Copied (new)\n\
+2026/12/22 19:04:33 INFO  : rs/a: b - c.mp3: Multi-thread Copied (new)\n\
+2026/12/22 19:04:33 INFO  : rs: Set directory modification time (using DirSetModTime)\n\
+2026/12/22 19:04:33 INFO  : - \u{1b}[36mPath1\u{1b}[0m    \u{1b}[35mResync is copying files to\u{1b}[0m         - \u{1b}[36mPath2\u{1b}[0m\n\
+2026/12/22 19:04:33 INFO  : nuvem/n0 - x.txt: Copied (replaced existing)\n\
+2026/12/22 19:04:33 INFO  : Resync updating listings\n\
+2026/12/22 19:04:33 INFO  : de-outro-envio.txt: Copied (new)\n\
+2026/12/22 19:04:33 INFO  : \u{1b}[32mBisync successful\u{1b}[0m\n";
+        let rodada = file_changes(log, "gdrive:", "/home/ana/Brisa");
+        let vistos: Vec<_> = rodada
+            .files
+            .iter()
+            .map(|f| (f.name.as_str(), f.action.as_str()))
+            .collect();
+        assert_eq!(
+            vistos,
+            vec![
+                ("rs/m0.mp3", "sent"),
+                ("rs/a: b - c.mp3", "sent"),
+                ("nuvem/n0 - x.txt", "received"),
+            ]
+        );
+        assert!(moved_anything(log));
+        let parada = log
+            .lines()
+            .filter(|linha| !linha.contains("Copied ("))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!moved_anything(&parada));
     }
 
     #[test]

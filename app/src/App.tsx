@@ -667,6 +667,7 @@ export default function App() {
               onOpenAccounts={() => setView("dashboard")}
               repeticaoAutomatica={settings.autoRetry || settings.autoSync}
               runningProfiles={snapshot.runningProfiles}
+              queuedProfiles={snapshot.queuedProfiles}
               notify={notify}
             />
           ) : null}

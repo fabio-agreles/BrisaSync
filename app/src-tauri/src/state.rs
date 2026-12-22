@@ -132,6 +132,29 @@ pub struct AppState {
     /// Lixeira da nuvem (`.brisasync-lixeira`) de cada conta: travas do
     /// esvaziar e da medida, medidas guardadas e envios em curso.
     pub lixeira_nuvem: LixeiraNaNuvem,
+    /// Uma rodada de bisync por vez no app inteiro. O rclone captura o log do
+    /// bisync num único destino por processo: duas rodadas juntas trocavam os
+    /// logs, e o "No changes found" de uma pasta parada escondia da atividade
+    /// o que a outra enviou. Quem a segura espera as tarefas pendentes
+    /// acabarem e só a solta com a própria rodada já registrada.
+    /// Ordem: antes de `admissao`; nunca tomá-la segurando outra trava.
+    pub vez_da_rodada: Mutex<()>,
+    /// Pastas que esperam `vez_da_rodada` (ver `entrar_na_fila`).
+    na_fila: std::sync::Mutex<HashSet<String>>,
+}
+
+/// Lugar de uma pasta na fila das rodadas; sair de escopo a tira dela.
+pub struct NaFila<'a> {
+    fila: &'a std::sync::Mutex<HashSet<String>>,
+    id: String,
+}
+
+impl Drop for NaFila<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut fila) = self.fila.lock() {
+            fila.remove(&self.id);
+        }
+    }
 }
 
 /// Por quanto tempo a medida da lixeira da nuvem vale sem nova consulta: cada
@@ -447,6 +470,8 @@ impl AppState {
             admissao: Mutex::new(()),
             rodadas_perdidas: std::sync::Mutex::new(HashMap::new()),
             lixeira_nuvem: LixeiraNaNuvem::default(),
+            vez_da_rodada: Mutex::new(()),
+            na_fila: std::sync::Mutex::new(HashSet::new()),
         }
     }
 
@@ -505,6 +530,37 @@ impl AppState {
         self.starting.lock().await.insert(profile_id.to_string())
     }
 
+    /// Põe a pasta na fila das rodadas até a guarda sair de escopo. `None` = já
+    /// está nela. Na fila a pasta continua livre para envios, downloads e
+    /// conflitos: só `begin_start`, na vez dela, a reserva.
+    pub fn entrar_na_fila(&self, profile_id: &str) -> Option<NaFila<'_>> {
+        let nova = self
+            .na_fila
+            .lock()
+            .is_ok_and(|mut fila| fila.insert(profile_id.to_string()));
+        nova.then(|| NaFila {
+            fila: &self.na_fila,
+            id: profile_id.to_string(),
+        })
+    }
+
+    pub fn esperando_na_fila(&self, profile_id: &str) -> bool {
+        self.na_fila
+            .lock()
+            .is_ok_and(|fila| fila.contains(profile_id))
+    }
+
+    /// Pastas que esperam a vez, em ordem estável para a tela.
+    pub fn pastas_na_fila(&self) -> Vec<String> {
+        let mut pastas: Vec<String> = self
+            .na_fila
+            .lock()
+            .map(|fila| fila.iter().cloned().collect())
+            .unwrap_or_default();
+        pastas.sort_unstable();
+        pastas
+    }
+
     pub async fn end_start(&self, profile_id: &str) {
         self.starting.lock().await.remove(profile_id);
     }
@@ -554,7 +610,7 @@ impl AppState {
     /// para mostrar "sincronizando" na própria pasta, em vez do selo guardado
     /// no perfil — que, numa pasta nova, ainda diz "precisa ressincronizar"
     /// justamente porque a primeira rodada é a ressincronização.
-    pub async fn pastas_em_andamento(&self) -> Vec<String> {
+    async fn pastas_rodando(&self) -> Vec<String> {
         let mut pastas: Vec<String> = self.starting.lock().await.iter().cloned().collect();
         pastas.extend(
             self.jobs
@@ -569,12 +625,22 @@ impl AppState {
         pastas
     }
 
-    /// `pastas_em_andamento` sem as reservadas pelo Esvaziar da lixeira na
+    /// `pastas_rodando` mais as que esperam a vez na fila: nenhuma delas deve
+    /// receber outro pedido do agendador.
+    pub async fn pastas_em_andamento(&self) -> Vec<String> {
+        let mut pastas = self.pastas_rodando().await;
+        pastas.extend(self.pastas_na_fila());
+        pastas.sort_unstable();
+        pastas.dedup();
+        pastas
+    }
+
+    /// `pastas_rodando` sem as reservadas pelo Esvaziar da lixeira na
     /// nuvem: para a tela e a bandeja, que não devem mostrar "sincronizando"
     /// por isso. A admissão e o autosync seguem com `pastas_em_andamento`.
     pub async fn pastas_sincronizando(&self) -> Vec<String> {
         let reservadas = self.lixeira_nuvem.reservadas();
-        let mut pastas = self.pastas_em_andamento().await;
+        let mut pastas = self.pastas_rodando().await;
         pastas.retain(|id| !reservadas.contains(id));
         pastas
     }
