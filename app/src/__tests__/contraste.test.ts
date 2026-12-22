@@ -210,3 +210,20 @@ describe("movimento", () => {
     expect(bloco).toContain("scroll-behavior: auto !important");
   });
 });
+
+// Issue #8: um `absolute` sem ancestral posicionado escapa do `overflow` do
+// .content e do .app e estica a página, que ganha uma segunda barra de rolagem.
+// O jsdom não calcula layout; aqui fica o contrato que evita isso.
+describe("só o .content rola", () => {
+  it.each([
+    [".app", "overflow", "hidden"],
+    [".content", "position", "relative"],
+    [".content", "overflow-y", "auto"],
+    [".sr-only", "position", "absolute"],
+  ])("%s mantém %s: %s", (seletor, propriedade, valor) => {
+    const declaracoes = [...bloco(`\n${seletor}`).matchAll(/^\s*([a-z-]+):\s*([^;]+);/gm)]
+      .filter((m) => m[1] === propriedade)
+      .map((m) => m[2].trim());
+    expect(declaracoes).toEqual([valor]);
+  });
+});
