@@ -1430,6 +1430,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Arquivos gravados pela 1.2.1 abrem sem aviso e sem perder pasta ou ajuste.
+    #[tokio::test]
+    async fn arquivos_da_1_2_1_abrem_inteiros() {
+        let dir = pasta_temporaria("v121");
+        std::fs::create_dir_all(&dir).unwrap();
+        for (nome, conteudo) in [
+            (
+                "settings.json",
+                include_str!("../tests/fixtures/v1.2.1/settings.json"),
+            ),
+            (
+                "profiles.json",
+                include_str!("../tests/fixtures/v1.2.1/profiles.json"),
+            ),
+        ] {
+            std::fs::write(dir.join(nome), conteudo).unwrap();
+        }
+        let state = AppState::load(dir.clone());
+        let ajustes = state.settings.lock().await.clone();
+        assert_eq!(ajustes.sync_interval_min, 5);
+        assert_eq!(ajustes.bandwidth_up, "2M");
+        assert_eq!(ajustes.ignore_rules.len(), 3);
+        let pastas = state.profiles.lock().await.clone();
+        assert_eq!(pastas.len(), 2);
+        assert_eq!(pastas[0].remote(), "Trabalho:Documentos");
+        assert_eq!(pastas[1].excluded_folders, vec!["Rascunhos"]);
+        assert_eq!(pastas[1].sync_interval_min, Some(15));
+        assert!(!dir.join("profiles.json.corrompido").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn agora_legivel_diz_que_e_utc() {
         assert!(super::agora_legivel().ends_with("-UTC"));

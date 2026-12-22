@@ -1,0 +1,25 @@
+{
+  "theme": "dark",
+  "bandwidthUp": "2M",
+  "bandwidthDown": "",
+  "notifications": true,
+  "ignoreRules": [
+    "*.tmp",
+    ".git/",
+    "node_modules/"
+  ],
+  "proxy": "",
+  "autoRetry": true,
+  "autoSync": true,
+  "syncIntervalMin": 5,
+  "driveClientId": "",
+  "driveClientSecret": "",
+  "language": "pt",
+  "closeQuits": false,
+  "conflictPolicy": "ask",
+  "checkUpdates": true,
+  "driveSecretSalvo": false,
+  "dropboxClientId": "",
+  "dropboxClientSecret": "",
+  "dropboxSecretSalvo": false
+}
