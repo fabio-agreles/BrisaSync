@@ -1101,6 +1101,48 @@ async fn pasta_ocupada(state: &AppState, manual: bool) -> AppResult<Snapshot> {
     Ok(snapshot(state).await)
 }
 
+/// De quanto em quanto tempo quem está na vez confere se a rodada anterior acabou.
+const PASSO_DA_FILA: Duration = Duration::from_millis(300);
+
+/// Espera a vez da pasta: nenhuma outra rodada em curso (ver
+/// `AppState::vez_da_rodada`) e a pasta livre. Devolve com ela já reservada
+/// (`begin_start`) e a vez segurada: quem chama a solta só depois de registrar a
+/// rodada. Pausa, pasta desativada ou removida no meio da espera desistem com
+/// os códigos que os chamadores já tratam em silêncio.
+async fn esperar_a_vez<'a>(
+    state: &'a AppState,
+    id: &str,
+) -> AppResult<tokio::sync::MutexGuard<'a, ()>> {
+    loop {
+        let vez = state.vez_da_rodada.lock().await;
+        loop {
+            if rodadas_suspensas(state) {
+                return Err(erro_pausada());
+            }
+            let ativa = state
+                .profiles
+                .lock()
+                .await
+                .iter()
+                .any(|profile| profile.id == id && profile.enabled);
+            if !ativa {
+                return Err(erro_pasta_alterada());
+            }
+            if state.pending_jobs().await.is_empty() {
+                break;
+            }
+            tokio::time::sleep(PASSO_DA_FILA).await;
+        }
+        if state.begin_start(id).await {
+            return Ok(vez);
+        }
+        // Um envio, download ou conflito ocupou a pasta durante a espera: cede
+        // a vez às outras enquanto ele não termina.
+        drop(vez);
+        tokio::time::sleep(PASSO_DA_FILA).await;
+    }
+}
+
 pub(super) async fn start_profile_with(
     state: &AppState,
     id: &str,
@@ -1110,22 +1152,30 @@ pub(super) async fn start_profile_with(
 ) -> AppResult<Snapshot> {
     // Um segundo pedido para a mesma pasta (bandeja + janela, dois cliques
     // rápidos) devolveria duas tarefas bisync concorrentes brigando pelo mesmo
-    // arquivo de trava. Se já existe um pedido em preparação, devolvemos o
-    // estado atual, que é exatamente o que o usuário pediu.
+    // arquivo de trava. Se já existe um pedido em preparação ou na fila,
+    // devolvemos o estado atual, que é exatamente o que o usuário pediu.
     if !state.begin_start(id).await {
         return pasta_ocupada(state, manual).await;
     }
+    let lugar = state.entrar_na_fila(id);
     // A trava `starting` só cobre a preparação e é liberada assim que o job é
     // registrado. Sem esta checagem, um novo pedido depois disso (clique
     // repetido, tentativa agendada) dispararia um segundo bisync para a mesma
     // pasta — que brigaria pela trava do rclone e marcaria erro no perfil.
     // Se já há uma rodada em andamento, devolvemos o estado atual.
-    if state.perfil_tem_job_pendente(id).await {
-        state.end_start(id).await;
+    let ocupada = state.perfil_tem_job_pendente(id).await;
+    state.end_start(id).await;
+    let Some(lugar) = lugar.filter(|_| !ocupada) else {
         return pasta_ocupada(state, manual).await;
-    }
+    };
+    // Erro próprio de pausa, pasta inexistente ou desativada já no pedido; as
+    // mudanças durante a espera são tratadas em `esperar_a_vez`.
+    perfil_pronto_para_rodar(state, id).await?;
+    let vez = esperar_a_vez(state, id).await?;
+    drop(lugar);
     let result = start_profile_inner(state, id, force_resync, confirmar_exclusoes, manual).await;
     state.end_start(id).await;
+    drop(vez);
     result
 }
 
@@ -2511,12 +2561,50 @@ pub async fn start_sync(
     resync: Option<bool>,
     force: Option<bool>,
 ) -> AppResult<Snapshot> {
+    // Em tarefa própria: atrás de outra pasta, a rodada pode esperar muito, e a
+    // tela não pode ficar presa até lá.
+    let (app_da_tarefa, id_da_tarefa) = (app.clone(), id.clone());
+    let mut tarefa = tauri::async_runtime::spawn(async move {
+        let state = app_da_tarefa.state::<AppState>();
+        iniciar_manual(
+            &app_da_tarefa,
+            &state,
+            &id_da_tarefa,
+            resync.unwrap_or(false),
+            force.unwrap_or(false),
+        )
+        .await
+    });
+    loop {
+        match tokio::time::timeout(PASSO_DA_FILA, &mut tarefa).await {
+            Ok(Ok(resultado)) => return resultado,
+            Ok(Err(erro)) => return Err(AppError::new(erro.to_string())),
+            // Na fila: responde já (com a pasta em `queued_profiles`); a
+            // tarefa segue e registra a falha, se houver.
+            Err(_) if state.esperando_na_fila(&id) => {
+                let snapshot = snapshot(&state).await;
+                let _ = app.emit("sync://snapshot", snapshot.clone());
+                return Ok(snapshot);
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+/// O pedido manual de `start_sync`, do começo ao registro da falha.
+async fn iniciar_manual(
+    app: &AppHandle,
+    state: &AppState,
+    id: &str,
+    resync: bool,
+    force: bool,
+) -> AppResult<Snapshot> {
     // Um pedido manual recomeça a contagem de novas tentativas.
-    state.reset_attempts(&id).await;
-    let tentativa = if force.unwrap_or(false) {
-        start_profile_confirmando_exclusoes(&state, &id).await
+    state.reset_attempts(id).await;
+    let tentativa = if force {
+        start_profile_confirmando_exclusoes(state, id).await
     } else {
-        start_profile(&state, &id, resync.unwrap_or(false)).await
+        start_profile(state, id, resync).await
     };
     let result = match tentativa {
         Ok(result) => result,
@@ -2526,8 +2614,8 @@ pub async fn start_sync(
             // continua "em dia". Pasta já sincronizando, pausa e afins não contam.
             if falha_manual_conta(&erro, state.paused.load(Ordering::SeqCst)) {
                 registrar_falha_de_inicio(
-                    &state,
-                    &id,
+                    state,
+                    id,
                     "Falha ao sincronizar",
                     "Sync failed",
                     &erro.message,

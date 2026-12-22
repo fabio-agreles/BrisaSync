@@ -30,6 +30,7 @@ export function Folders({
   onSync,
   notify,
   runningProfiles,
+  queuedProfiles,
   onOpenAccounts,
   repeticaoAutomatica = true,
 }: {
@@ -42,6 +43,8 @@ export function Folders({
   onSync: (id: string, resync?: boolean, force?: boolean) => void;
   /** Pastas com rodada em andamento, de `snapshot.runningProfiles`. */
   runningProfiles?: string[];
+  /** Pastas esperando a vez, de `snapshot.queuedProfiles`. */
+  queuedProfiles?: string[];
   notify: (message: string, kind?: "info" | "ok" | "error") => void;
   /** Leva à tela onde as contas são geridas (cartão Contas da Visão geral). */
   onOpenAccounts?: () => void;
@@ -179,6 +182,10 @@ export function Folders({
               <div className="folder-state">
                 {estadoDaPasta(profile, runningProfiles) === "sincronizando" ? (
                   <span className="badge info">{t("sincronizando")}</span>
+                ) : estadoDaPasta(profile, runningProfiles, queuedProfiles) === "naFila" ? (
+                  <span className="badge muted" title={t("Começa quando a outra pasta terminar.")}>
+                    {t("na fila")}
+                  </span>
                 ) : profile.lastError ? (
                   // O erro é um botão. Erro que se resolve aceitando o estado atual
                   // das duas pastas abre a confirmação do resync; qualquer outro,

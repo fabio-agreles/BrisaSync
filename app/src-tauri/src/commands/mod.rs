@@ -264,6 +264,11 @@ pub async fn snapshot(state: &AppState) -> Snapshot {
     } else {
         state.pastas_sincronizando().await
     };
+    let queued_profiles = if paused {
+        Vec::new()
+    } else {
+        state.pastas_na_fila()
+    };
 
     if !running {
         // Nada em andamento: não há progresso a mostrar, e pular o `core/stats`
@@ -273,6 +278,7 @@ pub async fn snapshot(state: &AppState) -> Snapshot {
             pause_until,
             jobs: 0,
             running_profiles,
+            queued_profiles,
             ..Snapshot::stopped(paused)
         };
     }
@@ -286,6 +292,7 @@ pub async fn snapshot(state: &AppState) -> Snapshot {
         Err(_) => {
             return Snapshot {
                 running_profiles,
+                queued_profiles,
                 ..Snapshot::stopped(paused)
             }
         }
@@ -309,6 +316,7 @@ pub async fn snapshot(state: &AppState) -> Snapshot {
         transfers,
         jobs: running_ids.len(),
         running_profiles,
+        queued_profiles,
     }
 }
 

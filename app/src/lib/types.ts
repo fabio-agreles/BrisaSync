@@ -56,6 +56,8 @@ export type Snapshot = {
   jobs: number;
   /** Pastas com rodada em preparo ou em andamento (vazio em pausa). */
   runningProfiles?: string[];
+  /** Pastas que esperam outra terminar para começar (vazio em pausa). */
+  queuedProfiles?: string[];
 };
 
 export type EngineStatus = {

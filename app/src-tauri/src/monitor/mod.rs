@@ -399,8 +399,8 @@ pub(crate) struct Resultado {
     pub(crate) finished: bool,
     pub(crate) success: bool,
     pub(crate) error: String,
-    moved: bool,
-    log: String,
+    pub(crate) moved: bool,
+    pub(crate) log: String,
 }
 
 /// Lê o estado de uma tarefa no rclone. `None` = não deu para ler agora; tenta

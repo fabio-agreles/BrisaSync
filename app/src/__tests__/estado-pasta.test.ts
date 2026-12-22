@@ -37,6 +37,13 @@ describe("estadoDaPasta", () => {
     expect(estadoDaPasta(com({ enabled: false }), ["p1"])).toBe("desativada");
   });
 
+  it("pasta esperando a vez aparece na fila, e sincronizando vale mais", () => {
+    expect(estadoDaPasta(base, ["p2"], ["p1"])).toBe("naFila");
+    expect(estadoDaPasta(com({ lastError: "falhou" }), [], ["p1"])).toBe("naFila");
+    expect(estadoDaPasta(base, ["p1"], ["p1"])).toBe("sincronizando");
+    expect(estadoDaPasta(com({ enabled: false }), [], ["p1"])).toBe("desativada");
+  });
+
   it("rodada de outra pasta não muda esta", () => {
     expect(estadoDaPasta(base, ["p2"])).toBe("emDia");
   });

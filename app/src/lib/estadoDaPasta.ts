@@ -11,12 +11,15 @@ import type { Profile, Snapshot } from "./types";
  * - `sincronizando`: há rodada em preparo ou em andamento para esta pasta
  *   (vem de `snapshot.runningProfiles`); vale mais que um erro antigo, que
  *   volta a aparecer se a nova rodada também falhar.
+ * - `naFila`: a rodada foi pedida e espera a de outra pasta terminar (vem de
+ *   `snapshot.queuedProfiles`); as pastas sincronizam uma de cada vez.
  * - `primeira`: nunca sincronizou e ainda não está rodando.
  * - `ressincronizar`: já sincronizou e precisa de uma ressincronização de fato
  *   (pastas excluídas mudaram, o rclone pediu etc.).
  */
 export type EstadoDaPasta =
   | "sincronizando"
+  | "naFila"
   | "erro"
   | "desativada"
   | "primeira"
@@ -26,8 +29,10 @@ export type EstadoDaPasta =
 export function estadoDaPasta(
   profile: Profile,
   emAndamento: readonly string[] | undefined,
+  naFila?: readonly string[],
 ): EstadoDaPasta {
   if (profile.enabled && emAndamento?.includes(profile.id)) return "sincronizando";
+  if (profile.enabled && naFila?.includes(profile.id)) return "naFila";
   if (profile.lastError) return "erro";
   if (!profile.enabled) return "desativada";
   if (profile.resyncNeeded) return profile.lastSync == null ? "primeira" : "ressincronizar";
