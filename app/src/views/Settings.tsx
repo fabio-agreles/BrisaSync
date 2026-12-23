@@ -7,6 +7,7 @@ import { AbaSobre } from "./settings/AbaSobre";
 import type {
   Account,
   EngineStatus,
+  MudancaNosAjustes,
   Settings as SettingsModel,
   UpdateInfo,
 } from "../lib/types";
@@ -45,7 +46,7 @@ export function Settings({
   requestedTab?: { tab: SettingsTab; nonce: number } | null;
   atualizacao: UpdateInfo | null;
   onAtualizacao: (info: UpdateInfo | null) => void;
-  onUpdate: (patch: Partial<SettingsModel>) => Promise<boolean>;
+  onUpdate: (mudanca: MudancaNosAjustes) => Promise<boolean>;
   onTheme: (theme: "light" | "dark" | "system") => void;
   onAutostart: (enabled: boolean) => void;
   onAddAccount: () => void;

@@ -42,6 +42,10 @@ export type Transfer = {
   eta: number | null;
 };
 
+/** Mudança nos Ajustes. A função recebe os ajustes mais recentes, já dentro da
+ *  fila de gravação: use-a quando o valor novo depende do atual (listas). */
+export type MudancaNosAjustes = Partial<Settings> | ((atuais: Settings) => Partial<Settings>);
+
 export type Snapshot = {
   engineReady: boolean;
   paused: boolean;

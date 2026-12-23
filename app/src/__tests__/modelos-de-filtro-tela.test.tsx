@@ -77,4 +77,36 @@ describe("modelos prontos nos Ajustes", () => {
     expect(chave("Programação")).toHaveAttribute("aria-checked", "false");
     expect(salvar).not.toHaveBeenCalled();
   });
+
+  it("mudanças seguidas com a gravação lenta partem da lista já gravada", async () => {
+    await abrirCom(["*.iso", "*.bak"]);
+    const pedidos: string[][] = [];
+    vi.spyOn(demoBackend, "saveSettings").mockImplementation(async (ajustes) => {
+      pedidos.push([...ajustes.ignoreRules]);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return ajustes;
+    });
+
+    // Tudo antes de a primeira gravação responder.
+    for (const modelo of ["Temporários", "Office"]) {
+      fireEvent.click(chave(modelo));
+      fireEvent.click(
+        within(screen.getByRole("dialog")).getByRole("button", { name: "Ligar modelo" }),
+      );
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Remover regra *.bak" }));
+    const nova = screen.getByRole("textbox", { name: "Nova regra de ignorar" });
+    for (const regra of ["*.log", "~$*"]) {
+      fireEvent.change(nova, { target: { value: regra } });
+      fireEvent.keyDown(nova, { key: "Enter" });
+    }
+
+    await waitFor(() => expect(pedidos).toHaveLength(5), { timeout: 3000 });
+    // Sem `*.bak`, sem repetir o `~$*` que o modelo já pôs.
+    expect(pedidos[4]).toEqual([
+      "*.iso", "*.tmp", "*.temp", "*.part", "*.crdownload", "Thumbs.db", "desktop.ini", ".DS_Store",
+      "~$*", ".~lock.*#", "*.log",
+    ]);
+    await screen.findByRole("button", { name: "Remover regra *.log" });
+  });
 });

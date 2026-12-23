@@ -4,7 +4,7 @@ import { Modal } from "../../components/Modal";
 import { useT } from "../../lib/i18n";
 import { MODELOS, aplicarModelo, estadoDoModelo, type Modelo } from "../../lib/modelosDeFiltro";
 import { erroDoProxy } from "../../lib/proxy";
-import type { Settings as SettingsModel } from "../../lib/types";
+import type { MudancaNosAjustes, Settings as SettingsModel } from "../../lib/types";
 
 const TEXTO_DOS_MODELOS: Record<Modelo["id"], { nome: string; descricao: string }> = {
   temporarios: {
@@ -30,7 +30,7 @@ export function AbaSincronizacao({
   notify,
 }: {
   settings: SettingsModel;
-  onUpdate: (patch: Partial<SettingsModel>) => Promise<boolean> | void;
+  onUpdate: (mudanca: MudancaNosAjustes) => Promise<boolean> | void;
   notify: (message: string, kind?: "info" | "ok" | "error") => void;
 }) {
   const t = useT();
@@ -65,6 +65,11 @@ export function AbaSincronizacao({
     setDown(settings.bandwidthDown);
   }, [settings.bandwidthUp, settings.bandwidthDown]);
 
+  // Sobre a lista mais recente, na vez da gravação: calculada sobre a da tela,
+  // a segunda de duas mudanças seguidas desfaria a primeira.
+  const mudarRegras = (mudar: (regras: string[]) => string[]) =>
+    onUpdate((atuais) => ({ ignoreRules: mudar(atuais.ignoreRules) }));
+
   const addRule = () => {
     const rule = newRule.trim();
     if (!rule) return;
@@ -72,15 +77,14 @@ export function AbaSincronizacao({
       notify(t("Essa regra já existe."), "info");
       return;
     }
-    onUpdate({ ignoreRules: [...settings.ignoreRules, rule] });
+    mudarRegras((regras) => (regras.includes(rule) ? regras : [...regras, rule]));
     setNewRule("");
   };
 
   const confirmarModelo = () => {
     if (!pedido) return;
-    onUpdate({
-      ignoreRules: aplicarModelo(settings.ignoreRules, pedido.modelo, pedido.ligar),
-    });
+    const { modelo, ligar } = pedido;
+    mudarRegras((regras) => aplicarModelo(regras, modelo, ligar));
     setPedido(null);
   };
 
@@ -273,7 +277,8 @@ export function AbaSincronizacao({
           <div className="row-title" style={{ fontSize: "var(--fs-md)" }}>
             {t("Regras de ignorar")}
           </div>
-          <div className="row-desc" style={{ marginTop: 2 }}>
+          {/* Embaixo, o mesmo espaço que uma `.row` deixa antes da linha seguinte. */}
+          <div className="row-desc" style={{ marginTop: 2, marginBottom: 12 }}>
             {t(
               "Valem para todas as pastas. Ao mudar as regras, a próxima sincronização de cada pasta confere tudo de novo — pode demorar mais que o normal.",
             )}
@@ -312,11 +317,7 @@ export function AbaSincronizacao({
                 {rule}
                 <button
                   aria-label={t("Remover regra {regra}", { regra: rule })}
-                  onClick={() =>
-                    onUpdate({
-                      ignoreRules: settings.ignoreRules.filter((item) => item !== rule),
-                    })
-                  }
+                  onClick={() => mudarRegras((regras) => regras.filter((item) => item !== rule))}
                 >
                   <Icon name="x" size={11} />
                 </button>

@@ -2534,6 +2534,61 @@ async fn mudanca_durante_a_espera_refaz_o_preparo() {
     p.encerrar().await;
 }
 
+/// Regras de ignorar mudadas entre a barreira e a confirmação: as exclusões
+/// saem primeiro, com as regras antigas; a ressincronização pelas novas fica
+/// para a rodada seguinte e não traz nada de volta.
+#[tokio::test]
+async fn confirmacao_depois_de_mudar_regras_aplica_as_exclusoes() {
+    let Some(p) = PastaDaFila::preparar("confirmaregras", 1000).await else {
+        return;
+    };
+    p.apagar_do_computador(0..150);
+    assert_eq!(
+        rodada_do_app(&p.state, "p", false).await,
+        "too many deletes"
+    );
+    let antigas = p.state.profiles.lock().await[0].filters_applied.clone();
+    p.state
+        .settings
+        .lock()
+        .await
+        .ignore_rules
+        .push("~$*".into());
+
+    assert_eq!(rodada_do_app(&p.state, "p", true).await, "");
+    assert_eq!(p.na_nuvem(), 850);
+    assert_eq!(walk(&p.local).len(), 850);
+    assert!(!p.bloqueada().await);
+    assert_eq!(
+        p.state.profiles.lock().await[0].filters_applied,
+        antigas,
+        "a ressincronização pedida pelas regras novas se perdeu"
+    );
+
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    let aplicadas = p.state.profiles.lock().await[0].filters_applied.clone();
+    assert!(aplicadas.unwrap().contains("- ~$*"));
+    let titulos: Vec<String> = p
+        .state
+        .activity
+        .lock()
+        .await
+        .iter()
+        .map(|a| a.title.clone())
+        .collect();
+    assert_eq!(
+        titulos
+            .iter()
+            .filter(|t| *t == "Exclusões confirmadas" || *t == "Deletions confirmed")
+            .count(),
+        1,
+        "{titulos:?}"
+    );
+    assert_eq!(p.na_nuvem(), 850);
+    assert_eq!(walk(&p.local).len(), 850);
+    p.encerrar().await;
+}
+
 /// A pasta que espera a confirmação de ressincronizar responde na hora, sem
 /// entrar na fila para falhar em silêncio depois.
 #[tokio::test]

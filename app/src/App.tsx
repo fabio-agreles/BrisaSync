@@ -15,7 +15,7 @@ import { useProfiles } from "./hooks/useProfiles";
 import { useUsage } from "./hooks/useUsage";
 import { api, errorMessage, isDesktop, subscribe } from "./lib/bridge";
 import { definirIdioma, t as tr, useIdioma } from "./lib/i18n";
-import type { Account, Settings, Snapshot, UpdateInfo, ViewId } from "./lib/types";
+import type { Account, MudancaNosAjustes, Settings, Snapshot, UpdateInfo, ViewId } from "./lib/types";
 import { Activity } from "./views/Activity";
 import { Conflicts } from "./views/Conflicts";
 import { Trash } from "./views/Trash";
@@ -197,9 +197,13 @@ export default function App() {
       .catch(() => undefined);
   }, []);
   const updateSettings = useCallback(
-    (patch: Partial<Settings>): Promise<boolean> => {
+    (mudanca: MudancaNosAjustes): Promise<boolean> => {
       const tarefa = filaSalvar.current.then(async () => {
-        const next = { ...settingsRef.current, ...patch };
+        const atuais = settingsRef.current;
+        const next = {
+          ...atuais,
+          ...(typeof mudanca === "function" ? mudanca(atuais) : mudanca),
+        };
         try {
           const saved = await api.saveSettings(next);
           const merged = { ...next, ...saved };

@@ -1474,6 +1474,11 @@ async fn preparar_com_o_motor(
 }
 
 /// A rodada ressincroniza? E com que regras de filtro.
+///
+/// Exclusões confirmadas depois de as regras mudarem: a ressincronização traria
+/// de volta o que o usuário mandou apagar. A rodada confirmada vai com as regras
+/// com que foi barrada; como são elas que ficam em `filters_applied`, a rodada
+/// seguinte ainda vê a diferença e ressincroniza com as novas.
 fn tipo_e_filtros_da_rodada(
     profile: &Profile,
     pedido: Pedido,
@@ -1486,6 +1491,17 @@ fn tipo_e_filtros_da_rodada(
         aplicados,
         &filters.join("\n"),
     );
+    let so_pelas_regras = resync && !pedido.force_resync && !profile.resync_needed;
+    if so_pelas_regras && pedido.confirmar_exclusoes && profile.deletes_blocked {
+        // Sem registro vale "sem regras", como em `precisa_ressincronizar`.
+        let antigas = aplicados
+            .unwrap_or_default()
+            .split('\n')
+            .filter(|regra| !regra.is_empty())
+            .map(str::to_string)
+            .collect();
+        return (false, antigas);
+    }
     (resync, filters)
 }
 
@@ -4604,6 +4620,37 @@ mod tests {
         let mut agora = perfil.clone();
         agora.sync_interval_min = Some(30);
         assert!(vale(&agora, &regras, 1_000_000));
+    }
+
+    #[test]
+    fn so_a_confirmacao_barrada_mantem_as_regras_antigas() {
+        use super::{tipo_e_filtros_da_rodada, Pedido};
+        let pedido = |force_resync, confirmar_exclusoes| Pedido {
+            force_resync,
+            confirmar_exclusoes,
+            manual: true,
+            segue_o_automatico: false,
+        };
+        let novas = vec!["- *.tmp".to_string(), "- *.iso".to_string()];
+        let mut perfil = perfil_de_teste("p");
+        perfil.deletes_blocked = true;
+        perfil.filters_applied = Some("- *.tmp\n- /Fora/**".into());
+        let tipo =
+            |p: &crate::models::Profile, pedido| tipo_e_filtros_da_rodada(p, pedido, novas.clone());
+        let antigas = vec!["- *.tmp".to_string(), "- /Fora/**".to_string()];
+        assert_eq!(tipo(&perfil, pedido(false, true)), (false, antigas));
+        // Restaurar, rodada comum e ressincronização por outro motivo: como antes.
+        assert_eq!(tipo(&perfil, pedido(true, false)), (true, novas.clone()));
+        assert_eq!(tipo(&perfil, pedido(false, false)), (true, novas.clone()));
+        let mut marcada = perfil.clone();
+        marcada.resync_needed = true;
+        assert_eq!(tipo(&marcada, pedido(false, true)), (true, novas.clone()));
+        // Mesmas regras: nada a adiar.
+        perfil.filters_applied = Some(novas.join("\n"));
+        assert_eq!(tipo(&perfil, pedido(false, true)), (false, novas.clone()));
+        // Pasta que nunca registrou regras rodava sem nenhuma.
+        perfil.filters_applied = None;
+        assert_eq!(tipo(&perfil, pedido(false, true)), (false, vec![]));
     }
 
     #[tokio::test]

@@ -2,7 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Settings as SettingsModel, UpdateInfo } from "../lib/types";
+import type { MudancaNosAjustes, Settings as SettingsModel, UpdateInfo } from "../lib/types";
 import { api } from "../lib/bridge";
 import { Settings } from "../views/Settings";
 
@@ -199,7 +199,7 @@ describe("Ajustes em abas", () => {
 /// atualização fora de `act(...)`.
 async function renderizarContas(
   ajustes: SettingsModel,
-  onUpdate: (patch: Partial<SettingsModel>) => Promise<boolean>,
+  onUpdate: (mudanca: MudancaNosAjustes) => Promise<boolean>,
   notify = vi.fn(),
 ) {
   if (!vi.isMockFunction(api.oauthInfo)) {
