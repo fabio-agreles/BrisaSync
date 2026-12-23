@@ -57,6 +57,25 @@ impl Lista {
         self.linhas.is_empty()
     }
 
+    /// As linhas de `anteriores` cujos arquivos também estão nas `atuais` do mesmo
+    /// lado, e só as que ficam nos dois lados. Uma linha a menos nunca apaga nada:
+    /// o arquivo passa a ser novo para a próxima rodada.
+    pub fn em_comum(mut anteriores: [Self; 2], atuais: &[Self; 2]) -> [Self; 2] {
+        let nomes: HashSet<String> = anteriores[0]
+            .linhas
+            .keys()
+            .filter(|nome| {
+                anteriores[1].linhas.contains_key(*nome)
+                    && atuais.iter().all(|lado| lado.linhas.contains_key(*nome))
+            })
+            .cloned()
+            .collect();
+        for lado in &mut anteriores {
+            lado.linhas.retain(|nome, _| nomes.contains(nome));
+        }
+        anteriores
+    }
+
     /// Tira o arquivo da lista. `false` = não estava nela.
     pub fn tirar(&mut self, nome: &str) -> bool {
         let chave = self
@@ -306,6 +325,17 @@ mod tests {
         }
         assert!(Lista::ler(b"- 1 - - x \"a\"\n").is_none(), "sem cabecalho");
         assert!(Lista::ler(&[0; 9]).is_none());
+    }
+
+    #[test]
+    fn em_comum_fica_com_a_linha_anterior_do_que_esta_em_todas() {
+        let mut anteriores = duas(&[("fica", "1"), ("restaurado", "1"), ("um-lado", "1")]);
+        anteriores[1].linhas.remove("\"um-lado\"");
+        let mut atuais = duas(&[("fica", "9"), ("mentira", "1"), ("um-lado", "1")]);
+        let esperado = duas(&[("fica", "1")]);
+        assert_eq!(Lista::em_comum(anteriores.clone(), &atuais), esperado);
+        atuais[1].linhas.clear();
+        assert!(Lista::em_comum(anteriores, &atuais)[0].vazia());
     }
 
     #[test]

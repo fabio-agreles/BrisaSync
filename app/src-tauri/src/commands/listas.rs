@@ -22,8 +22,9 @@
 //!
 //! Até a 1.2.1 não havia cópia, e a última rodada pode ter sido parada (até para
 //! instalar a atualização). Por isso, enquanto nenhuma rodada desta versão em
-//! diante valer para a pasta (`MARCA`), ela parte das `-old`, que o rclone deixa
-//! com a lista de antes da última rodada.
+//! diante valer para a pasta (`MARCA`), ela parte só dos arquivos que estão tanto
+//! nas listas atuais como nas `-old`, que são as de antes da última rodada. Em
+//! troca, uma exclusão dos arquivos dessa última rodada pode voltar.
 
 use super::linhas::{Lista, Provas};
 use super::sincronia::*;
@@ -186,20 +187,51 @@ fn marcar_confiavel(guarda: &Path, (nuvem, computador): &(String, String)) -> st
     write_text(&guarda.join(MARCA), &serde_json::to_string_pretty(&marca)?)
 }
 
-/// Põe as `-old` no lugar das listas, em cada sessão possível do par que as tenha
-/// dos dois lados. As `-old` ficam, então repetir dá no mesmo.
-fn partir_das_anteriores(dir: &Path, nuvem: &str, computador: &str) -> std::io::Result<()> {
+/// De onde a primeira rodada depois da 1.2.1 pode partir.
+#[derive(Debug, PartialEq)]
+enum Base {
+    Pronta,
+    /// Nada em comum entre as duas gerações: não há exclusão a aplicar, e
+    /// ressincronizar sozinha dá no mesmo.
+    SemNada,
+    /// Alguma lista não deu para entender.
+    Ilegivel,
+}
+
+/// Troca as listas pelo que as `-old` têm em comum com elas, em cada sessão
+/// possível do par que tenha as duas gerações dos dois lados:
+///
+/// * o que só está na atual pode não ter sido copiado (a parada ruim);
+/// * o que só está na `-old` a última rodada apagou, e pode ter sido restaurado.
+///
+/// As `-old` ficam, então repetir dá no mesmo. Sem uma das gerações, não mexe: o
+/// rclone segue com a que há.
+fn partir_do_que_e_comum(dir: &Path, nuvem: &str, computador: &str) -> std::io::Result<Base> {
     let _trava = trava();
+    let mut base = Base::Pronta;
     for sessao in nomes_possiveis_da_sessao(nuvem, computador) {
-        let anteriores = LADOS.map(|lado| lista(dir, &sessao, lado, "-old"));
-        if !anteriores.iter().all(|arquivo| arquivo.is_file()) {
+        let geracao = |fim: &str| LADOS.map(|lado| lista(dir, &sessao, lado, fim));
+        let (atuais, anteriores) = (geracao(""), geracao("-old"));
+        if !atuais.iter().chain(&anteriores).all(|a| a.is_file()) {
             continue;
         }
-        for (lado, anterior) in LADOS.into_iter().zip(anteriores) {
-            write_bytes(&lista(dir, &sessao, lado, ""), &std::fs::read(anterior)?)?;
+        let lidas = (
+            interpretar(&ler_par(&anteriores)?),
+            interpretar(&ler_par(&atuais)?),
+        );
+        let (Some(velhas), Some(novas)) = lidas else {
+            return Ok(Base::Ilegivel);
+        };
+        let comum = Lista::em_comum(velhas, &novas);
+        if comum[0].vazia() {
+            base = Base::SemNada;
+            continue;
+        }
+        for (arquivo, lado) in atuais.iter().zip(&comum) {
+            write_bytes(arquivo, &lado.bytes())?;
         }
     }
-    Ok(())
+    Ok(base)
 }
 
 /// Apaga a cópia; a `MARCA` fica.
@@ -587,7 +619,7 @@ pub(super) async fn retomar_listas(
     };
     let Some(registro) = lida.map_err(erro_de_disco)? else {
         if !ressincroniza && profile.last_sync.is_some() {
-            conferir_marca(state, profile, guarda).await?;
+            return conferir_marca(state, profile, guarda).await;
         }
         return Ok(true);
     };
@@ -628,42 +660,67 @@ pub(super) async fn retomar_listas(
 
     // Sem listas de antes. A marca vai para o disco antes de a cópia sair.
     let espera_o_usuario = !primeira_vez && !ressincroniza;
-    let marcou = marcar_para_ressincronizar(state, &profile.id, espera_o_usuario).await?;
+    let marcou = if espera_o_usuario {
+        marcar_e_avisar(state, &profile.id).await?
+    } else {
+        marcar_para_ressincronizar(state, &profile.id, false).await?
+    };
     descartar_guarda(&state.dir, &profile.id);
     if ressincroniza {
         return Ok(true);
     }
     if marcou && espera_o_usuario {
-        state
-            .push_activity(
-                "error",
-                crate::idioma::texto("Falha na sincronização", "Sync failed"),
-                texto_da_ressincronizacao(),
-                Some(&profile.id),
-            )
-            .await;
         return Err(erro_ressincronizar_pendente());
     }
     Ok(false)
 }
 
-/// Sem a marca do par, a primeira rodada desta versão parte das `-old`.
-async fn conferir_marca(state: &AppState, profile: &Profile, guarda: PathBuf) -> AppResult<()> {
+/// Sem a marca do par, a primeira rodada desta versão parte só do que as duas
+/// últimas gerações das listas têm em comum. Devolve o mesmo que `retomar_listas`.
+async fn conferir_marca(state: &AppState, profile: &Profile, guarda: PathBuf) -> AppResult<bool> {
     let (nuvem, computador) = (profile.remote(), profile.local_path.clone());
     let sessoes = nomes_possiveis_da_sessao(&nuvem, &computador);
     let marca = fora_do_executor(move || ler_marca(&guarda))
         .await?
         .map_err(erro_de_disco)?;
     if marca.is_some_and(|m| nomes_possiveis_da_sessao(&m.nuvem, &m.computador) == sessoes) {
-        return Ok(());
+        return Ok(true);
     }
     let dir = pasta_das_listas(state).await.ok_or_else(erro_sem_pasta)?;
     tirar_travas_mortas(state, &dir, sessoes.to_vec())
         .await?
         .ok_or_else(erro_ainda_em_andamento)?;
-    fora_do_executor(move || partir_das_anteriores(&dir, &nuvem, &computador))
+    let base = fora_do_executor(move || partir_do_que_e_comum(&dir, &nuvem, &computador))
         .await?
-        .map_err(erro_de_disco)
+        .map_err(erro_de_disco)?;
+    match base {
+        Base::Pronta => Ok(true),
+        Base::SemNada => {
+            marcar_para_ressincronizar(state, &profile.id, false).await?;
+            Ok(false)
+        }
+        Base::Ilegivel => {
+            marcar_e_avisar(state, &profile.id).await?;
+            Err(erro_ressincronizar_pendente())
+        }
+    }
+}
+
+/// Marca a pasta à espera da pessoa e conta o motivo na atividade. `false` = já
+/// estava marcada.
+async fn marcar_e_avisar(state: &AppState, id: &str) -> AppResult<bool> {
+    let marcou = marcar_para_ressincronizar(state, id, true).await?;
+    if marcou {
+        state
+            .push_activity(
+                "error",
+                crate::idioma::texto("Falha na sincronização", "Sync failed"),
+                texto_da_ressincronizacao(),
+                Some(id),
+            )
+            .await;
+    }
+    Ok(marcou)
 }
 
 /// Tira as travas das sessões deixadas por um motor que não existe mais, ou pelo
@@ -920,19 +977,29 @@ mod tests {
     }
 
     #[test]
-    fn so_parte_das_anteriores_com_os_dois_lados() {
-        let p = Pastas::novas("anteriores");
-        p.escrever(SESSAO, "", "atual");
-        partir_das_anteriores(&p.dir, NUVEM, LOCAL).unwrap();
-        assert_eq!(p.ler(SESSAO, ""), dois("atual"));
-        std::fs::write(lista(&p.dir, SESSAO, "path1", "-old"), "anterior").unwrap();
-        partir_das_anteriores(&p.dir, NUVEM, LOCAL).unwrap();
-        assert_eq!(p.ler(SESSAO, ""), dois("atual"));
-        p.escrever(SESSAO, "-old", "anterior");
+    fn depois_da_1_2_1_parte_do_que_e_comum() {
+        let p = Pastas::novas("comum");
+        let partir = || partir_do_que_e_comum(&p.dir, NUVEM, LOCAL).unwrap();
+        let atual = linhas_de(&["fica", "mentira"]);
+        p.escrever(SESSAO, "", &atual);
+        assert_eq!(partir(), Base::Pronta, "sem as anteriores");
+        let velha = linhas_de(&["fica", "restaurado"]);
+        std::fs::write(lista(&p.dir, SESSAO, "path1", "-old"), &velha).unwrap();
+        assert_eq!(partir(), Base::Pronta, "só um lado das anteriores");
+        assert_eq!(p.ler(SESSAO, ""), dois(&atual));
+        p.escrever(SESSAO, "-old", &velha);
         for _ in 0..2 {
-            partir_das_anteriores(&p.dir, NUVEM, LOCAL).unwrap();
-            assert_eq!(p.ler(SESSAO, ""), dois("anterior"));
-            assert_eq!(p.ler(SESSAO, "-old"), dois("anterior"));
+            assert_eq!(partir(), Base::Pronta);
+            assert_eq!(p.ler(SESSAO, ""), dois(&linhas_de(&["fica"])));
+            assert_eq!(p.ler(SESSAO, "-old"), dois(&velha));
+        }
+        for (texto, base) in [
+            (linhas_de(&["outro"]), Base::SemNada),
+            ("lixo".to_string(), Base::Ilegivel),
+        ] {
+            p.escrever(SESSAO, "", &texto);
+            assert_eq!(partir(), base);
+            assert_eq!(p.ler(SESSAO, ""), dois(&texto), "nada é trocado");
         }
     }
 

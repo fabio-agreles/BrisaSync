@@ -280,6 +280,56 @@ async fn duas_paradas_seguidas_nao_duplicam_nem_apagam() {
     p.encerrar().await;
 }
 
+/// Vindo da 1.2.1: restaurado com a mesma data não é apagado, e uma exclusão em
+/// massa que já valeu não pede confirmação de novo. A feita agora, vale.
+#[tokio::test]
+async fn atualizacao_nao_repete_exclusoes_antigas() {
+    let Some(mut p) = nova("depoisvelha", 100).await else {
+        return;
+    };
+    p.apagar_do_computador(0..70);
+    assert_eq!(
+        rodada_do_app(&p.state, "p", false).await,
+        "too many deletes"
+    );
+    assert_eq!(rodada_do_app(&p.state, "p", true).await, "");
+    assert_eq!(p.na_nuvem(), 30);
+    vindo_da_1_2_1(&mut p).await;
+    // Restaurado da lixeira da nuvem, com a data de antes.
+    let volta = walk(&p.raiz.join("base/.brisasync-lixeira"))
+        .into_iter()
+        .find(|c| c.ends_with("a5.txt"))
+        .expect("a5 na lixeira da nuvem");
+    fs::hard_link(&volta, p.local.join("a5.txt")).unwrap();
+    fs::remove_file(p.local.join("a90.txt")).unwrap();
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    for lado in [&p.local, &p.nuvem] {
+        assert!(lado.join("a5.txt").exists(), "restaurado");
+        assert!(!lado.join("a90.txt").exists(), "apagado agora");
+        assert_eq!(nomes(lado).len(), 30);
+    }
+    p.encerrar().await;
+}
+
+/// Nada em comum entre as duas gerações: não há exclusão a aplicar, e a rodada
+/// junta os dois lados sozinha.
+#[tokio::test]
+async fn atualizacao_sem_nada_em_comum_junta_os_lados() {
+    let Some(mut p) = nova("depoisnada", 1).await else {
+        return;
+    };
+    escrever(&p.local, "b.txt", "b");
+    p.apagar_do_computador(0..1);
+    assert_eq!(rodada_do_app(&p.state, "p", true).await, "");
+    vindo_da_1_2_1(&mut p).await;
+    escrever(&p.local, "c.txt", "c");
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    let esperado = ["b.txt", "c.txt"].map(String::from).into();
+    assert_eq!(nomes(&p.local), esperado);
+    assert_eq!(nomes(&p.nuvem), esperado);
+    p.encerrar().await;
+}
+
 /// Motor vivo que não responde: a consulta desiste logo e conta como parada.
 #[cfg(target_os = "linux")]
 #[tokio::test]
