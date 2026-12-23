@@ -1377,6 +1377,7 @@ pub(super) fn perfil_real(id: &str, conta: &str, local: &Path) -> crate::models:
         filters_applied: None,
         deletes_blocked: false,
         itens_na_ultima_rodada: None,
+        modo: Default::default(),
     }
 }
 

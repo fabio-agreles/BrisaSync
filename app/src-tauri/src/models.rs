@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -12,6 +13,45 @@ pub struct Account {
     /// `client_id`), `brisasync` (o embutido no build) ou `usuario` (o que a pessoa
     /// colou em Ajustes → Avançado).
     pub client_origem: String,
+}
+
+/// Em que sentido os arquivos de uma pasta andam. Escolhido na criação e fixo
+/// depois disso: trocar é remover e adicionar a pasta.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Value", into = "Value")]
+pub enum Modo {
+    #[default]
+    DoisSentidos,
+    /// Backup do computador na nuvem: nada é apagado na nuvem.
+    ParaNuvem,
+    /// Backup da nuvem no computador: nada é apagado no computador.
+    DaNuvem,
+    /// Valor que esta versão não conhece (gravado por uma mais nova). Guardado
+    /// como veio, para voltar igual ao arquivo; a pasta fica desativada e nunca
+    /// roda. Jamais vira `DoisSentidos`, que poderia apagar arquivos.
+    Desconhecido(Value),
+}
+
+impl From<Value> for Modo {
+    fn from(valor: Value) -> Self {
+        match valor.as_str() {
+            Some("doisSentidos") => Self::DoisSentidos,
+            Some("paraNuvem") => Self::ParaNuvem,
+            Some("daNuvem") => Self::DaNuvem,
+            _ => Self::Desconhecido(valor),
+        }
+    }
+}
+
+impl From<Modo> for Value {
+    fn from(modo: Modo) -> Self {
+        match modo {
+            Modo::DoisSentidos => "doisSentidos".into(),
+            Modo::ParaNuvem => "paraNuvem".into(),
+            Modo::DaNuvem => "daNuvem".into(),
+            Modo::Desconhecido(valor) => valor,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -59,6 +99,9 @@ pub struct Profile {
     /// bisync não se deixa ler; `None` = desconhecido.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub itens_na_ultima_rodada: Option<u64>,
+    /// Ausente nos arquivos até a 1.2.1, que só tinham dois sentidos.
+    #[serde(default)]
+    pub modo: Modo,
 }
 
 impl Profile {
@@ -91,6 +134,8 @@ pub struct NewProfile {
     pub enabled: bool,
     #[serde(default)]
     pub excluded_folders: Vec<String>,
+    #[serde(default)]
+    pub modo: Modo,
 }
 
 fn default_true() -> bool {

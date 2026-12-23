@@ -374,7 +374,9 @@ Cada pasta é um par `conta:caminho ←→ pasta local`. O app usa `sync/bisync`
 
 - Perfis, atividade e ajustes: `~/.config/app.brisasync.BrisaSync/` (Flatpak:
   `~/.var/app/app.brisasync.BrisaSync/config/app.brisasync.BrisaSync/`; Windows:
-  `%APPDATA%\app.brisasync.BrisaSync`).
+  `%APPDATA%\app.brisasync.BrisaSync`). As pastas de dois sentidos ficam em
+  `profiles.json`; as de backup, em `profiles-backup.json`, que as versões até a
+  1.2.1 não leem (elas as tratariam como dois sentidos).
 - Lixeira local (substituídos e apagados no computador, 30 dias):
   `<pasta de dados>/lixeira/<id da pasta>`; versões descartadas em conflitos em
   `<pasta de dados>/lixeira/conflitos/`.

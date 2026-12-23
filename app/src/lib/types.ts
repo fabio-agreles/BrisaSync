@@ -7,6 +7,9 @@ export type Account = {
   clientOrigem: "rclone" | "brisasync" | "usuario";
 };
 
+/** Em que sentido os arquivos da pasta andam. Escolhido na criação e fixo depois. */
+export type Modo = "doisSentidos" | "paraNuvem" | "daNuvem";
+
 export type Profile = {
   id: string;
   account: string;
@@ -23,6 +26,8 @@ export type Profile = {
   syncIntervalMin?: number | null;
   /** O bisync barrou uma rodada que apagaria arquivos demais de um lado; a pasta espera o usuário confirmar ou restaurar. */
   deletesBlocked?: boolean;
+  /** O backend sempre manda. Pode trazer um valor de uma versão mais nova: devolva-o como veio. */
+  modo?: Modo;
 };
 
 export type NewProfile = {
@@ -31,6 +36,8 @@ export type NewProfile = {
   localPath: string;
   enabled: boolean;
   excludedFolders?: string[];
+  /** Ausente = dois sentidos. */
+  modo?: Modo;
 };
 
 export type Transfer = {

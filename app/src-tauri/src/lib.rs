@@ -67,7 +67,7 @@ pub fn run() {
             let dir = app.path().app_config_dir()?;
             std::fs::create_dir_all(&dir)?;
             let estado = AppState::load(dir);
-            // Um `profiles.json`/`settings.json` ilegível não pode passar em
+            // Um arquivo de pastas ou de ajustes ilegível não pode passar em
             // silêncio: vira uma entrada na atividade (com o caminho da cópia).
             let recuperacao = estado.recuperacao.clone();
             // A bandeja é montada aqui, antes de a interface ler os ajustes: o

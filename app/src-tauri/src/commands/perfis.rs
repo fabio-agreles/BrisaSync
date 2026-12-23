@@ -126,6 +126,87 @@ fn precisa_conferir_conta(guardado: &Profile, novo: &Profile) -> bool {
     guardado.account != novo.account || (!guardado.enabled && novo.enabled)
 }
 
+/// Código da edição que tenta trocar o modo da pasta.
+pub(crate) const MODO_FIXO: &str = "modo_fixo";
+
+/// O modo é escolhido na criação e não muda depois.
+fn recusar_troca_de_modo(guardado: &Profile, novo: &Profile) -> AppResult<()> {
+    if guardado.modo == novo.modo {
+        return Ok(());
+    }
+    Err(AppError::com_codigo(
+        MODO_FIXO,
+        crate::idioma::texto(
+            "o modo da pasta não muda depois de criada; remova a pasta e adicione de novo com o outro modo",
+            "a folder's mode can't change after it is created; remove the folder and add it again with the other mode",
+        ),
+    ))
+}
+
+/// Confere uma pasta que está sendo ligada contra as outras ligadas: um backup
+/// nunca roda sobreposto a outra pasta. A sobreposição herdada entre duas de
+/// dois sentidos continua sem barrar o interruptor (ver `update_profile`).
+fn validar_ao_ligar(
+    perfis: &[Profile],
+    profile: &Profile,
+    provedor: Option<&str>,
+) -> AppResult<()> {
+    if matches!(profile.modo, Modo::Desconhecido(_)) {
+        return Err(super::sincronia::erro_modo_desconhecido());
+    }
+    let ligadas: Vec<Profile> = perfis
+        .iter()
+        .filter(|outro| {
+            outro.enabled
+                && (outro.modo != Modo::DoisSentidos || profile.modo != Modo::DoisSentidos)
+        })
+        .cloned()
+        .collect();
+    validar_sem_sobreposicao_em(
+        &ligadas,
+        Some(&profile.id),
+        &profile.account,
+        provedor,
+        &profile.remote_path,
+        &profile.local_path,
+    )
+}
+
+/// Ao abrir o app, desativa o que não pode rodar e devolve um aviso para cada
+/// pasta desativada: modo desconhecido, e backup sobreposto a outra pasta ligada
+/// (criada na 1.2.1, que não vê os backups, ou à mão). O provedor ainda não foi
+/// lido: na dúvida, maiúsculas não diferenciam os caminhos na nuvem.
+pub(crate) fn desativar_ao_abrir(perfis: &mut [Profile]) -> Vec<String> {
+    let mut avisos = Vec::new();
+    for profile in perfis.iter_mut() {
+        if profile.enabled && matches!(profile.modo, Modo::Desconhecido(_)) {
+            profile.enabled = false;
+            avisos.push(aviso_de_desativada(
+                profile,
+                &super::sincronia::erro_modo_desconhecido(),
+            ));
+        }
+    }
+    for i in 0..perfis.len() {
+        if !perfis[i].enabled || perfis[i].modo == Modo::DoisSentidos {
+            continue;
+        }
+        if let Err(erro) = validar_ao_ligar(perfis, &perfis[i], None) {
+            perfis[i].enabled = false;
+            avisos.push(aviso_de_desativada(&perfis[i], &erro));
+        }
+    }
+    avisos
+}
+
+fn aviso_de_desativada(profile: &Profile, motivo: &AppError) -> String {
+    let (remoto, local) = (profile.remote(), &profile.local_path);
+    crate::idioma::escolhe(
+        format!("a pasta {remoto} → {local} foi desativada: {motivo}"),
+        format!("the folder {remoto} → {local} was turned off: {motivo}"),
+    )
+}
+
 #[tauri::command]
 pub async fn list_profiles(state: State<'_, AppState>) -> AppResult<Vec<Profile>> {
     Ok(state.profiles.lock().await.clone())
@@ -154,6 +235,9 @@ pub async fn create_profile(
         .iter()
         .find(|account| account.name == input.account)
         .map(|account| account.provider.clone());
+    if matches!(input.modo, Modo::Desconhecido(_)) {
+        return Err(super::sincronia::erro_modo_desconhecido());
+    }
     if input.local_path.trim().is_empty() {
         return Err(AppError::new(crate::idioma::texto(
             "escolha uma pasta local",
@@ -184,6 +268,7 @@ pub async fn create_profile(
         filters_applied: None,
         deletes_blocked: false,
         itens_na_ultima_rodada: None,
+        modo: input.modo,
     };
 
     {
@@ -289,7 +374,7 @@ pub async fn update_profile(
     // Só revalida sobreposição quando conta/caminhos mudaram: alternar "ativada"
     // ou ajustar o intervalo de uma pasta que já existe não deve esbarrar numa
     // sobreposição herdada de dados antigos.
-    let (revalidar, conferir_conta) = {
+    let (revalidar, conferir_conta, ligando) = {
         let profiles = state.profiles.lock().await;
         let stored = profiles
             .iter()
@@ -300,9 +385,11 @@ pub async fn update_profile(
                     "folder not found",
                 ))
             })?;
+        recusar_troca_de_modo(stored, &profile)?;
         (
             stored.account != profile.account || caminhos_mudaram(stored, &profile, &remote_norm),
             precisa_conferir_conta(stored, &profile),
+            !stored.enabled && profile.enabled,
         )
     };
     // Chama o rclone: tem de vir antes de segurar o lock que grava.
@@ -328,7 +415,7 @@ pub async fn update_profile(
     // Provedor da conta, para comparar os caminhos na nuvem (ver
     // `nuvem_sem_diferenciar_maiusculas`). Sem a leitura em memória, relê as
     // contas; se nem assim, fica `None` e a comparação não diferencia.
-    let provedor = if revalidar {
+    let provedor = if revalidar || ligando {
         super::provedor_da_conta(&state, &profile.account).await
     } else {
         None
@@ -348,6 +435,9 @@ pub async fn update_profile(
                     &remote_norm,
                     &profile.local_path,
                 )?;
+            }
+            if ligando {
+                validar_ao_ligar(nova, &profile, provedor.as_deref())?;
             }
             let stored = nova
                 .iter_mut()
@@ -444,6 +534,7 @@ mod testes_caminhos {
             filters_applied: None,
             deletes_blocked: false,
             itens_na_ultima_rodada: None,
+            modo: Default::default(),
         }
     }
 
@@ -668,5 +759,91 @@ mod testes_caminhos {
         let mut intervalo = ativa.clone();
         intervalo.sync_interval_min = Some(30);
         assert!(!precisa_conferir_conta(&ativa, &intervalo));
+    }
+
+    #[test]
+    fn modo_nao_muda_na_edicao() {
+        let com = |modo: Modo| {
+            let mut p = perfil("Docs", "/home/a");
+            p.modo = modo;
+            p
+        };
+        let futuro = || Modo::Desconhecido(json!("espelho"));
+        let modos = [Modo::DoisSentidos, Modo::ParaNuvem, Modo::DaNuvem, futuro()];
+        for guardado in &modos {
+            for novo in &modos {
+                let r = recusar_troca_de_modo(&com(guardado.clone()), &com(novo.clone()));
+                if guardado == novo {
+                    assert!(r.is_ok(), "{guardado:?}");
+                } else {
+                    let erro = r.expect_err("trocou o modo");
+                    assert_eq!(erro.code.as_deref(), Some(MODO_FIXO));
+                }
+            }
+            // Mesmo sem a recusa, a edição não copia o modo.
+            let mut mantido = com(guardado.clone());
+            aplicar_edicao(&mut mantido, com(Modo::DoisSentidos), "Docs");
+            assert_eq!(&mantido.modo, guardado);
+        }
+    }
+
+    #[test]
+    fn modo_da_pasta_nova_vem_da_tela_e_o_padrao_e_dois_sentidos() {
+        let nova = |modo: Value| {
+            let mut v = json!({ "account": "A", "remotePath": "", "localPath": "/x" });
+            if !modo.is_null() {
+                v["modo"] = modo;
+            }
+            serde_json::from_value::<NewProfile>(v).unwrap().modo
+        };
+        assert_eq!(nova(Value::Null), Modo::DoisSentidos);
+        assert_eq!(nova(json!("paraNuvem")), Modo::ParaNuvem);
+        assert_eq!(nova(json!("daNuvem")), Modo::DaNuvem);
+    }
+
+    /// A sobreposição vale entre todos os modos.
+    #[test]
+    fn sobreposicao_e_proibida_em_todos_os_modos() {
+        for modo in [Modo::DoisSentidos, Modo::ParaNuvem, Modo::DaNuvem] {
+            let mut existente = perfil("Docs", "/tmp/bs-modo-a");
+            existente.modo = modo;
+            for (remoto, local) in [("Docs/x", "/tmp/bs-modo-b"), ("Y", "/tmp/bs-modo-a/x")] {
+                assert!(validar_sem_sobreposicao_em(
+                    std::slice::from_ref(&existente),
+                    None,
+                    "A",
+                    Some("drive"),
+                    remoto,
+                    local
+                )
+                .is_err());
+            }
+        }
+    }
+
+    /// Um backup desativado por estar sobreposto (ver `desativar_ao_abrir`) não
+    /// volta enquanto a outra pasta estiver ligada, nem o contrário. Entre duas
+    /// pastas de dois sentidos, a sobreposição herdada segue como sempre foi.
+    #[test]
+    fn ligar_nao_deixa_um_backup_rodar_sobreposto() {
+        let com = |id: &str, modo: Modo, ligada: bool| {
+            let mut p = perfil("Docs", "/tmp/bs-ligar");
+            p.id = id.into();
+            p.modo = modo;
+            p.enabled = ligada;
+            p
+        };
+        let ligar = |alvo: Modo, outra: Modo, outra_ligada: bool| {
+            let alvo = com("alvo", alvo, true);
+            let perfis = [alvo.clone(), com("outra", outra, outra_ligada)];
+            validar_ao_ligar(&perfis, &alvo, Some("drive")).is_ok()
+        };
+        assert!(!ligar(Modo::ParaNuvem, Modo::DoisSentidos, true));
+        assert!(!ligar(Modo::DoisSentidos, Modo::DaNuvem, true));
+        assert!(ligar(Modo::ParaNuvem, Modo::DoisSentidos, false));
+        assert!(ligar(Modo::DoisSentidos, Modo::DoisSentidos, true));
+        // De uma versão futura: nunca liga.
+        let futuro = Modo::Desconhecido(json!("espelho"));
+        assert!(!ligar(futuro, Modo::DoisSentidos, false));
     }
 }

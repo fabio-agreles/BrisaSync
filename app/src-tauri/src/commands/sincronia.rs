@@ -906,13 +906,15 @@ pub(crate) const PASTA_ALTERADA: &str = "pasta_alterada";
 
 /// A pasta continua com a mesma configuração que a rodada leu no início, sem
 /// ter sido desativada desde então (uma prévia pode já ter começado com ela
-/// desativada)? Mudar só o intervalo não conta; conta, caminhos e excluídas sim.
+/// desativada)? Mudar só o intervalo não conta; conta, caminhos, excluídas
+/// e modo sim.
 pub(crate) fn mesma_configuracao(antes: &Profile, agora: &Profile) -> bool {
     (agora.enabled || !antes.enabled)
         && antes.account == agora.account
         && antes.remote_path == agora.remote_path
         && antes.local_path == agora.local_path
         && antes.excluded_folders == agora.excluded_folders
+        && antes.modo == agora.modo
 }
 
 /// Grupo de estatísticas da rodada (`_group`): o `job/status` o devolve, e é
@@ -1204,6 +1206,40 @@ pub(super) struct Pedido {
     /// Só uma prévia (`previa.rs`): vale também para pasta desativada, não cria
     /// nada e desiste quando pedem a parada dela.
     pub previa: bool,
+}
+
+/// Código da rodada pedida para uma pasta de backup pelo caminho dos dois sentidos.
+pub(crate) const MODO_DE_BACKUP: &str = "modo_de_backup";
+
+/// Código da pasta cujo modo esta versão não conhece.
+pub(crate) const MODO_DESCONHECIDO: &str = "modo_desconhecido";
+
+/// A última defesa contra tratar um backup como dois sentidos, o que apagaria
+/// arquivos: toda rodada, prévia, ressincronização ou confirmação de exclusões
+/// passa por aqui (`preparar_rodada`) antes de mexer em qualquer coisa. Quem
+/// roda backups desvia antes; esta recusa fica.
+pub(super) fn exigir_dois_sentidos(profile: &Profile) -> AppResult<()> {
+    match profile.modo {
+        Modo::DoisSentidos => Ok(()),
+        Modo::ParaNuvem | Modo::DaNuvem => Err(AppError::com_codigo(
+            MODO_DE_BACKUP,
+            crate::idioma::texto(
+                "esta pasta é um backup e não pode ser sincronizada nos dois sentidos; nada foi alterado",
+                "this folder is a backup and can't be synced both ways; nothing was changed",
+            ),
+        )),
+        Modo::Desconhecido(_) => Err(erro_modo_desconhecido()),
+    }
+}
+
+pub(super) fn erro_modo_desconhecido() -> AppError {
+    AppError::com_codigo(
+        MODO_DESCONHECIDO,
+        crate::idioma::texto(
+            "esta pasta usa um modo que esta versão do BrisaSync não conhece; atualize o aplicativo para usá-la",
+            "this folder uses a mode this version of BrisaSync doesn't know; update the app to use it",
+        ),
+    )
 }
 
 /// O que uma rodada precisa e pode demorar a obter, lido antes da vez. Só vale
@@ -1500,6 +1536,8 @@ pub(super) async fn preparar_rodada(
         } else {
             perfil_pronto_para_rodar(state, id).await?
         };
+        // Antes de ligar o motor e de criar pastas.
+        exigir_dois_sentidos(&profile)?;
         // Só o resync confirmado (`force_resync`) destrava a pasta: uma rodada
         // comum viraria resync sozinha (`precisa_ressincronizar`) sem a
         // confirmação.
@@ -3817,6 +3855,7 @@ mod tests {
             filters_applied: None,
             deletes_blocked: false,
             itens_na_ultima_rodada: None,
+            modo: Default::default(),
         };
         let mut perfis = vec![perfil("a"), perfil("b")];
         assert!(super::definir_ultimo_erro(&mut perfis, "b", "falhou"));
@@ -4191,6 +4230,7 @@ mod tests {
             filters_applied: None,
             deletes_blocked: false,
             itens_na_ultima_rodada: None,
+            modo: Default::default(),
         };
         let mut so_intervalo = base.clone();
         so_intervalo.sync_interval_min = Some(5);
@@ -4525,6 +4565,7 @@ mod tests {
             filters_applied: None,
             deletes_blocked: false,
             itens_na_ultima_rodada: None,
+            modo: Default::default(),
         };
         let mut desativada = base.clone();
         desativada.id = "off".into();
@@ -4670,6 +4711,7 @@ mod tests {
             filters_applied: None,
             deletes_blocked: false,
             itens_na_ultima_rodada: None,
+            modo: Default::default(),
         }
     }
 

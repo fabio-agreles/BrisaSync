@@ -1270,6 +1270,7 @@ mod tests {
             filters_applied: None,
             deletes_blocked: false,
             itens_na_ultima_rodada: None,
+            modo: Default::default(),
         }
     }
 

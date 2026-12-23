@@ -380,6 +380,9 @@ mod teste_bisync;
 mod teste_listas;
 
 #[cfg(test)]
+mod teste_modo;
+
+#[cfg(test)]
 mod teste_previa;
 
 #[cfg(test)]
@@ -571,6 +574,7 @@ mod tests {
             filters_applied: None,
             deletes_blocked: false,
             itens_na_ultima_rodada: None,
+            modo: Default::default(),
         };
 
         let entrada = ActivityEntry {
@@ -683,6 +687,7 @@ mod tests {
             filters_applied: None,
             deletes_blocked: false,
             itens_na_ultima_rodada: None,
+            modo: Default::default(),
         };
         let entrada = ActivityEntry {
             id: "1".to_string(),

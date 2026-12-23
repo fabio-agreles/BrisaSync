@@ -1,10 +1,11 @@
 use crate::cota::Nivel;
 use crate::models::{
-    now_ms, AccountUsage, ActivityEntry, FileChange, FolderSize, Profile, Settings, UpdateInfo,
+    now_ms, AccountUsage, ActivityEntry, FileChange, FolderSize, Modo, Profile, Settings,
+    UpdateInfo,
 };
 use crate::rclone::Rclone;
 use serde::de::DeserializeOwned;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
@@ -63,8 +64,8 @@ pub struct AppState {
     /// `Mutex` dos ajustes — e um `try_lock` que falhasse esconderia a janela
     /// justamente de quem pediu para encerrar.
     pub close_quits: AtomicBool,
-    /// `profiles.json` ou `settings.json` existe mas não pôde ser lido (permissão,
-    /// disco). Enquanto estiver ligado, o app não grava esses arquivos: gravar
+    /// `profiles.json`, `profiles-backup.json` ou `settings.json` existe mas não
+    /// pôde ser lido (permissão, disco). Enquanto estiver ligado, o app não grava esses arquivos: gravar
     /// com os valores padrão apagaria o que a pessoa tinha. Vale até reiniciar.
     pub somente_leitura: AtomicBool,
     /// Quantas novas tentativas cada perfil já consumiu desde a última falha.
@@ -453,11 +454,18 @@ impl AppState {
             }
         };
 
-        let caminho = dir.join("profiles.json");
+        let caminho = dir.join(ARQUIVO_DAS_PASTAS);
         let (profiles, texto) = read_json::<Vec<Profile>>(&caminho);
         travado(&caminho, profiles.is_none(), &texto);
         aviso(texto);
-        let profiles = profiles.unwrap_or_default();
+        let caminho = dir.join(ARQUIVO_DOS_BACKUPS);
+        let (backups, texto) = read_json::<Vec<PastaDeBackup>>(&caminho);
+        travado(&caminho, backups.is_none(), &texto);
+        aviso(texto);
+        let mut profiles = juntar_pastas(profiles.unwrap_or_default(), backups.unwrap_or_default());
+        for texto in crate::commands::desativar_ao_abrir(&mut profiles) {
+            aviso(Some(texto));
+        }
         let (activity, texto) = read_json::<Vec<ActivityEntry>>(&dir.join("activity.json"));
         aviso(texto);
         let mut activity = activity.unwrap_or_default();
@@ -964,9 +972,34 @@ impl AppState {
         Ok(resultado)
     }
 
+    /// Grava as pastas, cada modo no seu arquivo (ver `ARQUIVO_DOS_BACKUPS`).
+    ///
+    /// Os backups vão primeiro. Se o app cair entre as duas gravações, uma pasta
+    /// que estava mudando de arquivo fica nos dois, e `juntar_pastas` escolhe a
+    /// de backup; na ordem inversa ela não estaria em nenhum. Nenhuma pasta faz
+    /// o caminho contrário, porque o modo não muda.
+    ///
+    /// Arquivo que não mudou não é regravado: criar, editar ou remover uma pasta
+    /// mexe num só, e a falha do outro não deixa a operação pela metade.
     pub fn save_profiles(&self, profiles: &[Profile]) -> std::io::Result<()> {
         self.checar_gravavel()?;
-        write_json(&self.dir.join("profiles.json"), profiles)
+        let (mut principais, mut backups) = (Vec::new(), Vec::new());
+        for (ordem, pasta) in profiles.iter().enumerate() {
+            if pasta.modo == Modo::DoisSentidos {
+                principais.push(pasta);
+            } else {
+                backups.push(PastaDeBackup {
+                    ordem: Some(ordem),
+                    pasta: pasta.clone(),
+                });
+            }
+        }
+        let caminho = self.dir.join(ARQUIVO_DOS_BACKUPS);
+        // Quem nunca teve backup não ganha um arquivo vazio.
+        if !backups.is_empty() || caminho.try_exists().unwrap_or(true) {
+            gravar_se_mudou(&caminho, &backups)?;
+        }
+        gravar_se_mudou(&self.dir.join(ARQUIVO_DAS_PASTAS), &principais)
     }
 
     pub fn save_settings(&self, settings: &Settings) -> std::io::Result<()> {
@@ -1133,6 +1166,60 @@ fn rand_suffix() -> u32 {
     use std::sync::atomic::{AtomicU32, Ordering};
     static COUNTER: AtomicU32 = AtomicU32::new(0);
     COUNTER.fetch_add(1, Ordering::Relaxed)
+}
+
+/// As pastas de dois sentidos. As versões até a 1.2.1 só leem este arquivo e
+/// sincronizam nos dois sentidos tudo o que há nele.
+const ARQUIVO_DAS_PASTAS: &str = "profiles.json";
+
+/// As demais (backups e modos desconhecidos), longe das versões antigas: elas
+/// ignorariam o `modo`, e as exclusões de um lado chegariam ao outro.
+const ARQUIVO_DOS_BACKUPS: &str = "profiles-backup.json";
+
+/// Um registro de `profiles-backup.json`.
+#[derive(Serialize, Deserialize)]
+struct PastaDeBackup {
+    /// Posição na lista inteira, para a tela manter a ordem ao reabrir.
+    #[serde(default)]
+    ordem: Option<usize>,
+    #[serde(flatten)]
+    pasta: Profile,
+}
+
+/// A lista única a partir dos dois arquivos. Entre registros de mesmo id vale o
+/// de backup, e nada do arquivo dos backups vira dois sentidos: sem um modo de
+/// backup reconhecido, o registro fica com modo desconhecido (e desativado).
+fn juntar_pastas(mut pastas: Vec<Profile>, mut backups: Vec<PastaDeBackup>) -> Vec<Profile> {
+    let no_outro: HashSet<String> = backups.iter().map(|b| b.pasta.id.clone()).collect();
+    pastas.retain(|pasta| !no_outro.contains(&pasta.id));
+    // Backup posto à mão em `profiles.json`.
+    let de_backup: HashSet<String> = pastas
+        .iter()
+        .filter(|pasta| pasta.modo != Modo::DoisSentidos)
+        .map(|pasta| pasta.id.clone())
+        .collect();
+    pastas.retain(|pasta| pasta.modo != Modo::DoisSentidos || !de_backup.contains(&pasta.id));
+
+    backups.sort_by_key(|backup| backup.ordem.unwrap_or(usize::MAX));
+    for PastaDeBackup { ordem, mut pasta } in backups {
+        if pasta.modo == Modo::DoisSentidos {
+            pasta.modo = Modo::Desconhecido(serde_json::Value::Null);
+        }
+        // A lista pode ter encolhido numa versão antiga.
+        let posicao = ordem.unwrap_or(usize::MAX).min(pastas.len());
+        pastas.insert(posicao, pasta);
+    }
+    pastas
+}
+
+/// `write_json`, a não ser que o arquivo já tenha exatamente esse conteúdo.
+fn gravar_se_mudou<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
+    let igual = serde_json::to_vec_pretty(value)
+        .is_ok_and(|novo| std::fs::read(path).is_ok_and(|atual| atual == novo));
+    if igual {
+        return Ok(());
+    }
+    write_json(path, value)
 }
 
 /// Aviso de leitura: texto para a atividade quando o arquivo estava ilegível.
@@ -1636,7 +1723,13 @@ mod tests {
         // Campos novos: o limite vem com o padrão, e sem contagem vale a metade.
         assert_eq!(ajustes.max_exclusoes, 500);
         assert!(pastas.iter().all(|p| p.itens_na_ultima_rodada.is_none()));
+        assert!(pastas
+            .iter()
+            .all(|p| p.modo == crate::models::Modo::DoisSentidos));
         assert!(!dir.join("profiles.json.corrompido").exists());
+        // Sem backup, o arquivo novo nem aparece.
+        state.save_profiles(&pastas).unwrap();
+        assert!(!dir.join("profiles-backup.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2085,5 +2178,329 @@ mod testes_dos_avisos_de_cota {
         assert_eq!(niveis.len(), 1);
         assert_eq!(niveis.get("B"), Some(&Nivel::Alta));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// O modo de cada pasta em disco: `profiles.json` (que a 1.2.1 lê e trata como
+/// dois sentidos) e `profiles-backup.json`.
+#[cfg(test)]
+mod testes_do_modo_em_disco {
+    use super::AppState;
+    use crate::models::{Modo, Profile};
+    use serde_json::{json, Value};
+    use std::path::{Path, PathBuf};
+
+    fn pasta_temporaria(nome: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "brisasync-modo-{nome}-{}-{}",
+            std::process::id(),
+            crate::models::now_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Uma pasta como fica em disco. `modo` nulo = campo ausente.
+    fn registro(id: &str, modo: Value) -> Value {
+        let mut registro = json!({
+            "id": id, "account": "A", "remotePath": format!("nuvem-{id}"),
+            "localPath": format!("/tmp/brisasync-nao-existe/{id}"),
+            "enabled": true, "resyncNeeded": false,
+        });
+        if !modo.is_null() {
+            registro["modo"] = modo;
+        }
+        registro
+    }
+
+    fn pasta(id: &str, modo: Modo) -> Profile {
+        serde_json::from_value(registro(id, modo.into())).unwrap()
+    }
+
+    fn escrever(dir: &Path, nome: &str, registros: &[Value]) {
+        std::fs::write(dir.join(nome), serde_json::to_vec(registros).unwrap()).unwrap();
+    }
+
+    fn ids_em(dir: &Path, nome: &str) -> Vec<String> {
+        let bytes = std::fs::read(dir.join(nome)).unwrap();
+        let registros: Vec<Value> = serde_json::from_slice(&bytes).unwrap();
+        registros
+            .iter()
+            .map(|r| r["id"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    async fn lidas(state: &AppState) -> Vec<(String, Modo, bool)> {
+        let pastas = state.profiles.lock().await;
+        pastas
+            .iter()
+            .map(|p| (p.id.clone(), p.modo.clone(), p.enabled))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn ida_e_volta_preserva_modo_e_ordem_sem_backup_no_arquivo_antigo() {
+        let dir = pasta_temporaria("ida-e-volta");
+        let mut pastas = vec![
+            pasta("a", Modo::ParaNuvem),
+            pasta("b", Modo::DoisSentidos),
+            pasta("c", Modo::DaNuvem),
+            pasta("d", Modo::ParaNuvem),
+            pasta("e", Modo::DoisSentidos),
+        ];
+        pastas[0].last_sync = Some(1_797_900_000_000);
+        pastas[2].excluded_folders = vec!["Rascunhos".into()];
+        pastas[3].sync_interval_min = Some(15);
+        AppState::load(dir.clone()).save_profiles(&pastas).unwrap();
+
+        assert_eq!(ids_em(&dir, "profiles.json"), ["b", "e"]);
+        assert_eq!(ids_em(&dir, "profiles-backup.json"), ["a", "c", "d"]);
+        let antigo = std::fs::read_to_string(dir.join("profiles.json")).unwrap();
+        assert!(!antigo.contains("Nuvem\""), "{antigo}");
+
+        let state = AppState::load(dir.clone());
+        assert!(state.recuperacao.is_empty(), "{:?}", state.recuperacao);
+        assert_eq!(
+            serde_json::to_value(&*state.profiles.lock().await).unwrap(),
+            serde_json::to_value(&pastas).unwrap()
+        );
+
+        // Removido o último backup, ele não volta ao reabrir.
+        pastas.retain(|p| p.modo == Modo::DoisSentidos);
+        state.save_profiles(&pastas).unwrap();
+        assert!(ids_em(&dir, "profiles-backup.json").is_empty());
+        assert_eq!(lidas(&AppState::load(dir.clone())).await.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn backup_corrompido_usa_a_copia_e_avisa() {
+        let dir = pasta_temporaria("bak");
+        let mut pastas = vec![pasta("a", Modo::DoisSentidos), pasta("b", Modo::ParaNuvem)];
+        let state = AppState::load(dir.clone());
+        state.save_profiles(&pastas).unwrap();
+        pastas[1].last_sync = Some(5);
+        state.save_profiles(&pastas).unwrap();
+        std::fs::write(dir.join("profiles-backup.json"), b"[{ lixo").unwrap();
+
+        let state = AppState::load(dir.clone());
+        assert_eq!(
+            lidas(&state).await,
+            [
+                ("a".to_string(), Modo::DoisSentidos, true),
+                ("b".to_string(), Modo::ParaNuvem, true)
+            ]
+        );
+        assert_eq!(state.recuperacao.len(), 1);
+        assert!(state.recuperacao[0].contains("profiles-backup.json"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn backup_e_copia_corrompidos_nao_perdem_as_pastas_de_dois_sentidos() {
+        let dir = pasta_temporaria("bak-ruim");
+        escrever(&dir, "profiles.json", &[registro("a", Value::Null)]);
+        for nome in ["profiles-backup.json", "profiles-backup.json.bak"] {
+            std::fs::write(dir.join(nome), b"[{ lixo").unwrap();
+        }
+        let state = AppState::load(dir.clone());
+        assert_eq!(lidas(&state).await.len(), 1);
+        assert_eq!(state.recuperacao.len(), 1);
+        // Gravar depois disso não apaga o arquivo ruim: ele está guardado.
+        state.save_profiles(&[pasta("b", Modo::DaNuvem)]).unwrap();
+        assert_eq!(
+            std::fs::read(dir.join("profiles-backup.json.corrompido")).unwrap(),
+            b"[{ lixo"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn backup_que_nao_se_deixa_ler_trava_a_gravacao() {
+        let dir = pasta_temporaria("ilegivel");
+        escrever(&dir, "profiles.json", &[registro("a", Value::Null)]);
+        std::fs::create_dir(dir.join("profiles-backup.json")).unwrap();
+        let state = AppState::load(dir.clone());
+        assert_eq!(lidas(&state).await.len(), 1);
+        assert_eq!(state.recuperacao.len(), 1);
+        assert!(state.save_profiles(&[]).is_err());
+        assert_eq!(ids_em(&dir, "profiles.json"), ["a"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn falha_ao_gravar_um_dos_arquivos_nao_altera_a_memoria() {
+        for nome in ["profiles.json", "profiles-backup.json"] {
+            let dir = pasta_temporaria(&format!("falha-{nome}"));
+            let state = AppState::load(dir.clone());
+            // Um diretório no lugar do arquivo: o `rename` falha, também como root.
+            std::fs::create_dir(dir.join(nome)).unwrap();
+            let resultado = state
+                .editar_perfis(|perfis| {
+                    perfis.push(pasta("a", Modo::DoisSentidos));
+                    perfis.push(pasta("b", Modo::ParaNuvem));
+                    Ok(())
+                })
+                .await;
+            assert!(resultado.is_err(), "{nome}");
+            assert!(state.profiles.lock().await.is_empty(), "{nome}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Com um arquivo só por operação, a falha do outro não deixa a mudança pela
+    /// metade (um backup removido na tela que voltaria, ou o contrário).
+    #[test]
+    fn mexer_num_backup_nao_regrava_as_pastas_de_dois_sentidos() {
+        let dir = pasta_temporaria("um-so");
+        let state = AppState::load(dir.clone());
+        let mut pastas = vec![pasta("a", Modo::DoisSentidos), pasta("b", Modo::ParaNuvem)];
+        state.save_profiles(&pastas).unwrap();
+        pastas[1].last_sync = Some(5);
+        state.save_profiles(&pastas).unwrap();
+        assert!(dir.join("profiles-backup.json.bak").exists());
+        assert!(!dir.join("profiles.json.bak").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn backup_posto_a_mao_no_arquivo_antigo_muda_de_arquivo() {
+        let dir = pasta_temporaria("a-mao");
+        escrever(
+            &dir,
+            "profiles.json",
+            &[
+                registro("a", json!("daNuvem")),
+                registro("b", Value::Null),
+                registro("x", json!("doisSentidos")),
+            ],
+        );
+        // Também é o que fica se o app cair entre as duas gravações.
+        escrever(
+            &dir,
+            "profiles-backup.json",
+            &[registro("x", json!("paraNuvem"))],
+        );
+        let state = AppState::load(dir.clone());
+        assert_eq!(
+            lidas(&state).await,
+            [
+                ("a".to_string(), Modo::DaNuvem, true),
+                ("b".to_string(), Modo::DoisSentidos, true),
+                ("x".to_string(), Modo::ParaNuvem, true)
+            ]
+        );
+        let pastas = state.profiles.lock().await.clone();
+        state.save_profiles(&pastas).unwrap();
+        assert_eq!(ids_em(&dir, "profiles.json"), ["b"]);
+        assert_eq!(ids_em(&dir, "profiles-backup.json"), ["a", "x"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn modo_desconhecido_fica_desativado_e_volta_igual_ao_arquivo() {
+        for arquivo in ["profiles.json", "profiles-backup.json"] {
+            for modo in [json!("espelho"), json!({"tipo": 7})] {
+                let dir = pasta_temporaria("futuro");
+                escrever(&dir, "profiles.json", &[registro("a", Value::Null)]);
+                let mut registros = vec![registro("f", modo.clone())];
+                if arquivo == "profiles.json" {
+                    registros.push(registro("a", Value::Null));
+                }
+                escrever(&dir, arquivo, &registros);
+                let state = AppState::load(dir.clone());
+                let mut pastas = lidas(&state).await;
+                pastas.sort_by(|x, y| x.0.cmp(&y.0));
+                assert_eq!(
+                    pastas,
+                    [
+                        ("a".to_string(), Modo::DoisSentidos, true),
+                        ("f".to_string(), Modo::Desconhecido(modo.clone()), false)
+                    ]
+                );
+                assert_eq!(state.recuperacao.len(), 1, "{:?}", state.recuperacao);
+
+                let pastas = state.profiles.lock().await.clone();
+                state.save_profiles(&pastas).unwrap();
+                // Nunca onde a 1.2.1 o leria como dois sentidos.
+                assert_eq!(ids_em(&dir, "profiles.json"), ["a"]);
+                let bytes = std::fs::read(dir.join("profiles-backup.json")).unwrap();
+                let gravado: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(gravado[0]["modo"], modo);
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        }
+    }
+
+    /// No arquivo dos backups, um registro sem modo (ou com o modo errado) não
+    /// vira dois sentidos.
+    #[tokio::test]
+    async fn arquivo_dos_backups_nunca_traz_dois_sentidos() {
+        let dir = pasta_temporaria("sem-modo");
+        escrever(
+            &dir,
+            "profiles-backup.json",
+            &[
+                registro("a", Value::Null),
+                registro("b", json!("doisSentidos")),
+            ],
+        );
+        for _ in 0..2 {
+            let state = AppState::load(dir.clone());
+            let nulo = Modo::Desconhecido(Value::Null);
+            assert_eq!(
+                lidas(&state).await,
+                [
+                    ("a".to_string(), nulo.clone(), false),
+                    ("b".to_string(), nulo, false)
+                ]
+            );
+            let pastas = state.profiles.lock().await.clone();
+            state.save_profiles(&pastas).unwrap();
+            assert!(ids_em(&dir, "profiles.json").is_empty());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Voltar à 1.2.1, adicionar lá uma pasta por cima do backup (que ela não vê)
+    /// e abrir a 1.3.0 de novo: o backup fica parado, com aviso.
+    #[tokio::test]
+    async fn backup_sobreposto_por_pasta_criada_na_1_2_1_fica_desativado() {
+        let sobrepostas = [
+            json!({ "localPath": "/tmp/brisasync-nao-existe/b/dentro" }),
+            json!({ "remotePath": "NUVEM-b/dentro" }),
+        ];
+        for mudanca in sobrepostas {
+            let dir = pasta_temporaria("sobreposta");
+            let state = AppState::load(dir.clone());
+            state
+                .save_profiles(&[pasta("b", Modo::ParaNuvem), pasta("c", Modo::DaNuvem)])
+                .unwrap();
+            let mut nova = registro("n", Value::Null);
+            for (campo, valor) in mudanca.as_object().unwrap() {
+                nova[campo] = valor.clone();
+            }
+            // Desativada na 1.2.1, ela não roda: o backup segue.
+            let mut desligada = nova.clone();
+            desligada["enabled"] = json!(false);
+            escrever(&dir, "profiles.json", &[desligada]);
+            let state = AppState::load(dir.clone());
+            assert!(state.recuperacao.is_empty(), "{:?}", state.recuperacao);
+            assert!(lidas(&state).await.iter().any(|p| p.0 == "b" && p.2));
+
+            escrever(&dir, "profiles.json", &[nova]);
+            let state = AppState::load(dir.clone());
+            let ligadas: Vec<String> = lidas(&state)
+                .await
+                .into_iter()
+                .filter(|p| p.2)
+                .map(|p| p.0)
+                .collect();
+            assert_eq!(ligadas, ["c", "n"], "{mudanca}");
+            assert_eq!(state.recuperacao.len(), 1);
+            assert!(state.recuperacao[0].contains("nuvem-b"));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }
