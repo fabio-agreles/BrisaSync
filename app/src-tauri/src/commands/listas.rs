@@ -257,29 +257,41 @@ fn par_vigente(dir: &Path, sessao: &str) -> Option<[PathBuf; 2]> {
         .find(|par| par.iter().all(|arquivo| arquivo.is_file()))
 }
 
-/// O par de antes de uma rodada já terminada, começada em `inicio`. O rclone
-/// renomeia a lista anterior para `-old` ao terminar e para `-err` ao abortar, e
-/// a data dela fica: vale a mais recente entre as de antes da rodada. Se a
-/// tarefa informou sucesso, a lista sem sufixo é a nova, diga o relógio o que
-/// disser.
+/// O par de antes de uma rodada já terminada, começada em `inicio`, sempre da
+/// mesma geração nos dois lados. O rclone renomeia a lista anterior para `-old`
+/// ao terminar e para `-err` ao abortar, e a data dela fica: vale a mais recente
+/// entre as de antes da rodada.
+///
+/// A lista sem sufixo só serve se nada foi posto de lado e a tarefa não informou
+/// sucesso: ao lado de uma `-old` ou `-err`, ela pode ser a nova, com o relógio
+/// atrasado. Na dúvida, `None`: a pasta espera a ressincronização.
 fn par_de_antes(dir: &Path, sessao: &str, inicio: u64, sucesso: bool) -> Option<[PathBuf; 2]> {
-    let fins: &[&str] = if sucesso {
-        &["-old", "-err"]
-    } else {
-        &["", "-old", "-err"]
+    let data = |arquivo: &Path| {
+        let quando = std::fs::metadata(arquivo).ok()?.modified().ok()?;
+        let quando = quando.duration_since(std::time::UNIX_EPOCH).ok()?;
+        (quando.as_millis() < u128::from(inicio)).then_some(quando)
     };
-    let do_lado = |lado: &str| {
-        fins.iter()
-            .filter_map(|fim| {
-                let arquivo = lista(dir, sessao, lado, fim);
-                let quando = std::fs::metadata(&arquivo).ok()?.modified().ok()?;
-                let quando = quando.duration_since(std::time::UNIX_EPOCH).ok()?;
-                (quando.as_millis() < u128::from(inicio)).then_some((quando, arquivo))
-            })
-            .max()
-            .map(|(_, arquivo)| arquivo)
+    let geracao = |fim: &str| {
+        let par = LADOS.map(|lado| lista(dir, sessao, lado, fim));
+        let datas = [data(&par[0]), data(&par[1])];
+        (par, datas)
     };
-    Some([do_lado(LADOS[0])?, do_lado(LADOS[1])?])
+    let existe = |datas: &[Option<Duration>; 2]| datas.iter().any(Option::is_some);
+    let (atual, da_atual) = geracao("");
+    let postas_de_lado = [geracao("-old"), geracao("-err")];
+    if existe(&da_atual) && !sucesso {
+        let sozinha = !postas_de_lado.iter().any(|(_, datas)| existe(datas));
+        return (sozinha && da_atual.iter().all(Option::is_some)).then_some(atual);
+    }
+    let [(antiga, da_antiga), (abortada, da_abortada)] = postas_de_lado;
+    // `None` < `Some`: a geração que falta perde.
+    let abortada_mais_nova = [0, 1].map(|lado| da_abortada[lado] > da_antiga[lado]);
+    let (par, datas) = match abortada_mais_nova {
+        [true, true] => (abortada, da_abortada),
+        [false, false] => (antiga, da_antiga),
+        _ => return None,
+    };
+    datas.iter().all(Option::is_some).then_some(par)
 }
 
 fn guardar_em(guarda: &Path, dir: &Path, mut registro: Registro) -> std::io::Result<()> {
@@ -1003,25 +1015,32 @@ mod tests {
         }
     }
 
-    /// Lista de `fim` com data de `ms`.
-    fn com_data(p: &Pastas, sessao: &str, fim: &str, ms: u64) {
-        p.escrever(sessao, fim, fim);
-        for lado in LADOS {
-            let arquivo = std::fs::File::options()
-                .write(true)
-                .open(lista(&p.dir, sessao, lado, fim))
-                .unwrap();
+    /// Lista de `fim` com data de `ms`, nos `lados`.
+    fn com_data(p: &Pastas, sessao: &str, lados: &[&str], fim: &str, ms: u64) {
+        for lado in lados {
+            let caminho = lista(&p.dir, sessao, lado, fim);
+            std::fs::write(&caminho, fim).unwrap();
+            let arquivo = std::fs::File::options().write(true).open(caminho).unwrap();
             let quando = std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms);
             arquivo.set_modified(quando).unwrap();
         }
     }
 
-    /// Como o rclone deixa as listas em cada fim, com a rodada começada em 5000.
+    /// Como o rclone deixa as listas em cada fim, com a rodada começada em 5000. Os
+    /// arquivos de um lado só vêm como `path1:-old`.
     #[test]
     fn nome_desconhecido_usa_as_listas_que_o_rclone_pos_de_lado() {
         type Caso<'a> = (&'a str, &'a [(&'a str, u64)], bool, Option<&'a str>);
-        let casos: [Caso; 6] = [
-            ("nem mexeu", &[("", 4000), ("-old", 3000)], false, Some("")),
+        let casos: [Caso; 10] = [
+            ("nem mexeu", &[("", 4000)], false, Some("")),
+            // Pode ser a nova, com o relógio atrasado: não dá para saber.
+            ("dúvida", &[("", 4000), ("-old", 3000)], false, None),
+            (
+                "dúvida com -err",
+                &[("", 4000), ("-err", 3000)],
+                false,
+                None,
+            ),
             (
                 "terminou",
                 &[("", 6000), ("-old", 4000), ("-err", 2000)],
@@ -1042,12 +1061,31 @@ mod tests {
             ),
             ("sem reserva", &[("", 6000)], true, None),
             ("só novas", &[("", 6000), ("-err", 7000)], false, None),
+            (
+                "gerações trocadas",
+                &[("path1:", 4000), ("path2:-old", 3000)],
+                false,
+                None,
+            ),
+            (
+                "um lado abortou",
+                &[
+                    ("path1:-err", 4000),
+                    ("path1:-old", 3000),
+                    ("path2:-old", 3000),
+                ],
+                false,
+                None,
+            ),
         ];
         for (caso, arquivos, sucesso, esperado) in casos {
             let p = Pastas::novas("aliases");
             p.guardar(false, 5000);
             for (fim, ms) in arquivos {
-                com_data(&p, "outro..nome", fim, *ms);
+                match fim.split_once(':') {
+                    None => com_data(&p, "outro..nome", &LADOS, fim, *ms),
+                    Some((lado, fim)) => com_data(&p, "outro..nome", &[lado], fim, *ms),
+                }
             }
             let listagem = lista(&p.dir, "outro..nome", "path1", "");
             // De outra rodada: não mexe.

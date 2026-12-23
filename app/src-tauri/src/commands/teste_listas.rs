@@ -158,10 +158,38 @@ async fn paradas_no_download_nao_apagam_da_nuvem() {
     paradas_nao_apagam("parabaixa", conta_com_nome_proprio, true, &PARADAS).await;
 }
 
-/// `alias`: o nome das listas não é o que o app deriva.
+/// `alias`: o nome das listas não é o que o app deriva. Só paradas durante a
+/// cópia; as da listagem estão em `parada_na_listagem_sem_o_nome_espera_a_pessoa`.
 #[tokio::test]
 async fn paradas_com_nome_de_sessao_desconhecido_nao_apagam() {
-    paradas_nao_apagam("paraalias", conta_de_teste, false, &PARADAS[..14]).await;
+    let na_copia: Vec<Momento> = PARADAS
+        .into_iter()
+        .filter(|momento| matches!(momento, Copiados(_)))
+        .take(12)
+        .collect();
+    paradas_nao_apagam("paraalias", conta_de_teste, false, &na_copia).await;
+}
+
+/// Sem o nome, uma lista intocada ao lado da reserva não se distingue de uma nova
+/// gravada com o relógio atrasado: nada é apagado, e a pasta espera a escolha.
+#[tokio::test]
+async fn parada_na_listagem_sem_o_nome_espera_a_pessoa() {
+    let Some(p) = PastaDaFila::preparar_na_conta("paraduvida", 1000, conta_de_teste).await else {
+        return;
+    };
+    // Uma rodada comum deixa a `-old`.
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    novos_no_computador(&p);
+    comecar_e_parar(&p, Ms(0), &p.nuvem, true).await;
+    let antes = nomes(&p.local);
+    match super::start_profile_with(&p.state, "p", false, false, true).await {
+        Err(erro) => assert_eq!(erro.code.as_deref(), Some(super::RESSINCRONIZAR_PENDENTE)),
+        // A parada pode ter pegado a rodada já adiante, com prova.
+        Ok(_) => parar(&p.state, true).await,
+    }
+    assert_eq!(nomes(&p.local), antes);
+    assert!(walk(&p.raiz.join("dados/lixeira")).is_empty());
+    p.encerrar().await;
 }
 
 fn guarda(p: &PastaDaFila) -> std::path::PathBuf {
