@@ -1,8 +1,11 @@
-//! A última defesa contra um backup rodar como dois sentidos: nenhum pedido de
-//! rodada de uma pasta que não seja `DoisSentidos` chega ao bisync.
+//! A última defesa contra um backup rodar como dois sentidos: nada que não seja
+//! `DoisSentidos` passa do preparo do bisync, e um modo desconhecido não roda de
+//! jeito nenhum.
 
 use super::previa::prever;
-use super::sincronia::{mesma_configuracao, MODO_DESCONHECIDO, MODO_DE_BACKUP};
+use super::sincronia::{
+    mesma_configuracao, preparar_rodada, Pedido, MODO_DESCONHECIDO, MODO_DE_BACKUP,
+};
 use super::teste_bisync::{escrever, pasta_temporaria, perfil_real, walk};
 use super::{
     start_profile, start_profile_auto, start_profile_confirmando_exclusoes, PASTA_SINCRONIZANDO,
@@ -31,6 +34,27 @@ async fn nenhuma_rodada_de_backup_chega_ao_bisync() {
             perfil.resync_needed = resync;
             perfil.deletes_blocked = barrada;
             *state.profiles.lock().await = vec![perfil.clone()];
+            // O preparo por onde passa tudo que chega ao bisync.
+            for (force_resync, confirmar_exclusoes, previa) in [
+                (false, false, false),
+                (true, false, false),
+                (false, true, false),
+                (false, false, true),
+            ] {
+                let pedido = Pedido {
+                    force_resync,
+                    confirmar_exclusoes,
+                    manual: true,
+                    segue_o_automatico: false,
+                    previa,
+                };
+                let recusa = preparar_rodada(&state, "p", pedido).await.map(|_| ());
+                let erro = recusa.expect_err("a rodada passou");
+                assert_eq!(erro.code.as_deref(), Some(codigo), "{modo:?}: {erro}");
+            }
+            if modo.e_backup() {
+                continue;
+            }
             let recusas = [
                 start_profile(&state, "p", false).await.map(|_| ()),
                 start_profile(&state, "p", true).await.map(|_| ()),
@@ -52,6 +76,10 @@ async fn nenhuma_rodada_de_backup_chega_ao_bisync() {
         assert_eq!(state.rclone.geracao(), 0);
         assert_eq!(walk(&local).len(), 1);
 
+        if modo.e_backup() {
+            let _ = std::fs::remove_dir_all(&raiz);
+            continue;
+        }
         // Com outra pasta na vez, a recusa vem na hora, sem esperar na fila.
         let vez = state.vez_da_rodada.lock().await;
         let erro = start_profile(&state, "p", false).await.map(|_| ());

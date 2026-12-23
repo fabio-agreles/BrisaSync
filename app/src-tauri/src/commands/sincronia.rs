@@ -105,7 +105,7 @@ pub(super) fn contar_itens_locais(dir: &Path, filtro: &Filtro) -> usize {
 }
 
 /// `contar_itens_locais` que para ao chegar em `limite` itens.
-fn contar_itens_locais_ate(limite: usize, dir: &Path, filtro: &Filtro) -> usize {
+pub(super) fn contar_itens_locais_ate(limite: usize, dir: &Path, filtro: &Filtro) -> usize {
     std::fs::read_dir(dir)
         .map(|entradas| {
             entradas
@@ -735,7 +735,12 @@ async fn log_da_tarefa(state: &AppState, job_id: u64, geracao: u64) -> Option<St
         )
         .await
         .ok()?;
-    super::completar_guarda(state, (job_id, geracao), &status).await;
+    if super::anotar_tarefa(state, (job_id, geracao), &status)
+        .await
+        .is_none()
+    {
+        super::completar_guarda(state, (job_id, geracao), &status).await;
+    }
     if let Some(grupo) = status.get("group").and_then(Value::as_str) {
         state
             .rclone
@@ -1061,7 +1066,7 @@ pub(super) async fn conferir_admissao(
     Ok(())
 }
 
-async fn perfil_continua_igual(state: &AppState, profile: &Profile) -> bool {
+pub(super) async fn perfil_continua_igual(state: &AppState, profile: &Profile) -> bool {
     state
         .profiles
         .lock()
@@ -1284,7 +1289,7 @@ fn preparo_venceu(pronta_em: u64, agora_ms: u64) -> bool {
 }
 
 /// A vez, se ninguém a tem e nenhuma rodada está em curso. Não espera.
-async fn vez_livre(state: &AppState) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+pub(super) async fn vez_livre(state: &AppState) -> Option<tokio::sync::MutexGuard<'_, ()>> {
     let vez = state.vez_da_rodada.try_lock().ok()?;
     state.pending_jobs().await.is_empty().then_some(vez)
 }
@@ -1373,19 +1378,23 @@ async fn esperar_a_vez<'a>(
     }
 }
 
-/// Prepara a rodada e só depois toma a vez, para uma conferência demorada não
-/// segurar as outras pastas. Recebe a pasta reservada (`begin_start`) e a
+/// Prepara a rodada (`preparar`) e só depois toma a vez, para uma conferência
+/// demorada não segurar as outras pastas. Recebe a pasta reservada (`begin_start`) e a
 /// devolve assim com a vez; no erro, já a liberou. Com outra na frente, a pasta
 /// passa para a fila, livre para envios. A confirmação de exclusões nunca vai
 /// para a fila: sem a vez na hora, é recusada.
-async fn preparar_e_tomar_a_vez<'a>(
+pub(super) async fn preparar_e_tomar_a_vez<'a, T, F>(
     state: &'a AppState,
     id: &str,
     pedido: Pedido,
-) -> AppResult<(Preparada, tokio::sync::MutexGuard<'a, ()>)> {
+    preparar: impl Fn() -> F,
+) -> AppResult<(T, tokio::sync::MutexGuard<'a, ()>)>
+where
+    F: std::future::Future<Output = AppResult<T>>,
+{
     let mut pronta = None;
     if vez_livre(state).await.is_some() {
-        match preparar_rodada(state, id, pedido).await {
+        match preparar().await {
             Ok(preparada) => match vez_livre(state).await {
                 Some(vez) => return Ok((preparada, vez)),
                 None => pronta = Some(preparada),
@@ -1406,7 +1415,7 @@ async fn preparar_e_tomar_a_vez<'a>(
     state.end_start(id).await;
     let preparada = match pronta {
         Some(preparada) => preparada,
-        None => preparar_rodada(state, id, pedido).await?,
+        None => preparar().await?,
     };
     let vez = esperar_a_vez(state, id, pedido).await?;
     Ok((preparada, vez))
@@ -1437,10 +1446,13 @@ pub(super) async fn start_profile_with(
     }
     // Erro próprio de pausa, pasta inexistente ou desativada já no pedido; as
     // mudanças durante a espera são tratadas em `conferir_espera`.
-    if let Err(erro) = perfil_pronto_para_rodar(state, id).await {
-        state.end_start(id).await;
-        return Err(erro);
-    }
+    let e_backup = match perfil_pronto_para_rodar(state, id).await {
+        Ok(profile) => profile.modo.e_backup(),
+        Err(erro) => {
+            state.end_start(id).await;
+            return Err(erro);
+        }
+    };
     let pedido = Pedido {
         force_resync,
         confirmar_exclusoes,
@@ -1448,12 +1460,17 @@ pub(super) async fn start_profile_with(
         segue_o_automatico: !manual && state.settings.lock().await.auto_sync,
         previa: false,
     };
+    if e_backup {
+        return super::backup::iniciar(state, id, pedido).await;
+    }
     // Refazer o preparo custa a vez: uma vez só, senão uma pasta de listagem
     // lenta poderia nunca começar. A confirmação de exclusões não refaz nada:
     // valia para a pasta como estava, não para a mudada.
     let mut pode_refazer = !pedido.confirmar_exclusoes;
     loop {
-        let (preparada, vez) = preparar_e_tomar_a_vez(state, id, pedido).await?;
+        let (preparada, vez) =
+            preparar_e_tomar_a_vez(state, id, pedido, || preparar_rodada(state, id, pedido))
+                .await?;
         let resultado = start_profile_inner(state, id, pedido, preparada, pode_refazer).await;
         if pode_refazer && matches!(resultado, Ok(None)) {
             pode_refazer = false;
@@ -1489,7 +1506,7 @@ pub(crate) async fn registrar_ou_parar(
 /// Segunda metade de `registrar_ou_parar`, fora da trava de admissão: a
 /// tarefa já está registrada (pausa e edição a enxergam), então a espera da
 /// parada (até ~14 s) não prende quem espera a admissão.
-async fn depois_do_registro(
+pub(super) async fn depois_do_registro(
     state: &AppState,
     tarefa: (u64, u64),
     orfao: Option<JobRecord>,
@@ -1707,7 +1724,7 @@ pub(super) async fn reconferir_na_vez(
 
 /// A rodada adiada porque o disco não respondeu: como `erro_listagem_adiada`,
 /// passageira e sem nada apagado.
-fn erro_pasta_local_sem_resposta(caminho: &str) -> AppError {
+pub(super) fn erro_pasta_local_sem_resposta(caminho: &str) -> AppError {
     AppError::com_codigo(
         LISTAGEM_ADIADA,
         crate::idioma::escolhe(
@@ -1715,6 +1732,123 @@ fn erro_pasta_local_sem_resposta(caminho: &str) -> AppError {
             format!("the local folder {caminho} did not respond (network disk disconnected?); the run was postponed and nothing was deleted"),
         ),
     )
+}
+
+/// Por que uma tarefa pedida ao rclone ficou sem id.
+pub(super) struct SemTarefa {
+    pub erro: AppError,
+    /// O rclone recusou o pedido.
+    pub recusada: bool,
+    /// Provado que a tarefa não chegou a existir.
+    pub nada_rodou: bool,
+}
+
+/// Pede ao rclone a tarefa `metodo` (com `_async` e o `grupo` em `params`) e
+/// devolve o id dela. Chame sob `AppState::admissao`, na mesma `geracao` que o
+/// registro da tarefa vai levar.
+pub(super) async fn iniciar_tarefa(
+    state: &AppState,
+    metodo: &str,
+    params: Value,
+    grupo: &str,
+    geracao: u64,
+) -> Result<u64, SemTarefa> {
+    let resposta = state
+        .rclone
+        .call_na_geracao(geracao, metodo, params, PRAZO_DO_PEDIDO_DA_RODADA)
+        .await;
+    let jobid = resposta
+        .as_ref()
+        .ok()
+        .and_then(|r| r.get("jobid"))
+        .and_then(Value::as_u64);
+    match jobid {
+        Some(id) => Ok(id),
+        // Sem id (resposta perdida, prazo, ou 2xx sem `jobid`): a rodada pode
+        // ter começado sem registro — invisível para pausa e atualização.
+        // Procura pelo grupo.
+        None => {
+            // O rclone respondeu (2xx sem id, ou recusa)? Então o pedido terminou
+            // lá dentro e uma busca vazia prova que não há rodada. Sem resposta
+            // (prazo, conexão), o pedido pode criar a tarefa DEPOIS da busca:
+            // aí só achar a tarefa basta, e o resto reinicia o daemon.
+            let respondeu = match &resposta {
+                Ok(_) => true,
+                Err(e) => e.code.as_deref() == Some(crate::rclone::RECUSADO_PELO_RC),
+            };
+            let recusada = respondeu && resposta.is_err();
+            let erro = resposta.err().unwrap_or_else(|| {
+                AppError::new(crate::idioma::texto(
+                    "o rclone não retornou um identificador de tarefa",
+                    "rclone did not return a job identifier",
+                ))
+            });
+            // Uma falha passageira não basta para reiniciar o motor (o que
+            // interrompe as outras pastas): consulta de novo antes. Teto para
+            // as duas juntas: a admissão (pausa, ajustes, envios) espera isto.
+            let outros_trabalhando = !state.pending_jobs().await.is_empty()
+                || state
+                    .transferencias
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                    > 0;
+            let busca = async {
+                match procurar_rodada_do_grupo(state, grupo, geracao).await {
+                    Err(_) => procurar_rodada_do_grupo(state, grupo, geracao).await,
+                    achada => achada,
+                }
+            };
+            let busca = tokio::time::timeout(PRAZO_DA_BUSCA_DO_GRUPO, busca)
+                .await
+                .unwrap_or_else(|_| {
+                    Err(AppError::new(crate::idioma::texto(
+                        "o motor não respondeu à busca da rodada",
+                        "the engine did not answer the run lookup",
+                    )))
+                });
+            let sem = |erro, nada_rodou| SemTarefa {
+                erro,
+                recusada: recusada && nada_rodou,
+                nada_rodou,
+            };
+            match desfecho_sem_id(respondeu, &busca, outros_trabalhando) {
+                SemId::Registrar(id) => Ok(id),
+                SemId::Desistir => Err(sem(erro, respondeu)),
+                SemId::Incerta => {
+                    // Reiniciar interromperia as outras tarefas; a trava `.lck` do
+                    // bisync (ou a marca do backup) protege a pasta e a próxima
+                    // rodada a confere.
+                    Err(sem(AppError::com_codigo(
+                        RODADA_INCERTA,
+                        crate::idioma::escolhe(
+                            format!("o motor não confirmou se a rodada começou; para não interromper outras tarefas ele não foi reiniciado — a pasta será conferida na próxima rodada: {erro}"),
+                            format!("the engine did not confirm whether the run started; to avoid interrupting other tasks it was not restarted — the folder will be checked on the next run: {erro}"),
+                        ),
+                    ), false))
+                }
+                SemId::Reiniciar => {
+                    // Não dá para saber se a rodada começou: reiniciar o daemon
+                    // (o mesmo que recebeu o pedido) a encerra, se existir. Sem
+                    // rodada escondida, ao custo de interromper as tarefas e as
+                    // transferências das outras pastas, que o monitor dá como
+                    // interrompidas (geração trocada) e a próxima rodada retoma.
+                    state.rclone.stop_na_geracao(geracao).await;
+                    Err(sem(AppError::new(crate::idioma::escolhe(
+                        format!("o motor não respondeu ao iniciar a rodada e foi reiniciado: {erro}"),
+                        format!("the engine did not respond when starting the run and was restarted: {erro}"),
+                    )), false))
+                }
+            }
+        }
+    }
+}
+
+/// Como a pasta é chamada na atividade e nos avisos.
+pub(super) fn nome_na_atividade(profile: &Profile) -> String {
+    if profile.remote_path.is_empty() {
+        profile.account.clone()
+    } else {
+        profile.remote()
+    }
 }
 
 /// Começa a rodada preparada. Quem chama tem a vez e a pasta reservada; aqui só
@@ -1815,11 +1949,7 @@ async fn start_profile_inner(
     let geracao = state.rclone.geracao();
     let registro = JobRecord {
         profile_id: profile.id.clone(),
-        profile_name: if profile.remote_path.is_empty() {
-            profile.account.clone()
-        } else {
-            profile.remote()
-        },
+        profile_name: nome_na_atividade(&profile),
         started_at: iniciada_em,
         resync,
         done: false,
@@ -1830,92 +1960,17 @@ async fn start_profile_inner(
         parada_pedida: false,
         geracao,
         alvo: (profile.remote(), profile.local_path.clone()),
+        modo: Default::default(),
+        lixeira: None,
     };
-    let resposta = state
-        .rclone
-        .call_na_geracao(geracao, "sync/bisync", params, PRAZO_DO_PEDIDO_DA_RODADA)
-        .await;
-    let jobid = resposta
-        .as_ref()
-        .ok()
-        .and_then(|r| r.get("jobid"))
-        .and_then(Value::as_u64);
-    let job_id = match jobid {
-        Some(id) => id,
-        // Sem id (resposta perdida, prazo, ou 2xx sem `jobid`): a rodada pode
-        // ter começado sem registro — invisível para pausa e atualização.
-        // Procura pelo grupo.
-        None => {
-            // O rclone respondeu (2xx sem id, ou recusa)? Então o pedido terminou
-            // lá dentro e uma busca vazia prova que não há rodada. Sem resposta
-            // (prazo, conexão), o pedido pode criar a tarefa DEPOIS da busca:
-            // aí só achar a tarefa basta, e o resto reinicia o daemon.
-            let respondeu = match &resposta {
-                Ok(_) => true,
-                Err(e) => e.code.as_deref() == Some(crate::rclone::RECUSADO_PELO_RC),
-            };
+    let job_id = match iniciar_tarefa(state, "sync/bisync", params, &grupo, geracao).await {
+        Ok(job_id) => job_id,
+        Err(sem) => {
             // Recusado: nenhuma rodada mexeu nas listas.
-            let recusado = respondeu && resposta.is_err();
-            let erro = resposta.err().unwrap_or_else(|| {
-                AppError::new(crate::idioma::texto(
-                    "o rclone não retornou um identificador de tarefa",
-                    "rclone did not return a job identifier",
-                ))
-            });
-            // Uma falha passageira não basta para reiniciar o motor (o que
-            // interrompe as outras pastas): consulta de novo antes. Teto para
-            // as duas juntas: a admissão (pausa, ajustes, envios) espera isto.
-            let outros_trabalhando = !state.pending_jobs().await.is_empty()
-                || state
-                    .transferencias
-                    .load(std::sync::atomic::Ordering::SeqCst)
-                    > 0;
-            let busca = async {
-                match procurar_rodada_do_grupo(state, &grupo, geracao).await {
-                    Err(_) => procurar_rodada_do_grupo(state, &grupo, geracao).await,
-                    achada => achada,
-                }
-            };
-            let busca = tokio::time::timeout(PRAZO_DA_BUSCA_DO_GRUPO, busca)
-                .await
-                .unwrap_or_else(|_| {
-                    Err(AppError::new(crate::idioma::texto(
-                        "o motor não respondeu à busca da rodada",
-                        "the engine did not answer the run lookup",
-                    )))
-                });
-            match desfecho_sem_id(respondeu, &busca, outros_trabalhando) {
-                SemId::Registrar(id) => id,
-                SemId::Desistir => {
-                    if recusado {
-                        super::descartar_guarda(&state.dir, &profile.id);
-                    }
-                    return Err(erro);
-                }
-                SemId::Incerta => {
-                    // Reiniciar interromperia as outras tarefas; a trava `.lck` do
-                    // bisync protege a pasta e a próxima rodada a confere.
-                    return Err(AppError::com_codigo(
-                        RODADA_INCERTA,
-                        crate::idioma::escolhe(
-                            format!("o motor não confirmou se a rodada começou; para não interromper outras tarefas ele não foi reiniciado — a pasta será conferida na próxima rodada: {erro}"),
-                            format!("the engine did not confirm whether the run started; to avoid interrupting other tasks it was not restarted — the folder will be checked on the next run: {erro}"),
-                        ),
-                    ));
-                }
-                SemId::Reiniciar => {
-                    // Não dá para saber se a rodada começou: reiniciar o daemon
-                    // (o mesmo que recebeu o pedido) a encerra, se existir. Sem
-                    // rodada escondida, ao custo de interromper as tarefas e as
-                    // transferências das outras pastas, que o monitor dá como
-                    // interrompidas (geração trocada) e a próxima rodada retoma.
-                    state.rclone.stop_na_geracao(geracao).await;
-                    return Err(AppError::new(crate::idioma::escolhe(
-                    format!("o motor não respondeu ao iniciar a rodada e foi reiniciado: {erro}"),
-                    format!("the engine did not respond when starting the run and was restarted: {erro}"),
-                )));
-                }
+            if sem.recusada {
+                super::descartar_guarda(&state.dir, &profile.id);
             }
+            return Err(sem.erro);
         }
     };
 
@@ -2264,7 +2319,7 @@ pub(crate) async fn regras_de_filtro(
 
 /// `regras_de_filtro` com as regras de ignorar dadas: a rodada usa a mesma
 /// cópia que a admissão confere com os Ajustes vigentes.
-async fn regras_de_filtro_com(
+pub(super) async fn regras_de_filtro_com(
     state: &AppState,
     profile: &Profile,
     ignorar: &[String],
@@ -2652,7 +2707,7 @@ pub(super) async fn opcoes_da_rodada(state: &AppState) -> (Option<String>, &'sta
 /// usuário limpar os campos. O formato `subida:descida` é o mesmo do `--bwlimit`
 /// (Tx = subida, Rx = descida). É melhor-esforço: uma falha é registrada, mas
 /// não aborta a sincronização.
-async fn aplicar_bwlimit(state: &AppState, bandwidth: &Option<String>) {
+pub(super) async fn aplicar_bwlimit(state: &AppState, bandwidth: &Option<String>) {
     let rate = bandwidth.as_deref().unwrap_or("off").to_string();
     if let Err(erro) = state
         .rclone
@@ -2899,7 +2954,9 @@ async fn podar_dias_vencidos(
             return None;
         }
     };
-    let vencidas = pastas_vencidas_da_lixeira(&nomes, agora);
+    let mut vencidas = pastas_vencidas_da_lixeira(&nomes, agora);
+    // O que uma rodada de backup interrompida ainda deve ao destino não vence.
+    vencidas.retain(|dia| !super::backup::dia_pendente(&state.dir, account, base, dia));
     let mut poda = PodaDeDias {
         pastas: nomes.len(),
         apagadas: 0,
@@ -3885,6 +3942,8 @@ mod tests {
             parada_pedida: false,
             geracao: 0,
             alvo: ("c:".to_string(), "/x".to_string()),
+            modo: Default::default(),
+            lixeira: None,
         };
         state.paused.store(true, Ordering::SeqCst);
         assert!(super::registrar_ou_parar(&state, 7, registro())
@@ -4275,6 +4334,8 @@ mod tests {
                 parada_pedida: false,
                 geracao: 0,
                 alvo: ("c:".to_string(), "/x".to_string()),
+                modo: Default::default(),
+                lixeira: None,
             },
         );
         // O app pediu a parada, mas o daemon não confirmou: segue ativa.
@@ -4691,6 +4752,8 @@ mod tests {
             parada_pedida: false,
             geracao: 0,
             alvo: ("c:".to_string(), "/x".to_string()),
+            modo: Default::default(),
+            lixeira: None,
         }
     }
 

@@ -1,3 +1,4 @@
+mod backup;
 mod contas;
 mod files;
 mod linhas;
@@ -7,6 +8,9 @@ mod previa;
 mod sincronia;
 mod system;
 
+pub(crate) use backup::{
+    anotar_tarefa, devolver_em_segundo_plano, ha_devolucao_a_tentar, tirar_copia, Copia,
+};
 pub use contas::*;
 pub use files::*;
 pub(crate) use listas::{completar_guarda, confirmar_listas, descartar_guarda};
@@ -372,6 +376,9 @@ pub async fn engine_status(state: State<'_, AppState>) -> AppResult<EngineStatus
         accounts,
     })
 }
+
+#[cfg(test)]
+mod teste_backup;
 
 #[cfg(test)]
 mod teste_bisync;

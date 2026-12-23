@@ -162,13 +162,14 @@ pub(super) fn conflito_valido(slot: &ConflictSlot) -> bool {
     !slot.legado || (slot.path1.is_some() && slot.path2.is_some())
 }
 
-async fn scan_conflicts_inner(state: &AppState) -> Vec<Conflict> {
+pub(super) async fn scan_conflicts_inner(state: &AppState) -> Vec<Conflict> {
     let _varredura = state.varredura_conflitos.lock().await;
     let profiles = state.profiles.lock().await.clone();
     let mut conflicts = Vec::new();
     let mut incompletas_geral: Vec<String> = Vec::new();
 
-    for profile in profiles {
+    // Backup não gera conflito: um `..path1` lá é um arquivo da pessoa.
+    for profile in profiles.into_iter().filter(|p| !p.modo.e_backup()) {
         // A varredura é E/S síncrona e recursiva: fora do executor async, para
         // não travar os outros comandos em pastas grandes.
         let local = profile.local_path.clone();
@@ -515,7 +516,11 @@ pub(crate) fn tipo_no_stat(resposta: AppResult<Value>) -> AppResult<Option<bool>
 }
 
 /// Consulta o caminho na nuvem com `operations/stat`; ver `tipo_no_stat`.
-async fn tipo_na_nuvem(state: &AppState, fs: &str, remote: &str) -> AppResult<Option<bool>> {
+pub(super) async fn tipo_na_nuvem(
+    state: &AppState,
+    fs: &str,
+    remote: &str,
+) -> AppResult<Option<bool>> {
     let resposta = state
         .rclone
         .call(
@@ -1390,6 +1395,7 @@ pub async fn resolve_conflict(
         let profiles = state.profiles.lock().await;
         profiles
             .iter()
+            .filter(|profile| !profile.modo.e_backup())
             .find_map(|profile| {
                 let raiz = std::fs::canonicalize(&profile.local_path).ok()?;
                 folder
@@ -1995,6 +2001,7 @@ fn collect_trash_items(
     dir: &Path,
     cutoff_ms: u64,
     agora: u64,
+    pendentes: &[PathBuf],
     indice: &mut HashMap<String, EntradaDaLixeira>,
     items: &mut Vec<TrashItem>,
 ) {
@@ -2013,7 +2020,10 @@ fn collect_trash_items(
         }
         let path = entry.path();
         if tipo.is_dir() {
-            collect_trash_items(root, &path, cutoff_ms, agora, indice, items);
+            // O que ainda vai voltar ao destino de um backup não vence.
+            let pendente = pendentes.contains(&path);
+            let cutoff_ms = if pendente { 0 } else { cutoff_ms };
+            collect_trash_items(root, &path, cutoff_ms, agora, pendentes, indice, items);
             if std::fs::read_dir(&path)
                 .map(|mut d| d.next().is_none())
                 .unwrap_or(false)
@@ -2051,7 +2061,7 @@ fn collect_trash_items(
         items.push(TrashItem {
             id: rel_str.clone(),
             name,
-            relative_path: rel_str,
+            relative_path: super::backup::sem_a_rodada(&rel_str),
             size: meta.len(),
             deleted_at,
             profile_id,
@@ -2091,7 +2101,7 @@ async fn atualizar_indice<R: Send + 'static>(
 /// registra no índice a data de exclusão do que é novo, tira do índice o que
 /// não está mais no disco e devolve os itens que ficaram, do mais recente ao
 /// mais antigo. Síncrona; quem chama segura `lixeira_trava`.
-fn varrer_lixeira(dir_do_app: &Path, agora: u64) -> Vec<TrashItem> {
+pub(super) fn varrer_lixeira(dir_do_app: &Path, agora: u64) -> Vec<TrashItem> {
     let root = dir_do_app.join("lixeira");
     if !root.exists() {
         return Vec::new();
@@ -2100,7 +2110,16 @@ fn varrer_lixeira(dir_do_app: &Path, agora: u64) -> Vec<TrashItem> {
     let index_path = indice_lixeira_em(dir_do_app);
     let mut indice = carregar_indice_lixeira(&index_path);
     let mut items = Vec::new();
-    collect_trash_items(&root, &root, cutoff, agora, &mut indice, &mut items);
+    let pendentes = super::backup::lixeiras_locais_pendentes(dir_do_app);
+    collect_trash_items(
+        &root,
+        &root,
+        cutoff,
+        agora,
+        &pendentes,
+        &mut indice,
+        &mut items,
+    );
     // Tira do índice o que não está mais no disco (purgado, restaurado ou
     // apagado por fora), para o arquivo não crescer sem limite.
     indice.retain(|rel, _| std::fs::symlink_metadata(root.join(rel)).is_ok_and(|m| m.is_file()));
@@ -2290,7 +2309,9 @@ pub async fn empty_trash(state: State<'_, AppState>) -> AppResult<()> {
 pub(super) async fn esvaziar_lixeira_local(state: &AppState) -> AppResult<()> {
     let _guarda = state.lixeira_trava.lock().await;
     // Quem só espera a vez na fila ainda não usa a lixeira.
-    let ocupadas = state.pastas_rodando().await;
+    let mut ocupadas = state.pastas_rodando().await;
+    // Nem o que ainda vai voltar ao destino de um backup.
+    ocupadas.extend(super::backup::pastas_com_devolucao(&state.dir));
     let dir = state.dir.clone();
     let pulou = em_segundo_plano(move || {
         let resultado = esvaziar_lixeira_em(&dir.join("lixeira"), &ocupadas);
@@ -2961,6 +2982,12 @@ pub(crate) async fn esvaziar_lixeira_da_nuvem(
                 }
             }
         } else if reservar_lixeira_da_pasta(state, sub).await {
+            // O que ainda vai voltar ao destino de um backup fica.
+            if super::backup::pastas_com_devolucao(&state.dir).contains(sub) {
+                liberar_lixeira_da_pasta(state, sub).await;
+                resultado.adiado = true;
+                continue;
+            }
             None
         } else {
             resultado.adiado = true;
@@ -3827,7 +3854,7 @@ mod tests {
         let cutoff = agora.saturating_sub(TRASH_TTL_MS);
         let mut indice = HashMap::new();
         let mut itens = Vec::new();
-        collect_trash_items(&root, &root, cutoff, agora, &mut indice, &mut itens);
+        collect_trash_items(&root, &root, cutoff, agora, &[], &mut indice, &mut itens);
 
         assert_eq!(itens.len(), 1);
         assert_eq!(itens[0].deleted_at, agora);
@@ -3850,19 +3877,27 @@ mod tests {
         let primeira = 3_000_000_000_000_u64;
         let mut indice = HashMap::new();
         let mut itens = Vec::new();
-        collect_trash_items(&root, &root, 0, primeira, &mut indice, &mut itens);
+        collect_trash_items(&root, &root, 0, primeira, &[], &mut indice, &mut itens);
         assert_eq!(itens[0].deleted_at, primeira);
 
         // Mesma versão vista depois: a data não muda.
         itens.clear();
-        collect_trash_items(&root, &root, 0, primeira + dia, &mut indice, &mut itens);
+        collect_trash_items(
+            &root,
+            &root,
+            0,
+            primeira + dia,
+            &[],
+            &mut indice,
+            &mut itens,
+        );
         assert_eq!(itens[0].deleted_at, primeira);
 
         // 29 dias depois o rclone sobrescreve com outra versão do arquivo.
         std::fs::write(&arquivo, b"versao 2, maior").expect("escrever");
         let segunda = primeira + 29 * dia;
         itens.clear();
-        collect_trash_items(&root, &root, 0, segunda, &mut indice, &mut itens);
+        collect_trash_items(&root, &root, 0, segunda, &[], &mut indice, &mut itens);
         assert_eq!(itens[0].deleted_at, segunda);
 
         // No dia 31 a versão nova continua lá (o prazo conta da exclusão dela).
@@ -3873,6 +3908,7 @@ mod tests {
             &root,
             dia_31.saturating_sub(TRASH_TTL_MS),
             dia_31,
+            &[],
             &mut indice,
             &mut itens,
         );
@@ -3911,7 +3947,7 @@ mod tests {
             EntradaDaLixeira::Antiga(cutoff - 1),
         )]);
         let mut itens = Vec::new();
-        collect_trash_items(&root, &root, cutoff, agora, &mut indice, &mut itens);
+        collect_trash_items(&root, &root, cutoff, agora, &[], &mut indice, &mut itens);
 
         assert!(itens.is_empty());
         assert!(!arquivo.exists(), "arquivo além do TTL deve ser purgado");
@@ -3936,7 +3972,7 @@ mod tests {
             EntradaDaLixeira::Antiga(cutoff - 1),
         )]);
         let mut itens = Vec::new();
-        collect_trash_items(&root, &root, cutoff, agora, &mut indice, &mut itens);
+        collect_trash_items(&root, &root, cutoff, agora, &[], &mut indice, &mut itens);
 
         assert!(
             externo.exists(),

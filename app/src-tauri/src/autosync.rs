@@ -17,7 +17,7 @@
 use crate::{
     commands::{regras_de_filtro, start_profile_auto},
     filtro::Filtro,
-    models::{now_ms, Profile},
+    models::{now_ms, Modo, Profile},
     remote_changes::{Alcance, RemoteWatcher},
     state::AppState,
 };
@@ -339,8 +339,13 @@ pub(crate) fn desde_a_ultima_rodada(
     intervalo: Duration,
     agora_ms: u64,
 ) -> Duration {
+    // Num backup não há o que ressincronizar: a edição só esquece as regras da
+    // última rodada (`perfis::aplicar_edicao`).
+    let backup_editado = profile.modo.e_backup() && profile.filters_applied.is_none();
     match profile.last_sync {
-        Some(at) if !profile.resync_needed => Duration::from_millis(agora_ms.saturating_sub(at)),
+        Some(at) if !profile.resync_needed && !backup_editado => {
+            Duration::from_millis(agora_ms.saturating_sub(at))
+        }
         _ => intervalo,
     }
 }
@@ -939,7 +944,11 @@ fn ocupada(
 async fn alvos(state: &AppState, shared: &Shared, profiles: &[Profile]) -> HashMap<PathBuf, Alvo> {
     let ignorar = state.settings.lock().await.ignore_rules.clone();
     let mut alvos = HashMap::new();
-    for profile in profiles.iter().filter(|profile| profile.enabled) {
+    // Num backup da nuvem, o que muda no computador não pede rodada.
+    for profile in profiles
+        .iter()
+        .filter(|profile| profile.enabled && profile.modo != Modo::DaNuvem)
+    {
         let path = PathBuf::from(&profile.local_path);
         if !path.is_dir() {
             continue;
@@ -1117,6 +1126,7 @@ async fn supervise<W: Watcher + ?Sized>(
     let active_accounts: HashSet<String> = profiles
         .iter()
         .filter(|profile| profile.enabled && !pending.contains(&profile.id))
+        .filter(|profile| profile.modo != Modo::ParaNuvem)
         .map(|profile| profile.account.clone())
         .collect();
     nuvem.publicar(active_accounts);
@@ -1130,11 +1140,7 @@ async fn supervise<W: Watcher + ?Sized>(
     }) {
         // Guardada antes de olhar se a pasta está ocupada: o cursor da conta
         // já avançou, então esta é a única chance de não perder a mudança.
-        if changed_accounts.iter().any(|mudancas| {
-            mudancas
-                .get(&profile.account)
-                .is_some_and(|alcance| alcance.afeta(&profile.remote_path))
-        }) {
+        if mudou_na_nuvem(profile, &changed_accounts) {
             shared.marcar_nuvem(&profile.id);
         }
 
@@ -1178,6 +1184,17 @@ async fn supervise<W: Watcher + ?Sized>(
             iniciar_automatica(&app, &state, &shared, &id, &local_path, marcas).await;
         });
     }
+}
+
+/// Alguma das mudanças achadas nas contas pede rodada da pasta? Num backup do
+/// computador, o que muda na nuvem não pede.
+fn mudou_na_nuvem(profile: &Profile, contas: &[HashMap<String, Alcance>]) -> bool {
+    profile.modo != Modo::ParaNuvem
+        && contas.iter().any(|mudancas| {
+            mudancas
+                .get(&profile.account)
+                .is_some_and(|alcance| alcance.afeta(&profile.remote_path))
+        })
 }
 
 /// Uma rodada pedida pelo agendador. Erro vira aviso na pasta e na atividade.
@@ -1246,12 +1263,16 @@ fn deve_restaurar(error: &crate::error::AppError) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::{alvos, mudou_na_nuvem};
     use super::{
         desde_a_ultima_rodada, deve_restaurar, handle_event, ignored, ocupada, relevant,
         sobrou_mudanca, sync_watches, Alvo, Durante, FiltroGuardado, Observada, Shared, COOLDOWN,
         MAX_EVENTOS_DURANTE, QUIET, RETRY_WATCH,
     };
     use crate::filtro::Filtro;
+    use crate::models::{Modo, Profile};
+    use crate::remote_changes::Alcance;
+    use crate::state::AppState;
     use notify::{
         event::{CreateKind, ModifyKind},
         Event, EventKind, RecursiveMode, Watcher,
@@ -1946,6 +1967,41 @@ mod tests {
         p.resync_needed = false;
         p.last_sync = None;
         assert_eq!(desde_a_ultima_rodada(&p, intervalo, 61_000), intervalo);
+
+        // Backup editado: sem ressincronização, a falta das regras diz o mesmo.
+        p.last_sync = Some(1_000);
+        p.modo = Modo::ParaNuvem;
+        assert_eq!(desde_a_ultima_rodada(&p, intervalo, 61_000), intervalo);
+        p.filters_applied = Some(String::new());
+        assert_eq!(
+            desde_a_ultima_rodada(&p, intervalo, 61_000),
+            std::time::Duration::from_secs(60)
+        );
+    }
+
+    /// Cada modo só acorda com a mudança da origem.
+    #[tokio::test]
+    async fn backup_so_acorda_com_a_mudanca_da_origem() {
+        let dir = std::env::temp_dir().join(format!("brisasync-acorda-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = AppState::load(dir.join("dados"));
+        let mut p: Profile = serde_json::from_value(serde_json::json!({
+            "id": "p", "account": "A", "remotePath": "Docs",
+            "localPath": dir.to_string_lossy(), "enabled": true, "resyncNeeded": false,
+        }))
+        .unwrap();
+        let mudancas = [HashMap::from([("A".to_string(), Alcance::Conta)])];
+        for (modo, da_nuvem, do_computador) in [
+            (Modo::DoisSentidos, true, true),
+            (Modo::ParaNuvem, false, true),
+            (Modo::DaNuvem, true, false),
+        ] {
+            p.modo = modo.clone();
+            assert_eq!(mudou_na_nuvem(&p, &mudancas), da_nuvem, "{modo:?}");
+            let observadas = alvos(&state, &Shared::default(), std::slice::from_ref(&p)).await;
+            assert_eq!(observadas.len(), usize::from(do_computador), "{modo:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -32,6 +32,13 @@ pub enum Modo {
     Desconhecido(Value),
 }
 
+impl Modo {
+    /// Cópia em um só sentido: nunca passa pelo bisync.
+    pub fn e_backup(&self) -> bool {
+        matches!(self, Self::ParaNuvem | Self::DaNuvem)
+    }
+}
+
 impl From<Value> for Modo {
     fn from(valor: Value) -> Self {
         match valor.as_str() {

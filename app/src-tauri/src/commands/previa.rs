@@ -80,7 +80,7 @@ pub(super) fn erro_previa_cancelada() -> AppError {
     )
 }
 
-fn erro_motor_parou() -> AppError {
+pub(super) fn erro_motor_parou() -> AppError {
     AppError::com_codigo(
         "motor_parou",
         crate::idioma::texto(
@@ -101,7 +101,7 @@ fn erro_pasta_sem_resposta() -> AppError {
 }
 
 /// Erro da simulação, com a causa estável e o texto amigável das rodadas.
-fn erro_do_motor(bruto: &str) -> AppError {
+pub(super) fn erro_do_motor(bruto: &str) -> AppError {
     let mensagem = texto::friendly_error(bruto);
     match texto::codigo_do_erro(bruto) {
         Some(codigo) => AppError::com_codigo(codigo, mensagem),
@@ -469,7 +469,11 @@ pub(super) async fn prever_pedido(
         segue_o_automatico: false,
         previa: true,
     };
-    let resultado = na_fila(state, id, pedido).await;
+    let resultado = if profile.modo.e_backup() {
+        super::backup::prever(state, id, pedido).await
+    } else {
+        na_fila(state, id, pedido).await
+    };
     // Nesta ordem: quem espera em `parar_previas` já encontra a pasta livre.
     state.end_start(id).await;
     drop(em_curso);
@@ -656,8 +660,9 @@ async fn esperar_fim(state: &AppState, job: u64, geracao: u64) -> AppResult<Valu
     }
 }
 
-/// Para a tarefa no rclone e espera, com prazo, ela terminar.
-async fn parar_simulacao(state: &AppState, job: u64, geracao: u64) {
+/// Para a tarefa no rclone e espera, com prazo, ela terminar. `false` = sem
+/// confirmação.
+pub(super) async fn parar_simulacao(state: &AppState, job: u64, geracao: u64) -> bool {
     let parada = async {
         let _ = state
             .rclone
@@ -675,12 +680,14 @@ async fn parar_simulacao(state: &AppState, job: u64, geracao: u64) {
         )
         .await
     };
-    if !matches!(
+    let parou = matches!(
         tokio::time::timeout(PRAZO_DA_PARADA, parada).await,
         Ok(true)
-    ) {
-        eprintln!("a simulação {job} não confirmou a parada");
+    );
+    if !parou {
+        eprintln!("a tarefa {job} não confirmou a parada");
     }
+    parou
 }
 
 /// Mostra o que a próxima sincronização da pasta faria. Demora o tempo da vez na

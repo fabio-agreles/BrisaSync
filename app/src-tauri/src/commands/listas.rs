@@ -463,7 +463,9 @@ const PRAZO_DO_MOTOR: Duration = Duration::from_secs(10);
 /// desfaz a restauração.
 pub(super) async fn esquecer_caminho(state: &AppState, ids: &[String], alvo: &Path) {
     let pastas: Vec<Profile> = state.profiles.lock().await.clone();
-    for profile in pastas.iter().filter(|profile| ids.contains(&profile.id)) {
+    // Backup não tem listas.
+    let com_listas = |profile: &&Profile| ids.contains(&profile.id) && !profile.modo.e_backup();
+    for profile in pastas.iter().filter(com_listas) {
         if let Err(erro) = esquecer_na_pasta(state, profile, alvo).await {
             eprintln!("listas: o arquivo restaurado pode continuar na lista: {erro}");
         }

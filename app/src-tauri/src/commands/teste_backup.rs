@@ -1,0 +1,1149 @@
+//! A rodada de backup em um sentido, com o rclone de verdade: nos dois modos,
+//! nada some nem é trocado no destino sem estar na lixeira ou voltar dela, e
+//! nada é escrito na origem.
+
+use super::backup::{devolver_em_segundo_plano, devolver_ou_avisar, ler_marca, ORIGEM_VAZIA};
+use super::files::{esvaziar_lixeira_da_nuvem, esvaziar_lixeira_local, varrer_lixeira};
+use super::previa::prever;
+use super::sincronia::*;
+use super::teste_bisync::{
+    achar_rclone, conta_de_teste, escrever, pasta_temporaria, perfil_real, walk, LimpezaDoCache,
+};
+use super::{start_profile, start_profile_auto, start_profile_confirmando_exclusoes};
+use crate::models::Modo;
+use crate::monitor;
+use crate::state::AppState;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::time::{Duration, SystemTime};
+
+const MODOS: [Modo; 2] = [Modo::ParaNuvem, Modo::DaNuvem];
+const MB: usize = 1 << 20;
+
+struct Cena {
+    raiz: PathBuf,
+    base: PathBuf,
+    nuvem: PathBuf,
+    local: PathBuf,
+    modo: Modo,
+    state: AppState,
+    _limpeza: LimpezaDoCache,
+}
+
+/// Conteúdo de cada arquivo, pelo caminho relativo.
+type Arvore = BTreeMap<String, Vec<u8>>;
+
+fn arvore(dir: &Path) -> Arvore {
+    walk(dir)
+        .into_iter()
+        .map(|p| {
+            let rel = p.strip_prefix(dir).unwrap_or(&p).to_string_lossy();
+            (rel.replace('\\', "/"), fs::read(dir.join(&p)).unwrap())
+        })
+        .collect()
+}
+
+/// Escreve com a data `idade` segundos atrás.
+fn escrever_em(dir: &Path, nome: &str, conteudo: &[u8], idade: u64) {
+    let caminho = dir.join(nome);
+    fs::create_dir_all(caminho.parent().unwrap()).unwrap();
+    fs::write(&caminho, conteudo).unwrap();
+    datar(&caminho, idade);
+}
+
+fn datar(caminho: &Path, idade: u64) {
+    fs::File::options()
+        .write(true)
+        .open(caminho)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(idade))
+        .unwrap();
+}
+
+impl Cena {
+    async fn nova(nome: &str, modo: &Modo) -> Option<Self> {
+        if !achar_rclone() {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "rclone não encontrado no CI"
+            );
+            eprintln!("rclone não encontrado: teste pulado");
+            return None;
+        }
+        let sufixo = if *modo == Modo::ParaNuvem {
+            "sobe"
+        } else {
+            "desce"
+        };
+        let nome = format!("bk{nome}{sufixo}");
+        let raiz = pasta_temporaria(&nome);
+        let (base, local) = (raiz.join("base"), raiz.join("local"));
+        let nuvem = base.join("nuvem");
+        fs::create_dir_all(&nuvem).unwrap();
+        fs::create_dir_all(&local).unwrap();
+        let conta = conta_de_teste(&nome, &base);
+        let state = AppState::load(raiz.join("dados"));
+        let limpeza = LimpezaDoCache::preparar(&state, &raiz).await;
+        let mut perfil = perfil_real("p", &conta, &local);
+        perfil.modo = modo.clone();
+        perfil.last_sync = None;
+        state.profiles.lock().await.push(perfil);
+        Some(Self {
+            raiz,
+            base,
+            nuvem,
+            local,
+            modo: modo.clone(),
+            state,
+            _limpeza: limpeza,
+        })
+    }
+
+    fn origem(&self) -> &Path {
+        if self.modo == Modo::ParaNuvem {
+            &self.local
+        } else {
+            &self.nuvem
+        }
+    }
+
+    fn destino(&self) -> &Path {
+        if self.modo == Modo::ParaNuvem {
+            &self.nuvem
+        } else {
+            &self.local
+        }
+    }
+
+    fn lixeira(&self) -> PathBuf {
+        if self.modo == Modo::ParaNuvem {
+            self.base.join(".brisasync-lixeira/p")
+        } else {
+            self.state.dir.join("lixeira/p")
+        }
+    }
+
+    /// Todos os conteúdos guardados na lixeira.
+    fn na_lixeira(&self) -> Vec<Vec<u8>> {
+        arvore(&self.lixeira()).into_values().collect()
+    }
+
+    fn tem_marca(&self) -> bool {
+        ler_marca(&self.state.dir, "p").unwrap().is_some()
+    }
+
+    async fn erro(&self) -> (Option<String>, Option<String>) {
+        let p = self.state.profiles.lock().await[0].clone();
+        (p.last_error, p.last_error_code)
+    }
+
+    /// Do pedido à conclusão, como o monitor. `Err` = a rodada não começou.
+    async fn rodar(&self) -> Result<(), crate::error::AppError> {
+        start_profile(&self.state, "p", false).await?;
+        self.concluir().await;
+        Ok(())
+    }
+
+    async fn concluir(&self) {
+        concluir(&self.state).await;
+    }
+
+    async fn lento(&self, taxa: &str) {
+        let mut ajustes = self.state.settings.lock().await;
+        ajustes.bandwidth_up = taxa.into();
+        ajustes.bandwidth_down = taxa.into();
+    }
+
+    /// Começa uma rodada lenta e espera ela já ter tirado e trocado arquivos.
+    async fn comecar_devagar(&self) {
+        self.lento("3M").await;
+        start_profile(&self.state, "p", false)
+            .await
+            .expect("rodada");
+        for _ in 0..200 {
+            if walk(&self.lixeira()).len() >= 4 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(self.tem_marca(), "a marca é gravada antes de disparar");
+        self.lento("").await;
+    }
+
+    async fn encerrar(self) {
+        self.state.rclone.stop().await;
+        let _ = fs::remove_dir_all(&self.raiz);
+    }
+}
+
+/// O que o monitor faz a cada tique, até não sobrar rodada.
+async fn concluir(state: &AppState) {
+    for _ in 0..1200 {
+        let pendentes = state.pending_jobs().await;
+        if pendentes.is_empty() {
+            return;
+        }
+        for (id, record) in pendentes {
+            if !monitor::aplicar_se_terminou(state, id, record.geracao).await {
+                monitor::ler_tarefa(state, id, record.geracao).await;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("a rodada não terminou");
+}
+
+#[cfg(unix)]
+async fn matar_o_motor(state: &AppState) {
+    let pid = state.rclone.pid().await.expect("motor vivo");
+    let _ = std::process::Command::new("kill")
+        .args(["-9", &pid.to_string()])
+        .status();
+    while state.rclone.is_running().await {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    for (id, record) in state.pending_jobs().await {
+        if state.concluir_se_pendente(id, record.geracao).await {
+            monitor::desfecho_de_orfao(state, &record).await;
+        }
+    }
+}
+
+fn mudancas(entrada: &crate::models::ActivityEntry) -> usize {
+    entrada.files.len() + entrada.files_omitted.values().sum::<u32>() as usize
+}
+
+#[tokio::test]
+async fn copia_guarda_o_que_troca_e_nunca_apaga() {
+    for modo in &MODOS {
+        let Some(c) = Cena::nova("copia", modo).await else {
+            return;
+        };
+        c.state.settings.lock().await.ignore_rules = vec!["*.tmp".into()];
+        c.state.profiles.lock().await[0].excluded_folders = vec!["Fora".into()];
+        let (o, d) = (c.origem(), c.destino());
+        escrever_em(o, "sub/é - novo {1} 🌊.txt", b"novo", 50);
+        escrever_em(o, "mudou.txt", b"v2", 50);
+        escrever_em(d, "mudou.txt", b"v1", 90);
+        escrever_em(o, "editado-la.txt", b"origem", 90);
+        escrever_em(d, "editado-la.txt", b"mexido no destino", 10);
+        escrever_em(d, "so-do-destino.txt", b"meu", 90);
+        escrever_em(o, "so-a-data.txt", b"igual", 50);
+        escrever_em(d, "so-a-data.txt", b"igual", 90);
+        escrever_em(o, "ignorado.tmp", b"x", 50);
+        escrever_em(o, "Fora/x.txt", b"x", 50);
+        let origem = arvore(o);
+        c.rodar().await.unwrap();
+
+        assert_eq!(arvore(o), origem, "a origem mudou");
+        let copiado = arvore(d);
+        assert_eq!(copiado["sub/é - novo {1} 🌊.txt"], b"novo");
+        assert_eq!(copiado["mudou.txt"], b"v2");
+        assert_eq!(copiado["editado-la.txt"], b"origem");
+        assert_eq!(copiado["so-do-destino.txt"], b"meu");
+        assert_eq!(copiado.len(), 5, "{:?}", copiado.keys());
+        let mut guardados = c.na_lixeira();
+        guardados.sort();
+        assert_eq!(guardados, [b"mexido no destino".to_vec(), b"v1".to_vec()]);
+        assert!(!c.tem_marca(), "rodada limpa tira a marca");
+        let perfil = c.state.profiles.lock().await[0].clone();
+        assert!(perfil.last_sync.is_some() && perfil.last_error.is_none());
+        assert!(!perfil.resync_needed && !perfil.deletes_blocked);
+        let feito = c.state.activity.lock().await[0].clone();
+        assert_eq!(mudancas(&feito), 3, "{feito:?}");
+        let acao = if *modo == Modo::ParaNuvem {
+            "sent"
+        } else {
+            "received"
+        };
+        assert!(feito.files.iter().all(|f| f.action == acao), "{feito:?}");
+
+        // Sem mudança, a automática não copia nem aparece na atividade.
+        let linhas = c.state.activity.lock().await.len();
+        start_profile_auto(&c.state, "p").await.unwrap();
+        c.concluir().await;
+        assert_eq!(c.state.activity.lock().await.len(), linhas);
+        assert_eq!(c.na_lixeira().len(), 2);
+
+        // Apagado na origem continua no destino; trocado de novo no mesmo dia,
+        // a lixeira guarda todas as versões.
+        fs::remove_file(o.join("sub/é - novo {1} 🌊.txt")).unwrap();
+        for (versao, idade) in [(b"v3", 40), (b"v4", 30)] {
+            escrever_em(o, "mudou.txt", versao, idade);
+            c.rodar().await.unwrap();
+        }
+        assert_eq!(arvore(d)["sub/é - novo {1} 🌊.txt"], b"novo");
+        for versao in [b"v1", b"v2", b"v3"] {
+            assert!(c.na_lixeira().contains(&versao.to_vec()));
+        }
+        assert!(!c.state.dir.join("listas").exists(), "sem listas de bisync");
+        c.encerrar().await;
+    }
+}
+
+#[tokio::test]
+async fn origem_vazia_ou_ausente_e_erro_e_nada_muda() {
+    for modo in &MODOS {
+        let Some(c) = Cena::nova("origem", modo).await else {
+            return;
+        };
+        escrever_em(c.origem(), "a.txt", b"a", 50);
+        c.rodar().await.unwrap();
+        fs::remove_file(c.origem().join("a.txt")).unwrap();
+        let erro = c.rodar().await.unwrap_err();
+        assert_eq!(erro.code.as_deref(), Some(ORIGEM_VAZIA), "{erro}");
+        assert_eq!(arvore(c.destino()).len(), 1);
+        // Escolha da pessoa: roda, e ainda assim nada some.
+        start_profile(&c.state, "p", true).await.unwrap();
+        c.concluir().await;
+        assert_eq!(arvore(c.destino()).len(), 1);
+        assert_eq!(c.erro().await, (None, None));
+
+        fs::remove_dir(c.origem()).unwrap();
+        for resync in [false, true] {
+            let r = start_profile(&c.state, "p", resync).await;
+            c.concluir().await;
+            assert!(r.is_err() || c.erro().await.0.is_some(), "{modo:?}");
+            assert!(!c.origem().exists(), "{modo:?}: a origem foi criada");
+            assert_eq!(arvore(c.destino()).len(), 1);
+            assert!(c.state.vez_da_rodada.try_lock().is_ok());
+        }
+        assert!(c.state.pastas_em_andamento().await.is_empty());
+        c.encerrar().await;
+    }
+}
+
+/// Disco externo desmontado no destino: nem a pasta é criada, nem a que ficou
+/// vazia no lugar dele enche o disco do sistema.
+#[tokio::test]
+async fn pasta_do_computador_ausente_nao_e_criada() {
+    let Some(c) = Cena::nova("disco", &Modo::DaNuvem).await else {
+        return;
+    };
+    escrever_em(c.origem(), "a.txt", b"a", 50);
+    // Também na primeira rodada: a pasta é criada só no cadastro.
+    fs::remove_dir(&c.local).unwrap();
+    assert!(c.rodar().await.is_err());
+    assert!(!c.local.exists());
+    fs::create_dir(&c.local).unwrap();
+    c.rodar().await.unwrap();
+
+    fs::rename(&c.local, c.raiz.join("desmontado")).unwrap();
+    assert!(c.rodar().await.is_err());
+    assert!(!c.local.exists());
+    fs::create_dir(&c.local).unwrap();
+    assert!(c.rodar().await.is_err());
+    assert!(walk(&c.local).is_empty());
+    start_profile(&c.state, "p", true).await.unwrap();
+    c.concluir().await;
+    assert_eq!(arvore(&c.local).len(), 1);
+    c.encerrar().await;
+}
+
+#[tokio::test]
+async fn trezentos_novos_tem_o_total_certo() {
+    for modo in &MODOS {
+        let Some(c) = Cena::nova("trezentos", modo).await else {
+            return;
+        };
+        for i in 0..300 {
+            escrever(c.origem(), &format!("d{}/f{i}.txt", i % 7), "x");
+        }
+        c.rodar().await.unwrap();
+        let feito = c.state.activity.lock().await[0].clone();
+        assert_eq!(mudancas(&feito), 300);
+        assert!(!feito.files.is_empty() && feito.files.len() <= 80);
+        c.encerrar().await;
+    }
+}
+
+/// Muitos iguais empurram o nome para fora da memória do motor: a contagem fica.
+#[tokio::test]
+async fn sem_o_nome_a_atividade_mostra_a_contagem() {
+    let Some(c) = Cena::nova("contagem", &Modo::ParaNuvem).await else {
+        return;
+    };
+    for i in 0..1500 {
+        escrever(&c.local, &format!("d{}/f{i}.txt", i % 9), "x");
+    }
+    c.rodar().await.unwrap();
+    for i in 0..10 {
+        escrever(&c.local, &format!("d{}/novo{i}.txt", i % 9), "n");
+    }
+    c.rodar().await.unwrap();
+    let feito = c.state.activity.lock().await[0].clone();
+    assert_eq!(mudancas(&feito), 10, "{feito:?}");
+    assert!(feito.files.iter().all(|f| f.name.contains("novo")));
+    c.encerrar().await;
+}
+
+#[tokio::test]
+async fn backup_e_dois_sentidos_vao_em_fila() {
+    let Some(c) = Cena::nova("fila", &Modo::ParaNuvem).await else {
+        return;
+    };
+    let outra = c.raiz.join("outra");
+    escrever(&outra, "o.txt", "outra");
+    let mut perfil = c.state.profiles.lock().await[0].clone();
+    perfil.id = "q".into();
+    perfil.modo = Modo::DoisSentidos;
+    perfil.resync_needed = true;
+    perfil.remote_path = "outra-nuvem".into();
+    perfil.local_path = outra.to_string_lossy().into();
+    c.state.profiles.lock().await.push(perfil);
+    for i in 0..30 {
+        escrever(&c.local, &format!("f{i}.txt"), "x");
+    }
+    let vigia = async {
+        for _ in 0..1200 {
+            let ativas = c.state.pending_jobs().await;
+            assert!(ativas.len() <= 1, "duas rodadas ao mesmo tempo");
+            concluir(&c.state).await;
+            let feitas = c.state.activity.lock().await.len();
+            if feitas >= 2 && c.state.pastas_em_andamento().await.is_empty() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("a fila parou");
+    };
+    let (a, b, ()) = tokio::join!(
+        start_profile_auto(&c.state, "p"),
+        start_profile_auto(&c.state, "q"),
+        vigia
+    );
+    a.unwrap();
+    b.unwrap();
+    let atividade = c.state.activity.lock().await.clone();
+    let de = |id: &str| {
+        atividade
+            .iter()
+            .filter(|e| e.profile.as_deref() == Some(id))
+            .map(mudancas)
+            .max()
+    };
+    assert_eq!((de("p"), de("q")), (Some(30), Some(1)));
+    assert!(c.base.join("outra-nuvem/o.txt").is_file());
+    c.encerrar().await;
+}
+
+/// Estado de dois sentidos numa pasta de backup (arquivo mexido, versão antiga
+/// do cadastro) não a prende, e a confirmação de exclusões é uma rodada comum.
+#[tokio::test]
+async fn estados_do_bisync_nao_prendem_o_backup() {
+    for modo in &MODOS {
+        let Some(c) = Cena::nova("estados", modo).await else {
+            return;
+        };
+        escrever_em(c.origem(), "a.txt", b"a", 50);
+        {
+            let mut perfis = c.state.profiles.lock().await;
+            perfis[0].resync_needed = true;
+            perfis[0].deletes_blocked = true;
+            perfis[0].last_error_code = Some("ressincronizar".into());
+        }
+        start_profile_confirmando_exclusoes(&c.state, "p")
+            .await
+            .unwrap();
+        c.concluir().await;
+        let p = c.state.profiles.lock().await[0].clone();
+        assert!(!p.resync_needed && !p.deletes_blocked && p.last_sync.is_some());
+        assert_eq!(p.itens_na_ultima_rodada, None);
+        assert_eq!(arvore(c.destino()).len(), 1);
+        c.encerrar().await;
+    }
+}
+
+#[tokio::test]
+async fn previa_conta_e_nao_muda_nada() {
+    for modo in &MODOS {
+        let Some(c) = Cena::nova("previa", modo).await else {
+            return;
+        };
+        for i in 0..150 {
+            escrever_em(c.origem(), &format!("n{i}.txt"), b"abc", 50);
+        }
+        escrever_em(c.origem(), "mudou.txt", b"v2", 50);
+        escrever_em(c.destino(), "mudou.txt", b"v1", 90);
+        escrever_em(c.destino(), "so-la.txt", b"x", 90);
+        let (o, d) = (arvore(c.origem()), arvore(c.destino()));
+        let previa = prever(&c.state, "p").await.unwrap();
+        let (cheio, vazio) = if *modo == Modo::ParaNuvem {
+            (&previa.enviar, &previa.baixar)
+        } else {
+            (&previa.baixar, &previa.enviar)
+        };
+        // Com uma troca no meio, o motor não diz o tamanho certo.
+        assert_eq!((cheio.quantos, cheio.bytes), (151, None));
+        assert!(!cheio.nomes.is_empty() && cheio.nomes.len() <= 80);
+        assert_eq!(vazio.quantos, 0);
+        assert_eq!(
+            previa.apagar_aqui.quantos + previa.apagar_na_nuvem.quantos,
+            0
+        );
+        assert!(!previa.ressincroniza && previa.barrada.is_none() && !previa.parcial);
+        assert_eq!((arvore(c.origem()), arvore(c.destino())), (o, d));
+        assert!(c.na_lixeira().is_empty() && !c.tem_marca());
+        assert!(c.state.activity.lock().await.is_empty());
+        assert_eq!(c.state.profiles.lock().await[0].last_sync, None);
+        // A simulação não vaza para a rodada.
+        c.rodar().await.unwrap();
+        assert_eq!(arvore(c.destino()).len(), 152);
+        escrever_em(c.origem(), "mais.txt", b"abcde", 40);
+        let previa = prever(&c.state, "p").await.unwrap();
+        let cheio = if *modo == Modo::ParaNuvem {
+            previa.enviar
+        } else {
+            previa.baixar
+        };
+        assert_eq!((cheio.quantos, cheio.bytes), (1, Some(5)));
+        c.encerrar().await;
+    }
+}
+
+/// A prévia não cria a pasta que falta do lado da nuvem e pode ser cancelada.
+#[tokio::test]
+async fn previa_sem_a_pasta_da_nuvem_nao_a_cria() {
+    let Some(c) = Cena::nova("previafalta", &Modo::ParaNuvem).await else {
+        return;
+    };
+    escrever_em(&c.local, "a.txt", b"abc", 50);
+    fs::remove_dir(&c.nuvem).unwrap();
+    assert_eq!(prever(&c.state, "p").await.unwrap().enviar.quantos, 1);
+    assert!(!c.nuvem.exists());
+    c.encerrar().await;
+}
+
+/// Doze arquivos de 1 MB, todos mudados na origem.
+async fn doze_mudados(c: &Cena) -> Arvore {
+    mudados(c, 12)
+}
+
+fn mudados(c: &Cena, quantos: usize) -> Arvore {
+    for i in 0..quantos {
+        escrever_em(c.origem(), &format!("g{i:02}.bin"), &vec![b'N'; MB], 50);
+        escrever_em(c.destino(), &format!("g{i:02}.bin"), &vec![b'V'; MB], 90);
+    }
+    arvore(c.destino())
+}
+
+/// Nada do que estava no destino pode faltar.
+fn conferir_volta(c: &Cena, antes: &Arvore) {
+    let agora = arvore(c.destino());
+    for nome in antes.keys() {
+        let volta = agora.get(nome).unwrap_or_else(|| panic!("falta {nome}"));
+        assert!(volta == &vec![b'N'; MB] || volta == &antes[nome], "{nome}");
+    }
+}
+
+#[tokio::test]
+async fn parada_no_meio_devolve_o_que_saiu() {
+    for modo in &MODOS {
+        let Some(c) = Cena::nova("parada", modo).await else {
+            return;
+        };
+        let antes = mudados(&c, 40);
+        let origem = arvore(c.origem());
+        c.comecar_devagar().await;
+        assert_eq!(stop_profile_jobs(&c.state, "p").await, 0);
+        assert!(c.tem_marca());
+        let faltavam = antes
+            .keys()
+            .filter(|nome| !c.destino().join(nome).exists())
+            .count();
+        assert!(faltavam > 0, "a parada não pegou o meio da troca");
+        // Só parte das antigas saiu (`MaxBacklog`).
+        let sairam = c.na_lixeira().len();
+        assert!(
+            sairam < 40,
+            "todas as versões antigas saíram antes das novas"
+        );
+
+        // Pausado: fica para depois.
+        c.state.paused.store(true, Ordering::SeqCst);
+        devolver_em_segundo_plano(&c.state).await;
+        assert!(c.tem_marca());
+        c.state.paused.store(false, Ordering::SeqCst);
+
+        assert!(devolver_em_segundo_plano(&c.state).await);
+        assert!(!c.tem_marca());
+        conferir_volta(&c, &antes);
+        assert_eq!(c.na_lixeira().len(), sairam, "é cópia: nada sai da lixeira");
+        assert!(c.state.pastas_em_andamento().await.is_empty());
+        c.rodar().await.unwrap();
+        assert_eq!(arvore(c.destino()), origem);
+        assert_eq!(arvore(c.origem()), origem);
+        // O que a rodada parada copiou também foi contado.
+        let feito = c.state.activity.lock().await[0].clone();
+        assert!(mudancas(&feito) >= 40, "{feito:?}");
+        c.encerrar().await;
+    }
+}
+
+/// Com o motor morto, a devolução fica para a rodada seguinte; mesmo que a origem
+/// não tenha mais os arquivos, eles voltam ao destino.
+#[cfg(unix)]
+#[tokio::test]
+async fn motor_morto_e_origem_apagada_devolvem_na_rodada_seguinte() {
+    for modo in &MODOS {
+        let Some(c) = Cena::nova("morto", modo).await else {
+            return;
+        };
+        let antes = doze_mudados(&c).await;
+        c.comecar_devagar().await;
+        matar_o_motor(&c.state).await;
+        assert!(c.tem_marca());
+        assert_eq!(c.erro().await.1.as_deref(), Some("motor_parou"));
+        for nome in antes.keys() {
+            fs::remove_file(c.origem().join(nome)).unwrap();
+        }
+        escrever_em(c.origem(), "outro.txt", b"outro", 50);
+        // App reaberto: só o disco lembra.
+        let reaberto = AppState::load(c.state.dir.clone());
+        *reaberto.profiles.lock().await = c.state.profiles.lock().await.clone();
+        start_profile(&reaberto, "p", false).await.unwrap();
+        concluir(&reaberto).await;
+        assert!(!c.tem_marca());
+        conferir_volta(&c, &antes);
+        assert_eq!(arvore(c.destino())["outro.txt"], b"outro");
+        reaberto.rclone.stop().await;
+        c.encerrar().await;
+    }
+}
+
+/// Pausar no meio da devolução a interrompe na hora; ela recomeça depois.
+#[tokio::test]
+async fn pausa_no_meio_da_devolucao_nao_perde_a_marca() {
+    let Some(c) = Cena::nova("pausadev", &Modo::ParaNuvem).await else {
+        return;
+    };
+    let antes = mudados(&c, 40);
+    c.comecar_devagar().await;
+    stop_profile_jobs(&c.state, "p").await;
+    // O motor segue no limite de velocidade da rodada.
+    let pausar = async {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        c.state.paused.store(true, Ordering::SeqCst);
+        std::time::Instant::now()
+    };
+    let (_, pausou_em) = tokio::join!(devolver_em_segundo_plano(&c.state), pausar);
+    assert!(pausou_em.elapsed() < Duration::from_secs(5));
+    assert!(c.tem_marca(), "a devolução terminou antes da pausa");
+    assert!(c.state.vez_da_rodada.try_lock().is_ok());
+    assert!(c.state.pastas_em_andamento().await.is_empty());
+    assert_eq!(c.erro().await, (None, None), "pausa não é erro");
+    c.state.paused.store(false, Ordering::SeqCst);
+    assert!(devolver_em_segundo_plano(&c.state).await);
+    conferir_volta(&c, &antes);
+    c.encerrar().await;
+}
+
+#[tokio::test]
+async fn origem_alterada_durante_a_copia_devolve_a_antiga() {
+    for modo in &MODOS {
+        let Some(c) = Cena::nova("alterada", modo).await else {
+            return;
+        };
+        escrever_em(c.origem(), "muda.bin", &vec![b'N'; 6 * MB], 50);
+        escrever_em(c.destino(), "muda.bin", &vec![b'V'; 6 * MB], 90);
+        c.lento("3M").await;
+        start_profile(&c.state, "p", false).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        use std::io::Write;
+        let mut arquivo = fs::File::options()
+            .append(true)
+            .open(c.origem().join("muda.bin"))
+            .unwrap();
+        arquivo.write_all(b"mais").unwrap();
+        drop(arquivo);
+        c.lento("").await;
+        c.concluir().await;
+        assert!(c.erro().await.0.is_some(), "a rodada não terminou limpa");
+        assert!(c.tem_marca() && !c.destino().join("muda.bin").exists());
+        assert!(devolver_em_segundo_plano(&c.state).await);
+        assert_eq!(arvore(c.destino())["muda.bin"], vec![b'V'; 6 * MB]);
+        c.rodar().await.unwrap();
+        assert_eq!(arvore(c.destino()), arvore(c.origem()));
+        assert_eq!(c.erro().await, (None, None));
+        c.encerrar().await;
+    }
+}
+
+#[tokio::test]
+async fn devolucao_nao_passa_por_cima_do_que_ja_esta_la() {
+    for modo in &MODOS {
+        let Some(c) = Cena::nova("nolugar", modo).await else {
+            return;
+        };
+        let antes = doze_mudados(&c).await;
+        c.comecar_devagar().await;
+        stop_profile_jobs(&c.state, "p").await;
+        let falta = antes
+            .keys()
+            .find(|nome| !c.destino().join(nome).exists())
+            .unwrap()
+            .clone();
+        escrever_em(c.destino(), &falta, b"feito agora", 200);
+        assert!(devolver_em_segundo_plano(&c.state).await);
+        let agora = arvore(c.destino());
+        assert_eq!(agora[&falta], b"feito agora");
+        assert_eq!(agora.len(), 12);
+        c.encerrar().await;
+    }
+}
+
+#[tokio::test]
+async fn devolucao_que_falha_mantem_a_marca_e_barra_a_rodada() {
+    for modo in &MODOS {
+        let Some(c) = Cena::nova("falha", modo).await else {
+            return;
+        };
+        let antes = doze_mudados(&c).await;
+        c.comecar_devagar().await;
+        stop_profile_jobs(&c.state, "p").await;
+        let guardado = c.raiz.join("fora");
+        fs::rename(c.destino(), &guardado).unwrap();
+        // Na nuvem, um arquivo no lugar da pasta; no computador, o disco saiu.
+        if *modo == Modo::ParaNuvem {
+            fs::write(c.destino(), b"arquivo").unwrap();
+        }
+        let na_lixeira = c.na_lixeira().len();
+        devolver_em_segundo_plano(&c.state).await;
+        assert!(c.tem_marca());
+        assert!(c.erro().await.0.is_some(), "a pasta mostra o erro");
+        let erro = c.rodar().await.unwrap_err();
+        assert!(c.tem_marca(), "{erro}");
+        assert!(c.state.pending_jobs().await.is_empty(), "a rodada começou");
+        assert_eq!(c.na_lixeira().len(), na_lixeira);
+        assert!(c.state.vez_da_rodada.try_lock().is_ok());
+
+        if *modo == Modo::ParaNuvem {
+            fs::remove_file(c.destino()).unwrap();
+        }
+        fs::rename(&guardado, c.destino()).unwrap();
+        c.rodar().await.unwrap();
+        assert!(!c.tem_marca());
+        conferir_volta(&c, &antes);
+        assert_eq!(c.erro().await, (None, None));
+        c.encerrar().await;
+    }
+}
+
+/// Marca que não se deixa ler: não dá para saber o que falta, então não roda.
+#[tokio::test]
+async fn marca_ilegivel_barra_a_rodada_com_erro() {
+    let Some(c) = Cena::nova("ilegivel", &Modo::ParaNuvem).await else {
+        return;
+    };
+    escrever_em(&c.local, "a.txt", b"a", 50);
+    escrever(&c.state.dir, "devolucoes/p.json", "lixo");
+    assert!(c.rodar().await.is_err());
+    assert!(walk(&c.nuvem).is_empty());
+    c.encerrar().await;
+}
+
+/// Removida com marca pendente: devolve antes; se não der, avisa.
+#[tokio::test]
+async fn remover_a_pasta_devolve_ou_avisa() {
+    for modo in &MODOS {
+        for da_certo in [true, false] {
+            let Some(c) = Cena::nova("remover", modo).await else {
+                return;
+            };
+            let antes = doze_mudados(&c).await;
+            c.comecar_devagar().await;
+            stop_profile_jobs(&c.state, "p").await;
+            if !da_certo {
+                fs::rename(c.destino(), c.raiz.join("fora")).unwrap();
+                if *modo == Modo::ParaNuvem {
+                    fs::write(c.destino(), b"arquivo").unwrap();
+                }
+            }
+            c.state.activity.lock().await.clear();
+            devolver_ou_avisar(&c.state, "p").await;
+            assert!(!c.tem_marca(), "a pasta vai sumir: nada a lembrar");
+            if da_certo {
+                conferir_volta(&c, &antes);
+            } else {
+                let aviso = c.state.activity.lock().await[0].clone();
+                assert_eq!(aviso.kind, "error");
+                assert!(aviso.detail.contains("lixeira"), "{aviso:?}");
+            }
+            c.encerrar().await;
+        }
+    }
+}
+
+/// Rodada que o motor não confirmou e o app não registrou, ainda copiando: a
+/// seguinte a para antes de devolver.
+#[tokio::test]
+async fn rodada_sem_registro_e_parada_antes_da_devolucao() {
+    let Some(c) = Cena::nova("incerta", &Modo::ParaNuvem).await else {
+        return;
+    };
+    let antes = mudados(&c, 40);
+    c.comecar_devagar().await;
+    c.state.jobs.lock().await.clear();
+    let copias = || async {
+        let lista = c
+            .state
+            .rclone
+            .call("job/list", serde_json::json!({}), Duration::from_secs(5));
+        lista.await.unwrap()["runningIds"].as_array().unwrap().len()
+    };
+    // A própria consulta conta como uma.
+    assert_eq!(copias().await, 2);
+    assert!(devolver_em_segundo_plano(&c.state).await);
+    assert_eq!(copias().await, 1);
+    assert!(!c.tem_marca());
+    conferir_volta(&c, &antes);
+    c.encerrar().await;
+}
+
+/// Mudou o destino com a devolução pendente: o antigo é que recebe de volta e,
+/// se ele não existe mais, a pasta não fica presa nele.
+#[tokio::test]
+async fn destino_trocado_recebe_de_volta_ou_avisa() {
+    for existe in [true, false] {
+        let Some(c) = Cena::nova("trocado", &Modo::DaNuvem).await else {
+            return;
+        };
+        let antes = doze_mudados(&c).await;
+        c.comecar_devagar().await;
+        stop_profile_jobs(&c.state, "p").await;
+        let novo = c.raiz.join("novo-local");
+        fs::create_dir(&novo).unwrap();
+        c.state.profiles.lock().await[0].local_path = novo.to_string_lossy().into();
+        c.state.profiles.lock().await[0].last_sync = None;
+        if !existe {
+            fs::remove_dir_all(&c.local).unwrap();
+        }
+        c.rodar().await.unwrap();
+        assert!(!c.tem_marca());
+        assert_eq!(walk(&novo).len(), 12);
+        if existe {
+            conferir_volta(&c, &antes);
+        } else {
+            assert!(!c.local.exists());
+            let atividade = c.state.activity.lock().await.clone();
+            assert!(atividade.iter().any(|e| e.detail.contains("lixeira")));
+        }
+        c.encerrar().await;
+    }
+}
+
+/// Sem lixeira não há troca: a rodada falha e o destino fica como estava.
+#[tokio::test]
+async fn sem_lixeira_nada_e_trocado() {
+    for modo in &MODOS {
+        let Some(c) = Cena::nova("semlixo", modo).await else {
+            return;
+        };
+        escrever_em(c.origem(), "a.txt", b"nova", 50);
+        escrever_em(c.destino(), "a.txt", b"velha", 90);
+        fs::create_dir_all(&c.state.dir).unwrap();
+        let no_lugar = c.lixeira().parent().unwrap().to_path_buf();
+        fs::write(&no_lugar, b"arquivo no lugar da lixeira").unwrap();
+        let r = c.rodar().await;
+        assert!(r.is_err() || c.erro().await.0.is_some(), "{modo:?}");
+        assert_eq!(arvore(c.destino())["a.txt"], b"velha");
+        c.encerrar().await;
+    }
+}
+
+/// Drive: `Docs` e `docs` são duas pastas. OneDrive: a mesma, e a rodada recusa.
+#[tokio::test]
+async fn sobreposicao_que_depende_do_provedor_e_conferida_na_rodada() {
+    let Some(c) = Cena::nova("provedor", &Modo::ParaNuvem).await else {
+        return;
+    };
+    escrever_em(&c.local, "a.txt", b"a", 50);
+    let conta = {
+        let mut perfis = c.state.profiles.lock().await;
+        let mut outra = perfis[0].clone();
+        outra.id = "outra".into();
+        outra.modo = Modo::DoisSentidos;
+        outra.remote_path = "NUVEM".into();
+        outra.local_path = c.raiz.join("outra-local").to_string_lossy().into();
+        perfis.push(outra);
+        perfis[0].account.clone()
+    };
+    let provedor = |nome: &'static str| {
+        let (state, conta) = (&c.state, conta.clone());
+        async move { state.provedores.lock().await.insert(conta, nome.into()) }
+    };
+    provedor("onedrive").await;
+    assert!(c.rodar().await.is_err());
+    assert!(walk(&c.nuvem).is_empty());
+    provedor("drive").await;
+    c.rodar().await.unwrap();
+    assert_eq!(walk(&c.nuvem).len(), 1);
+    c.encerrar().await;
+}
+
+/// Lista, limpeza de 30 dias e "Esvaziar", nas duas lixeiras.
+#[tokio::test]
+async fn lixeira_da_rodada_aparece_sem_ela_e_a_pendente_nao_sai() {
+    const TRINTA_E_UM_DIAS: u64 = 31 * 86_400_000;
+    let depois = || super::now_ms() + TRINTA_E_UM_DIAS;
+    // No computador.
+    let Some(c) = Cena::nova("lista", &Modo::DaNuvem).await else {
+        return;
+    };
+    escrever_em(&c.nuvem, "sub/a.txt", b"v2", 50);
+    escrever_em(&c.local, "sub/a.txt", b"v1", 90);
+    c.rodar().await.unwrap();
+    escrever_em(&c.nuvem, "sub/a.txt", b"v3", 40);
+    c.rodar().await.unwrap();
+    // Pasta de dois sentidos: como sempre.
+    escrever(&c.state.dir, "lixeira/dois/sub/b.txt", "b");
+    let itens = varrer_lixeira(&c.state.dir, super::now_ms());
+    let mut vistos: Vec<_> = itens
+        .iter()
+        .map(|i| (i.relative_path.as_str(), i.name.as_str()))
+        .collect();
+    vistos.sort();
+    assert_eq!(
+        vistos,
+        [
+            ("dois/sub/b.txt", "b.txt"),
+            ("p/sub/a.txt", "a.txt"),
+            ("p/sub/a.txt", "a.txt")
+        ]
+    );
+    let v1 = itens.iter().find(|i| {
+        i.profile_id.as_deref() == Some("p")
+            && fs::read(c.state.dir.join("lixeira").join(&i.id)).unwrap() == b"v1"
+    });
+    let destino = c.raiz.join("restaurados");
+    fs::create_dir(&destino).unwrap();
+    let voltou = super::files::restaurar_item(
+        &c.state,
+        v1.unwrap().id.clone(),
+        destino.to_string_lossy().into(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(fs::read(&voltou).unwrap(), b"v1");
+    assert!(voltou.ends_with("a.txt"));
+
+    for i in 0..12 {
+        escrever_em(&c.nuvem, &format!("g{i:02}.bin"), &vec![b'N'; MB], 50);
+        escrever_em(&c.local, &format!("g{i:02}.bin"), &vec![b'V'; MB], 90);
+    }
+    c.comecar_devagar().await;
+    stop_profile_jobs(&c.state, "p").await;
+    let pendentes = c.na_lixeira().len();
+    let erro = esvaziar_lixeira_local(&c.state).await;
+    assert!(erro.is_err(), "ficou o que ainda vai voltar");
+    assert_eq!(c.na_lixeira().len(), pendentes);
+    assert!(!c.state.dir.join("lixeira/dois").exists());
+    varrer_lixeira(&c.state.dir, super::now_ms());
+    varrer_lixeira(&c.state.dir, depois());
+    // Saiu só o que não é da rodada pendente (o v2 da rodada limpa).
+    assert_eq!(c.na_lixeira().len(), pendentes - 1);
+    assert!(devolver_em_segundo_plano(&c.state).await);
+    varrer_lixeira(&c.state.dir, depois());
+    assert!(c.na_lixeira().is_empty());
+    c.encerrar().await;
+
+    // Na nuvem.
+    let Some(c) = Cena::nova("listan", &Modo::ParaNuvem).await else {
+        return;
+    };
+    doze_mudados(&c).await;
+    c.comecar_devagar().await;
+    stop_profile_jobs(&c.state, "p").await;
+    let conta = c.state.profiles.lock().await[0].account.clone();
+    let hoje = dia_da_lixeira(super::now_ms());
+    let velho = c.lixeira().join("2020-01-01");
+    fs::rename(c.lixeira().join(&hoje), &velho).unwrap();
+    escrever(&c.lixeira(), "2020-01-02/x.txt", "sem marca");
+    let marca = c.state.dir.join("devolucoes/p.json");
+    let texto = fs::read_to_string(&marca).unwrap();
+    fs::write(&marca, texto.replace(&hoje, "2020-01-01")).unwrap();
+    podar_lixeiras_da_conta(&c.state, &conta, "alias").await;
+    assert!(velho.is_dir(), "a poda apagou o que ainda vai voltar");
+    assert!(!c.lixeira().join("2020-01-02").exists());
+    let r = esvaziar_lixeira_da_nuvem(&c.state, &conta, "alias")
+        .await
+        .unwrap();
+    assert!(r.adiado && velho.is_dir());
+    assert!(devolver_em_segundo_plano(&c.state).await);
+    podar_lixeiras_da_conta(&c.state, &conta, "alias").await;
+    assert!(!velho.exists());
+    c.encerrar().await;
+}
+
+/// `..path1` numa pasta de backup é um arquivo da pessoa, não um conflito, e
+/// restaurar dentro dela não mexe em lista nenhuma.
+#[tokio::test]
+async fn conflitos_e_restauracao_ignoram_o_bisync_no_backup() {
+    let Some(c) = Cena::nova("conflito", &Modo::DaNuvem).await else {
+        return;
+    };
+    for nome in ["nota.txt..path1", "nota.txt..path2"] {
+        escrever_em(&c.nuvem, nome, b"x", 50);
+    }
+    escrever_em(&c.nuvem, "a.txt", b"v2", 50);
+    escrever_em(&c.local, "a.txt", b"v1", 90);
+    c.rodar().await.unwrap();
+    assert!(super::files::scan_conflicts_inner(&c.state)
+        .await
+        .is_empty());
+    c.state.profiles.lock().await[0].modo = Modo::DoisSentidos;
+    assert_eq!(super::files::scan_conflicts_inner(&c.state).await.len(), 1);
+    c.state.profiles.lock().await[0].modo = Modo::DaNuvem;
+
+    let item = varrer_lixeira(&c.state.dir, super::now_ms())[0].id.clone();
+    let dentro = c.local.to_string_lossy().to_string();
+    super::files::restaurar_item(&c.state, item, dentro)
+        .await
+        .unwrap();
+    assert!(!c.state.profiles.lock().await[0].resync_needed);
+    assert!(!c.state.dir.join("listas").exists());
+    c.encerrar().await;
+}
+
+#[cfg(unix)]
+/// O que há no destino, menos o pedaço que um motor morto deixa e que a cópia
+/// seguinte do mesmo arquivo reaproveita.
+fn inteiros(c: &Cena) -> Vec<Vec<u8>> {
+    arvore(c.destino())
+        .into_iter()
+        .filter(|(nome, _)| !nome.ends_with(".partial"))
+        .map(|(_, conteudo)| conteudo)
+        .collect()
+}
+
+/// Gerador simples e repetível.
+#[cfg(unix)]
+struct Sorte(u64);
+
+#[cfg(unix)]
+impl Sorte {
+    fn ate(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n as u64) as usize
+    }
+}
+
+/// Ações ao acaso dos dois lados, com rodadas paradas e motor morto: todo
+/// conteúdo que já esteve no destino está nele ou na lixeira, a não ser o que a
+/// própria pessoa trocou lá; e a origem só muda pela mão dela.
+#[cfg(unix)]
+#[tokio::test]
+async fn ao_acaso_nada_se_perde_e_a_origem_nunca_muda() {
+    for (modo, semente) in MODOS
+        .iter()
+        .zip([0x9E37_79B9_7F4A_7C15, 0xD1B5_4A32_D192_ED03])
+    {
+        let Some(c) = Cena::nova("acaso", modo).await else {
+            return;
+        };
+        let semente = std::env::var("BRISASYNC_SEMENTE")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(semente);
+        let mut sorte = Sorte(semente);
+        let mut interrompidas = 0;
+        let mut serie = 0u32;
+        let mut ja_no_destino: std::collections::HashSet<Vec<u8>> = Default::default();
+        let mut novo = |sorte: &mut Sorte| {
+            serie += 1;
+            let mut v = format!("conteúdo {serie} ").into_bytes();
+            v.resize(v.len() + sorte.ate(500_000), b'.');
+            v
+        };
+        for passo in 0..45 {
+            // A pessoa mexe nos dois lados; no destino, o que ela tira é com ela.
+            for _ in 0..4 {
+                let lado = if sorte.ate(3) == 0 {
+                    c.destino()
+                } else {
+                    c.origem()
+                };
+                let nome = format!("d{}/f{}", sorte.ate(3), sorte.ate(12));
+                let caminho = lado.join(&nome);
+                let no_destino = lado == c.destino();
+                let antigo = fs::read(&caminho).ok();
+                match sorte.ate(6) {
+                    0 => {
+                        let _ = fs::remove_file(&caminho);
+                    }
+                    1 if antigo.is_some() => {
+                        let outro = lado.join(format!("d0/r{}", sorte.ate(12)));
+                        if !outro.exists() {
+                            fs::create_dir_all(outro.parent().unwrap()).unwrap();
+                            fs::rename(&caminho, outro).unwrap();
+                            continue;
+                        }
+                    }
+                    _ => {
+                        let idade = sorte.ate(100_000) as u64;
+                        escrever_em(lado, &nome, &novo(&mut sorte), idade);
+                    }
+                }
+                if let (true, Some(antigo)) = (no_destino, antigo) {
+                    if fs::read(&caminho).ok().as_ref() != Some(&antigo) {
+                        ja_no_destino.remove(&antigo);
+                    }
+                }
+            }
+            ja_no_destino.extend(inteiros(&c));
+            let origem = arvore(c.origem());
+            let datas = |dir: &Path| -> Vec<_> {
+                walk(dir)
+                    .iter()
+                    .map(|p| fs::metadata(dir.join(p)).unwrap().modified().unwrap())
+                    .collect()
+            };
+            let datas_da_origem = datas(c.origem());
+
+            let sorteio = sorte.ate(5);
+            c.lento(if sorteio < 3 { "4M" } else { "" }).await;
+            let comecou = start_profile(&c.state, "p", true).await;
+            if comecou.is_ok() && sorteio < 3 {
+                tokio::time::sleep(Duration::from_millis(sorte.ate(500) as u64)).await;
+                if sorteio == 0 {
+                    matar_o_motor(&c.state).await;
+                } else {
+                    stop_profile_jobs(&c.state, "p").await;
+                }
+            }
+            c.concluir().await;
+            interrompidas += u32::from(c.tem_marca());
+            if c.tem_marca() && sorte.ate(2) == 0 && c.state.rclone.is_running().await {
+                devolver_em_segundo_plano(&c.state).await;
+            }
+
+            assert_eq!(arvore(c.origem()), origem, "passo {passo}: a origem mudou");
+            assert_eq!(datas(c.origem()), datas_da_origem, "passo {passo}");
+            let destino: Vec<_> = arvore(c.destino()).into_values().collect();
+            let lixeira = c.na_lixeira();
+            for conteudo in &ja_no_destino {
+                assert!(
+                    destino.contains(conteudo) || lixeira.contains(conteudo),
+                    "passo {passo}, {modo:?}: sumiu {:?}",
+                    String::from_utf8_lossy(&conteudo[..20.min(conteudo.len())])
+                );
+            }
+            ja_no_destino.extend(inteiros(&c));
+        }
+        assert!(interrompidas >= 5, "o acaso quase não interrompeu nada");
+        // Uma rodada limpa no fim: tudo o que está na origem está no destino.
+        c.lento("").await;
+        start_profile(&c.state, "p", true).await.unwrap();
+        c.concluir().await;
+        assert!(!c.tem_marca());
+        let destino = arvore(c.destino());
+        for (nome, conteudo) in arvore(c.origem()) {
+            assert_eq!(destino.get(&nome), Some(&conteudo), "{nome}");
+        }
+        c.encerrar().await;
+    }
+}

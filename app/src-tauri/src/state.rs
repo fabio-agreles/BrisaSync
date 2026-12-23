@@ -44,6 +44,10 @@ pub struct JobRecord {
     /// `job/status` recomeçam a cada daemon; poda e "última rodada" ordenam por
     /// `(geracao, id)`.
     pub geracao: u64,
+    /// O modo da pasta no início da rodada.
+    pub modo: Modo,
+    /// Para onde uma rodada de backup manda o que substitui.
+    pub lixeira: Option<String>,
 }
 
 pub struct AppState {
@@ -133,6 +137,9 @@ pub struct AppState {
     /// perdida copiou some da atividade. A próxima rodada da pasta entra na
     /// atividade mesmo sem mudanças, somando estes arquivos aos dela.
     pub rodadas_perdidas: std::sync::Mutex<HashMap<String, RodadaPerdida>>,
+    /// O que a rodada de backup em curso (ou a última, ainda não registrada) de
+    /// cada pasta copiou até a última leitura.
+    pub copias: std::sync::Mutex<HashMap<String, crate::commands::Copia>>,
     /// Lixeira da nuvem (`.brisasync-lixeira`) de cada conta: travas do
     /// esvaziar e da medida, medidas guardadas e envios em curso.
     pub lixeira_nuvem: LixeiraNaNuvem,
@@ -513,6 +520,7 @@ impl AppState {
             saindo: AtomicBool::new(false),
             admissao: Mutex::new(()),
             rodadas_perdidas: std::sync::Mutex::new(HashMap::new()),
+            copias: std::sync::Mutex::default(),
             lixeira_nuvem: LixeiraNaNuvem::default(),
             vez_da_rodada: Mutex::new(()),
             na_fila: std::sync::Mutex::new(HashSet::new()),
@@ -820,7 +828,7 @@ impl AppState {
                 if record.parada_pedida {
                     Conclusao::Descartada
                 } else {
-                    if informado {
+                    if informado && !record.modo.e_backup() {
                         crate::commands::confirmar_listas(
                             &self.dir,
                             &record.profile_id,
@@ -1213,6 +1221,9 @@ fn juntar_pastas(mut pastas: Vec<Profile>, mut backups: Vec<PastaDeBackup>) -> V
         if pasta.modo == Modo::DoisSentidos {
             pasta.modo = Modo::Desconhecido(serde_json::Value::Null);
         }
+        // Estados do bisync, que uma pasta de backup nunca tem.
+        pasta.resync_needed = false;
+        pasta.deletes_blocked = false;
         // A lista pode ter encolhido numa versão antiga.
         let posicao = ordem.unwrap_or(usize::MAX).min(pastas.len());
         pastas.insert(posicao, pasta);
@@ -1659,6 +1670,8 @@ mod tests {
             parada_pedida: false,
             geracao: 0,
             alvo: ("c:".to_string(), "/x".to_string()),
+            modo: Default::default(),
+            lixeira: None,
         };
         state.jobs.lock().await.insert(1, registro.clone());
         state.jobs.lock().await.insert(2, registro);
@@ -1711,6 +1724,8 @@ mod tests {
             parada_pedida: false,
             geracao: 0,
             alvo: ("c:".to_string(), "/x".to_string()),
+            modo: Default::default(),
+            lixeira: None,
         };
         assert!(state.pastas_em_andamento().await.is_empty());
         {
@@ -1851,6 +1866,8 @@ mod tests {
             parada_pedida: false,
             geracao: 0,
             alvo: ("c:".to_string(), "/x".to_string()),
+            modo: Default::default(),
+            lixeira: None,
         };
         state.jobs.lock().await.insert(1, registro("a"));
         state.jobs.lock().await.insert(2, registro("b"));
@@ -1901,6 +1918,8 @@ mod tests {
             parada_pedida: false,
             geracao,
             alvo: ("c:".to_string(), "/x".to_string()),
+            modo: Default::default(),
+            lixeira: None,
         };
         assert!(state
             .registrar_job(7, registro("a", 1, false))
@@ -1942,6 +1961,8 @@ mod tests {
             parada_pedida: false,
             geracao,
             alvo: ("c:".to_string(), "/x".to_string()),
+            modo: Default::default(),
+            lixeira: None,
         };
         {
             let mut jobs = state.jobs.lock().await;
@@ -2581,7 +2602,7 @@ mod testes_do_modo_em_disco {
     async fn backup_sobreposto_por_pasta_criada_na_1_2_1_fica_desativado() {
         let sobrepostas = [
             json!({ "localPath": "/tmp/brisasync-nao-existe/b/dentro" }),
-            json!({ "remotePath": "NUVEM-b/dentro" }),
+            json!({ "remotePath": "nuvem-b/dentro" }),
         ];
         for mudanca in sobrepostas {
             let dir = pasta_temporaria("sobreposta");

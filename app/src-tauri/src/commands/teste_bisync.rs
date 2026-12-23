@@ -1257,6 +1257,8 @@ async fn parar_tarefa_real_so_confirma_com_a_tarefa_terminada() {
                 parada_pedida: false,
                 geracao: state.rclone.geracao(),
                 alvo: ("c:".into(), destino.to_string_lossy().to_string()),
+                modo: Default::default(),
+                lixeira: None,
             },
         )
         .await;
@@ -2164,6 +2166,8 @@ async fn espera_na_fila_respeita_pausa_e_pasta_desativada() {
         alvo: (String::new(), String::new()),
         parada_pedida: false,
         geracao: 0,
+        modo: Default::default(),
+        lixeira: None,
     };
     state.jobs.lock().await.insert(1, registro);
     state
@@ -2267,6 +2271,8 @@ pub(super) fn registro_falso(id: &str) -> crate::state::JobRecord {
         alvo: (String::new(), String::new()),
         parada_pedida: false,
         geracao: 0,
+        modo: Default::default(),
+        lixeira: None,
     }
 }
 

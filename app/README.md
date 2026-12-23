@@ -380,6 +380,10 @@ Cada pasta é um par `conta:caminho ←→ pasta local`. O app usa `sync/bisync`
 - Lixeira local (substituídos e apagados no computador, 30 dias):
   `<pasta de dados>/lixeira/<id da pasta>`; versões descartadas em conflitos em
   `<pasta de dados>/lixeira/conflitos/`.
+- Pastas de backup: cada rodada tem a sua pasta na lixeira
+  (`.brisasync-rodada-…`; na nuvem, dentro da do dia). Uma rodada interrompida
+  deixa a marca `devolucoes/<id da pasta>.json` até o que ela tirou do destino
+  voltar da lixeira.
 - Lixeira na nuvem: `.brisasync-lixeira/<id da pasta>` na própria conta, 30 dias.
   Depois disso o app apaga de vez no Google Drive (`use_trash=false`) e no
   OneDrive (`hard_delete=true`); no Dropbox e no Nextcloud vai para a área de

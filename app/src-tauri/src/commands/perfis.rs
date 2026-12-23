@@ -146,7 +146,7 @@ fn recusar_troca_de_modo(guardado: &Profile, novo: &Profile) -> AppResult<()> {
 /// Confere uma pasta que está sendo ligada contra as outras ligadas: um backup
 /// nunca roda sobreposto a outra pasta. A sobreposição herdada entre duas de
 /// dois sentidos continua sem barrar o interruptor (ver `update_profile`).
-fn validar_ao_ligar(
+pub(super) fn validar_ao_ligar(
     perfis: &[Profile],
     profile: &Profile,
     provedor: Option<&str>,
@@ -175,7 +175,8 @@ fn validar_ao_ligar(
 /// Ao abrir o app, desativa o que não pode rodar e devolve um aviso para cada
 /// pasta desativada: modo desconhecido, e backup sobreposto a outra pasta ligada
 /// (criada na 1.2.1, que não vê os backups, ou à mão). O provedor ainda não foi
-/// lido: na dúvida, maiúsculas não diferenciam os caminhos na nuvem.
+/// lido: aqui só vale a sobreposição certa em qualquer um. `Docs` e `docs`, que
+/// são duas pastas no Drive, são conferidas na rodada (`backup::iniciar`).
 pub(crate) fn desativar_ao_abrir(perfis: &mut [Profile]) -> Vec<String> {
     let mut avisos = Vec::new();
     for profile in perfis.iter_mut() {
@@ -191,7 +192,7 @@ pub(crate) fn desativar_ao_abrir(perfis: &mut [Profile]) -> Vec<String> {
         if !perfis[i].enabled || perfis[i].modo == Modo::DoisSentidos {
             continue;
         }
-        if let Err(erro) = validar_ao_ligar(perfis, &perfis[i], None) {
+        if let Err(erro) = validar_ao_ligar(perfis, &perfis[i], Some("drive")) {
             perfis[i].enabled = false;
             avisos.push(aviso_de_desativada(&perfis[i], &erro));
         }
@@ -247,10 +248,12 @@ pub async fn create_profile(
 
     validar_pasta_local_permitida(&state, &input.local_path).await?;
     let remote_path = input.remote_path.trim().trim_matches('/').to_string();
-    super::sincronia::validar_tamanho_da_sessao(
-        &format!("{}:{}", input.account, remote_path),
-        &input.local_path,
-    )?;
+    if !input.modo.e_backup() {
+        super::sincronia::validar_tamanho_da_sessao(
+            &format!("{}:{}", input.account, remote_path),
+            &input.local_path,
+        )?;
+    }
 
     let profile = Profile {
         id: new_id(),
@@ -258,7 +261,7 @@ pub async fn create_profile(
         remote_path,
         local_path: input.local_path,
         enabled: input.enabled,
-        resync_needed: true,
+        resync_needed: !input.modo.e_backup(),
         last_sync: None,
         last_error: None,
         last_error_code: None,
@@ -351,7 +354,13 @@ pub(crate) fn aplicar_edicao(stored: &mut Profile, profile: Profile, remote_norm
     stored.excluded_folders = profile.excluded_folders;
     stored.sync_interval_min = profile.sync_interval_min;
     if paths_changed {
-        stored.resync_needed = true;
+        // Um backup só roda de novo já no próximo tique (ver
+        // `autosync::desde_a_ultima_rodada`).
+        if stored.modo.e_backup() {
+            stored.filters_applied = None;
+        } else {
+            stored.resync_needed = true;
+        }
         stored.deletes_blocked = false;
         stored.itens_na_ultima_rodada = None;
         stored.last_error = None;
@@ -407,10 +416,12 @@ pub async fn update_profile(
     validar_edicao(&profile, contas.as_deref())?;
     if revalidar {
         validar_pasta_local_permitida(&state, &profile.local_path).await?;
-        super::sincronia::validar_tamanho_da_sessao(
-            &format!("{}:{}", profile.account, remote_norm),
-            &profile.local_path,
-        )?;
+        if !profile.modo.e_backup() {
+            super::sincronia::validar_tamanho_da_sessao(
+                &format!("{}:{}", profile.account, remote_norm),
+                &profile.local_path,
+            )?;
+        }
     }
     // Provedor da conta, para comparar os caminhos na nuvem (ver
     // `nuvem_sem_diferenciar_maiusculas`). Sem a leitura em memória, relê as
@@ -479,6 +490,7 @@ pub async fn delete_profile(
     state: State<'_, AppState>,
     id: String,
 ) -> AppResult<()> {
+    devolver_antes_de_remover(&state, &id).await?;
     state
         .editar_perfis(|nova| {
             nova.retain(|profile| profile.id != id);
@@ -495,6 +507,26 @@ pub async fn delete_profile(
     // dias pela faxina diária, como a de qualquer pasta. Remover por engano
     // ainda deixa as versões guardadas recuperáveis.
     let _ = app.emit("sync://changed", ());
+    Ok(())
+}
+
+/// Um backup interrompido pode dever arquivos ao destino: a pasta é desativada,
+/// a cópia em curso para e o que falta volta (ou a pessoa é avisada) antes de o
+/// cadastro sumir.
+async fn devolver_antes_de_remover(state: &AppState, id: &str) -> AppResult<()> {
+    if !super::backup::pastas_com_devolucao(&state.dir).contains(&id.to_string()) {
+        return Ok(());
+    }
+    state
+        .editar_perfis(|nova| {
+            if let Some(profile) = nova.iter_mut().find(|profile| profile.id == id) {
+                profile.enabled = false;
+            }
+            Ok(())
+        })
+        .await?;
+    stop_profile_jobs(state, id).await;
+    super::backup::devolver_ou_avisar(state, id).await;
     Ok(())
 }
 
@@ -785,6 +817,35 @@ mod testes_caminhos {
             aplicar_edicao(&mut mantido, com(Modo::DoisSentidos), "Docs");
             assert_eq!(&mantido.modo, guardado);
         }
+    }
+
+    /// `Docs` e `docs` são duas pastas no Drive e no Nextcloud: ao abrir, sem o
+    /// provedor, só a sobreposição certa desativa o backup.
+    #[test]
+    fn abrir_nao_desativa_backup_que_so_difere_em_maiusculas() {
+        let mut backup = perfil("Docs", "/tmp/bs-abrir-a");
+        backup.id = "b".into();
+        backup.modo = Modo::ParaNuvem;
+        for (remoto, desativa) in [("docs", false), ("Docs/x", true)] {
+            let mut outra = perfil(remoto, "/tmp/bs-abrir-b");
+            outra.id = "o".into();
+            let mut perfis = [backup.clone(), outra];
+            assert_eq!(desativar_ao_abrir(&mut perfis).len(), usize::from(desativa));
+            assert_eq!(perfis[0].enabled, !desativa, "{remoto}");
+        }
+    }
+
+    /// Editar um backup não o põe à espera de uma ressincronização; ele só
+    /// esquece as regras da última rodada, para rodar já.
+    #[test]
+    fn editar_backup_nao_pede_ressincronizacao() {
+        let mut guardado = perfil("Docs", "/home/a");
+        guardado.modo = Modo::DaNuvem;
+        guardado.filters_applied = Some(String::new());
+        let mut novo = guardado.clone();
+        novo.excluded_folders = vec!["Fotos".into()];
+        assert!(aplicar_edicao(&mut guardado, novo, "Docs"));
+        assert!(!guardado.resync_needed && guardado.filters_applied.is_none());
     }
 
     #[test]

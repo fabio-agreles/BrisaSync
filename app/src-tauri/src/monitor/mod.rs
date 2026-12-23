@@ -66,6 +66,15 @@ async fn tick(app: &AppHandle) {
     // Nada em andamento: nenhuma chamada ao rclone, nenhum trabalho.
     let pending = state.pending_jobs().await;
     if pending.is_empty() {
+        if crate::commands::ha_devolucao_a_tentar(&state) {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let state = app.state::<AppState>();
+                if crate::commands::devolver_em_segundo_plano(&state).await {
+                    let _ = app.emit("sync://changed", ());
+                }
+            });
+        }
         mostrar_status_ocioso(app, &state).await;
         return;
     }
@@ -429,6 +438,11 @@ pub(crate) async fn registrar_rodada_descartada(
     record: &JobRecord,
     log: Option<&str>,
 ) {
+    if let Some(copiados) = crate::commands::tirar_copia(state, record) {
+        // Aqui não é intenção: o rclone disse que copiou.
+        state.guardar_rodada_perdida(&record.profile_id, copiados);
+        return;
+    }
     let fila = log
         .filter(|log| !log.trim().is_empty())
         .map(|log| file_changes(log, &record.alvo.0, &record.alvo.1));
@@ -552,8 +566,12 @@ pub(crate) async fn ler_tarefa(state: &AppState, job_id: u64, geracao: u64) -> O
             // `core/stats` de `snapshot` (o rclone não o apaga), e a próxima
             // rodada já começaria com a barra adiantada. O `job/status` não
             // depende dele.
+            let backup_copiou =
+                crate::commands::anotar_tarefa(state, (job_id, geracao), &status).await;
             if finished {
-                crate::commands::completar_guarda(state, (job_id, geracao), &status).await;
+                if backup_copiou.is_none() {
+                    crate::commands::completar_guarda(state, (job_id, geracao), &status).await;
+                }
                 if let Some(grupo) = status.get("group").and_then(Value::as_str) {
                     state
                         .rclone
@@ -588,7 +606,7 @@ pub(crate) async fn ler_tarefa(state: &AppState, job_id: u64, geracao: u64) -> O
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string(),
-                moved: moved_anything(log),
+                moved: backup_copiou.unwrap_or_else(|| moved_anything(log)),
                 log: log.to_string(),
                 itens,
                 informado: true,
@@ -774,6 +792,7 @@ async fn registrar_na_atividade(
     // A rodada anterior desta pasta terminou sem registro (parada no meio,
     // motor caído): o que ela copiou entra agora, somado ao desta.
     let perdida = state.tirar_rodada_perdida(&record.profile_id);
+    let de_backup = crate::commands::tirar_copia(state, record);
 
     // Verificação automática que não moveu nada não polui a atividade nem
     // dispara notificação — o cartão da pasta e “última verificação” já
@@ -782,32 +801,42 @@ async fn registrar_na_atividade(
     let silencioso = success && !record.manual && !moved && perdida.is_none();
 
     if !silencioso {
-        let (kind, title) = if success {
-            (
+        let (kind, title) = match (success, de_backup.is_some()) {
+            (true, false) => (
                 "sync",
                 crate::idioma::texto("Sincronização concluída", "Sync finished"),
-            )
-        } else {
-            (
+            ),
+            (true, true) => (
+                "sync",
+                crate::idioma::texto("Backup concluído", "Backup finished"),
+            ),
+            (false, false) => (
                 "error",
                 crate::idioma::texto("Falha na sincronização", "Sync failed"),
-            )
+            ),
+            (false, true) => (
+                "error",
+                crate::idioma::texto("Falha no backup", "Backup failed"),
+            ),
         };
         // Só faz sentido listar arquivos de uma execução que terminou bem;
         // numa falha a lista mostraria intenção, não resultado.
         let rodada = if success {
             let mut total = perdida.unwrap_or_default();
-            let desta = file_changes(log, &caminhos.0, &caminhos.1);
-            total.somar(RodadaPerdida {
-                files: desta.files,
-                omitidos: desta.omitidos,
-            });
+            total.somar(de_backup.unwrap_or_else(|| {
+                let desta = file_changes(log, &caminhos.0, &caminhos.1);
+                RodadaPerdida {
+                    files: desta.files,
+                    omitidos: desta.omitidos,
+                }
+            }));
             total.limitar(LIMITE_DE_NOMES);
             total
         } else {
             // Numa falha a lista mostraria intenção, não resultado; a rodada
-            // perdida espera a próxima que terminar bem.
-            if let Some(perdida) = perdida {
+            // perdida espera a próxima que terminar bem, e o que um backup que
+            // falhou chegou a copiar também.
+            for perdida in perdida.into_iter().chain(de_backup) {
                 state.guardar_rodada_perdida(&record.profile_id, perdida);
             }
             RodadaPerdida::default()
@@ -848,7 +877,7 @@ pub(crate) async fn aplicar_se_terminou(state: &AppState, job_id: u64, geracao: 
     // aplicá-lo apagaria a ressincronização que a edição pediu.
     let mexida = state.profiles.lock().await.iter().any(|profile| {
         profile.id == record.profile_id
-            && ((profile.resync_needed && !record.resync)
+            && ((profile.resync_needed && !record.resync && !record.modo.e_backup())
                 || (profile.remote(), profile.local_path.clone()) != record.alvo)
     });
     if mexida {
@@ -968,6 +997,20 @@ pub(crate) fn aplicar_resultado(
                 error.to_string()
             });
             profile.last_error_code = codigo_do_erro(raw_error).map(str::to_string);
+            if record.modo.e_backup() {
+                // O texto pode trazer um nome de arquivo que imite um erro do
+                // bisync. Nenhum estado dele vale aqui.
+                profile.last_error_code = profile.last_error_code.take().filter(|codigo| {
+                    !matches!(
+                        codigo.as_str(),
+                        "exclusoes"
+                            | "todos_mudaram"
+                            | "trava"
+                            | crate::models::CODIGO_RESSINCRONIZAR
+                    )
+                });
+                return true;
+            }
             // "too many deletes" não é caso de --resync: o resync junta os
             // dois lados e traria de volta justamente os arquivos que o
             // usuário apagou. A pasta espera a escolha dele. O mesmo vale
@@ -1033,7 +1076,7 @@ async fn reparar_onedrive(app: &AppHandle, state: &AppState, record: &JobRecord,
                     .iter_mut()
                     .find(|item| item.id == record.profile_id)
                 {
-                    profile.resync_needed = true;
+                    profile.resync_needed = !profile.modo.e_backup();
                 }
                 if let Err(erro) = state.save_profiles(&profiles) {
                     eprintln!("monitor: não foi possível salvar as pastas: {erro}");
@@ -1274,6 +1317,31 @@ mod tests {
         }
     }
 
+    /// O texto do erro pode trazer um nome de arquivo que imite o bisync.
+    #[test]
+    fn falha_de_backup_nunca_vira_estado_do_bisync() {
+        let mut p = perfil("Docs");
+        p.resync_needed = false;
+        p.modo = crate::models::Modo::ParaNuvem;
+        let mut record = registro(("conta:Docs", "/tmp/pasta"));
+        record.resync = false;
+        record.modo = p.modo.clone();
+        for erro in [
+            "open too many deletes --resync.txt: denied",
+            "all files were changed.txt: prior lock file found",
+        ] {
+            assert!(aplicar_resultado(&mut p, &record, false, erro, erro, None));
+            assert!(!p.resync_needed && !p.deletes_blocked);
+            assert_eq!(
+                (p.last_error.as_deref(), &p.last_error_code),
+                (Some(erro), &None)
+            );
+        }
+        let rede = "dial tcp: no such host";
+        assert!(aplicar_resultado(&mut p, &record, false, rede, rede, None));
+        assert_eq!(p.last_error_code.as_deref(), Some("rede"));
+    }
+
     fn registro(alvo: (&str, &str)) -> JobRecord {
         JobRecord {
             profile_id: "p1".to_string(),
@@ -1288,6 +1356,8 @@ mod tests {
             parada_pedida: false,
             geracao: 0,
             alvo: (alvo.0.to_string(), alvo.1.to_string()),
+            modo: Default::default(),
+            lixeira: None,
         }
     }
 
