@@ -11,6 +11,23 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 /// Quanto tempo esperamos a pessoa terminar no navegador.
 pub(crate) const PRAZO_DO_NAVEGADOR: Duration = Duration::from_secs(600);
 
+/// Evento com o endereço de autorização, para a tela de espera oferecer
+/// "Copiar link" quando o navegador não abre.
+pub(crate) const EVENTO_DO_ENDERECO: &str = "oauth://endereco";
+
+/// Conteúdo do [`EVENTO_DO_ENDERECO`]. O endereço leva o `state` e o desafio
+/// PKCE: vai só para a janela principal, nunca para log, atividade ou
+/// diagnóstico (por isso o tipo não tem `Debug`).
+#[derive(Clone, serde::Serialize)]
+pub(crate) struct EnderecoDoLogin {
+    pub provedor: &'static str,
+    pub url: String,
+    pub abriu: bool,
+}
+
+/// Quem leva o endereço à tela: recebe `(url, abriu)`.
+pub(crate) type AvisoDoEndereco<'a> = dyn Fn(&str, bool) + Send + Sync + 'a;
+
 /// Pedido de cancelamento da janela “aguardando autorização”.
 ///
 /// Só existe uma autorização por vez (a segunda conexão espera a trava

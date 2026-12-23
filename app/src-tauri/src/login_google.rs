@@ -39,7 +39,11 @@ const URL_CONTA: &str = "https://www.googleapis.com/drive/v3/about";
 
 /// Autoriza uma conta Google e devolve o token no formato que o `rclone.conf`
 /// guarda (o mesmo JSON que o `rclone authorize` produziria).
-pub async fn autorizar(client_id: &str, client_secret: &str) -> AppResult<Value> {
+pub(crate) async fn autorizar(
+    client_id: &str,
+    client_secret: &str,
+    avisar: &AvisoDoEndereco<'_>,
+) -> AppResult<Value> {
     // O sinal NÃO é zerado aqui (só em `connect_account`): um Cancelar dado
     // antes desta chamada vale.
     desistir_se_cancelada()?;
@@ -50,15 +54,42 @@ pub async fn autorizar(client_id: &str, client_secret: &str) -> AppResult<Value>
     let endereco = endereco_de_autorizacao(client_id, &retorno, &estado, &desafio);
 
     // O navegador é aberto pelo app: é ele que recebe o retorno.
-    crate::commands::abrir_endereco(&endereco).map_err(|erro| {
-        falha(
-            &format!("não foi possível abrir o navegador para autorizar a conta: {erro}"),
-            &format!("could not open the browser to authorize the account: {erro}"),
-        )
-    })?;
-
-    let codigo = esperar_codigo(ouvinte, &estado).await?;
+    let abertura = crate::commands::abrir_endereco_e_acompanhar(&endereco);
+    let codigo = esperar_no_navegador(ouvinte, &estado, &endereco, abertura, avisar).await?;
     trocar_codigo_por_token(&codigo, client_id, client_secret, &retorno, &verificador).await
+}
+
+/// Entrega o endereço à tela e espera o retorno. Navegador que não abre não
+/// derruba o login: a pessoa pode copiar o link e abrir por conta própria.
+async fn esperar_no_navegador(
+    ouvinte: TcpListener,
+    estado: &str,
+    endereco: &str,
+    abertura: std::io::Result<crate::commands::Abertura>,
+    avisar: &AvisoDoEndereco<'_>,
+) -> AppResult<String> {
+    // O erro do sistema é descartado: a tela só precisa saber que não abriu.
+    let abertura = abertura.ok();
+    avisar(endereco, abertura.is_some());
+
+    let espera = esperar_codigo(ouvinte, estado);
+    tokio::pin!(espera);
+    // Sem abertura, o aviso de falha já saiu acima.
+    let conferencia = async {
+        match abertura {
+            Some(abertura) => abertura.abriu().await,
+            None => true,
+        }
+    };
+    tokio::select! {
+        codigo = &mut espera => codigo,
+        abriu = conferencia => {
+            if !abriu {
+                avisar(endereco, false);
+            }
+            espera.await
+        }
+    }
 }
 
 /// Monta o endereço de consentimento do Google.
@@ -156,8 +187,8 @@ async fn esperar_codigo(ouvinte: TcpListener, estado: &str) -> AppResult<String>
             resultado = &mut espera => return resultado,
             _ = &mut prazo => {
                 return Err(falha(
-                    "a autorização não terminou a tempo. Comece de novo e conclua no navegador. Se a página do Google mostrou \"acesso bloqueado\", o projeto do app atingiu o limite de usuários: use um projeto OAuth seu em Ajustes → Avançado.",
-                    "the authorization did not finish in time. Start again and complete it in the browser. If the Google page said \"access blocked\", the app's project reached its user limit: use your own OAuth project in Settings → Advanced.",
+                    "a autorização não terminou a tempo. Comece de novo e conclua no navegador. Se a página do Google mostrou um erro, veja \"O que apareceu na página do Google?\" logo acima.",
+                    "the authorization did not finish in time. Start again and complete it in the browser. If the Google page showed an error, see \"What showed up on the Google page?\" just above.",
                 ))
             }
             _ = tokio::time::sleep(Duration::from_millis(300)) => {
@@ -452,7 +483,7 @@ mod testes {
         crate::login_comum::limpar_cancelamento();
         crate::login_comum::cancelar();
 
-        let google = autorizar("id.apps.googleusercontent.com", "segredo").await;
+        let google = autorizar("id.apps.googleusercontent.com", "segredo", &|_, _| {}).await;
         let microsoft = crate::login_microsoft::autorizar().await;
         let dropbox = crate::login_dropbox::autorizar("chave", "segredo").await;
         let ainda_cancelada = crate::login_comum::cancelada();
@@ -463,6 +494,78 @@ mod testes {
             assert!(erro.contains("cancel"), "{erro}");
         }
         assert!(ainda_cancelada);
+    }
+
+    /// Espera no navegador com a abertura dada; devolve o código entregue pelo
+    /// retorno e os avisos que iriam para a tela. `aguardar` é quantos avisos
+    /// têm de sair antes de o navegador "voltar".
+    async fn esperar_com(
+        abertura: std::io::Result<crate::commands::Abertura>,
+        aguardar: usize,
+    ) -> (String, Vec<(String, bool)>) {
+        let ouvinte = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let porta = ouvinte.local_addr().unwrap().port();
+        let avisos = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let anotar = avisos.clone();
+        let espera = tokio::spawn(async move {
+            let avisar = move |url: &str, abriu: bool| {
+                anotar.lock().unwrap().push((url.to_string(), abriu));
+            };
+            esperar_no_navegador(ouvinte, "estado-1", "https://endereco", abertura, &avisar).await
+        });
+        for _ in 0..500 {
+            if avisos.lock().unwrap().len() >= aguardar {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            !espera.is_finished(),
+            "o login tem de continuar esperando o navegador"
+        );
+        let mut navegador = tokio::net::TcpStream::connect(("127.0.0.1", porta))
+            .await
+            .unwrap();
+        navegador
+            .write_all(b"GET /?code=abc&state=estado-1 HTTP/1.1\r\n\r\n")
+            .await
+            .unwrap();
+        let mut resposta = String::new();
+        navegador.read_to_string(&mut resposta).await.unwrap();
+        let codigo = espera.await.unwrap().unwrap();
+        let avisos = avisos.lock().unwrap().clone();
+        (codigo, avisos)
+    }
+
+    #[tokio::test]
+    async fn navegador_que_nao_dispara_avisa_e_o_login_continua() {
+        let erro = std::io::Error::from(std::io::ErrorKind::NotFound);
+        let (codigo, avisos) = esperar_com(Err(erro), 1).await;
+        assert_eq!(codigo, "abc");
+        assert_eq!(avisos, vec![("https://endereco".to_string(), false)]);
+    }
+
+    /// O endereço sai antes da conferência; a falha chega depois, pelo mesmo aviso.
+    #[tokio::test]
+    async fn navegador_que_falha_depois_avisa_e_o_login_continua() {
+        let abertura = crate::commands::Abertura::de_teste(false);
+        let (codigo, avisos) = esperar_com(Ok(abertura), 2).await;
+        assert_eq!(codigo, "abc");
+        assert_eq!(
+            avisos,
+            vec![
+                ("https://endereco".to_string(), true),
+                ("https://endereco".to_string(), false),
+            ]
+        );
+    }
+
+    #[test]
+    fn mensagens_do_login_nao_culpam_o_limite_de_usuarios() {
+        let fonte = include_str!("login_google.rs");
+        let producao = fonte.split("#[cfg(test)]").next().unwrap().to_lowercase();
+        assert!(!producao.contains("limite de usu"));
+        assert!(!producao.contains("user limit"));
     }
 
     #[test]

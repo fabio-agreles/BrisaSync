@@ -406,6 +406,48 @@ const EN: Record<string, string> = {
     "To come back later, just connect again (the browser opens for authorization).",
 
   // ---- conectar conta / adicionar pasta ---------------------------------
+  "“Acesso bloqueado” ou “app em teste”":
+    "“Access blocked” or “app is being tested”",
+  "No Console do Google, em Público (Audience), adicione esta conta aos usuários de teste ou clique em Publicar app (Publish app).":
+    "In the Google Console, under Audience, add this account to the test users or click Publish app.",
+  "“App não verificado”":
+    "“App not verified”",
+  "Clique em Avançado e depois em Acessar. O app é o seu próprio projeto.":
+    "Click Advanced and then Go to the app. The app is your own project.",
+  "Entrei com uma conta diferente da que criou o projeto pessoal":
+    "I signed in with an account other than the one that created the personal project",
+  "Comece de novo e escolha a mesma conta Google que criou o projeto.":
+    "Start again and choose the same Google account that created the project.",
+  "“redirect_uri_mismatch”":
+    "“Error: redirect_uri_mismatch”",
+  "O cliente OAuth precisa ser do tipo App para computador (Desktop app). Crie um desse tipo e importe o JSON dele.":
+    "The OAuth client must be a Desktop app. Create one of that type and import its JSON.",
+  "“Acesso restrito pela organização”":
+    "“Access restricted by your organization”",
+  "Em contas de empresa ou escola, quem libera o acesso é o administrador. Peça a liberação a ele ou use uma conta pessoal.":
+    "For work or school accounts, access is granted by the administrator. Ask them to allow it, or use a personal account.",
+  "Nada apareceu":
+    "Nothing showed up",
+  "Durante a espera, clique em Copiar link e cole no navegador deste computador. Se a espera já terminou, autorize de novo para gerar outro link.":
+    "While waiting, click Copy link and paste it into a browser on this computer. If the wait is already over, authorize again to get a new link.",
+  "Esta caixa fecha sozinha ao concluir.":
+    "This dialog closes by itself when done.",
+  "O navegador não abriu. Copie o link e cole nele.":
+    "The browser did not open. Copy the link and paste it there.",
+  "Link copiado":
+    "Link copied",
+  "Copiar link":
+    "Copy link",
+  "O link só vale neste computador.":
+    "The link only works on this computer.",
+  "Não foi possível copiar. Selecione o link abaixo e copie.":
+    "Could not copy. Select the link below and copy it.",
+  "O que apareceu na página do Google?":
+    "What showed up on the Google page?",
+  "Cancelar a espera e ir para esse passo":
+    "Stop waiting and go to that step",
+  "Ir para esse passo":
+    "Go to that step",
   "Endereço do servidor": "Server URL",
   "Usuário": "Username",
   "Senha de aplicativo": "App password",

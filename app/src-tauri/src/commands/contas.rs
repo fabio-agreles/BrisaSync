@@ -299,7 +299,16 @@ pub async fn connect_account(
                 .to_string(),
         );
         if !par.0.is_empty() && !par.1.is_empty() {
-            let token = crate::login_google::autorizar(&par.0, &par.1).await?;
+            // Só para a janela principal: o endereço leva o `state`.
+            let avisar = |url: &str, abriu: bool| {
+                let endereco = crate::login_comum::EnderecoDoLogin {
+                    provedor: "drive",
+                    url: url.to_string(),
+                    abriu,
+                };
+                let _ = app.emit_to("main", crate::login_comum::EVENTO_DO_ENDERECO, endereco);
+            };
+            let token = crate::login_google::autorizar(&par.0, &par.1, &avisar).await?;
             parametros["token"] = Value::String(token.to_string());
             // Sem isto o rclone pergunta “Token already configured - replace it?”
             // e o remote fica pela metade.

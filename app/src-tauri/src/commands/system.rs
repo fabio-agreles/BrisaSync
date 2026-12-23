@@ -250,6 +250,70 @@ pub(crate) fn abrir_endereco(url: &str) -> std::io::Result<()> {
     }
 }
 
+/// Quanto tempo o `xdg-open` tem para acusar erro; passado isso, o navegador
+/// conta como aberto (há `xdg-open` que só termina quando o navegador fecha).
+#[cfg(not(windows))]
+const PRAZO_DA_ABERTURA: Duration = Duration::from_secs(3);
+
+/// Navegador já disparado, cujo resultado ainda dá para conferir.
+pub(crate) struct Abertura(Option<(tokio::task::JoinHandle<bool>, Duration)>);
+
+impl Abertura {
+    /// `false` só quando o programa terminou com erro dentro do prazo.
+    pub(crate) async fn abriu(self) -> bool {
+        let Some((fim, prazo)) = self.0 else {
+            return true;
+        };
+        // Estourar o prazo não cancela a tarefa: ela continua esperando o
+        // programa terminar e recolhe o processo.
+        !matches!(tokio::time::timeout(prazo, fim).await, Ok(Ok(false)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn de_teste(abriu: bool) -> Self {
+        Self(Some((
+            tokio::spawn(async move { abriu }),
+            Duration::from_secs(3),
+        )))
+    }
+}
+
+/// Como `abrir_endereco`, mas permite saber se o navegador abriu mesmo (usado
+/// no login, em que a pessoa precisa do endereço quando ele não abre).
+pub(crate) fn abrir_endereco_e_acompanhar(url: &str) -> std::io::Result<Abertura> {
+    #[cfg(windows)]
+    {
+        // O `ShellExecute` já responde na hora se deu certo.
+        shell_do_windows::abrir(url).map(|()| Abertura(None))
+    }
+    #[cfg(not(windows))]
+    {
+        acompanhar_com(std::path::Path::new("xdg-open"), url, PRAZO_DA_ABERTURA)
+    }
+}
+
+#[cfg(not(windows))]
+fn acompanhar_com(
+    programa: &std::path::Path,
+    url: &str,
+    prazo: Duration,
+) -> std::io::Result<Abertura> {
+    let mut comando = tokio::process::Command::new(programa);
+    #[cfg(target_os = "linux")]
+    comando
+        .env_remove("LD_LIBRARY_PATH")
+        .env_remove("LD_PRELOAD");
+    // Saídas descartadas: o `xdg-open` que falha repete o endereço (com o
+    // `state`) na mensagem de erro.
+    let mut filho = comando
+        .arg(url)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    let fim = tokio::spawn(async move { filho.wait().await.map_or(true, |saida| saida.success()) });
+    Ok(Abertura(Some((fim, prazo))))
+}
+
 /// Chamada direta à `shell32` — o mesmo caminho que o menu "Abrir com" usa.
 #[cfg(windows)]
 mod shell_do_windows {
@@ -1362,6 +1426,102 @@ pub fn open_url(url: String) -> AppResult<()> {
         ))
     })?;
     Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod testes_abertura {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    fn pasta_de_teste(nome: &str) -> PathBuf {
+        let pasta =
+            std::env::temp_dir().join(format!("brisasync-abrir-{}-{nome}", std::process::id()));
+        std::fs::create_dir_all(&pasta).unwrap();
+        pasta
+    }
+
+    /// Grava um `xdg-open` de mentira. Os testes rodam em paralelo: um `fork`
+    /// de outro teste pode herdar o arquivo ainda aberto para escrita ("Text
+    /// file busy"), então só devolve depois de conseguir executá-lo.
+    fn programa(pasta: &Path, corpo: &str) -> PathBuf {
+        let caminho = pasta.join("xdg-open");
+        std::fs::write(
+            &caminho,
+            format!("#!/bin/sh\n[ \"$1\" = --pronto ] && exit 0\n{corpo}\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&caminho, std::fs::Permissions::from_mode(0o755)).unwrap();
+        while std::process::Command::new(&caminho)
+            .arg("--pronto")
+            .status()
+            .is_err()
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        caminho
+    }
+
+    const URL: &str = "https://exemplo.invalid/?state=segredo";
+
+    #[tokio::test]
+    async fn programa_ausente_falha_na_hora() {
+        let pasta = pasta_de_teste("ausente-falha-na-hora");
+        assert!(acompanhar_com(&pasta.join("nao-existe"), URL, PRAZO_DA_ABERTURA).is_err());
+    }
+
+    #[tokio::test]
+    async fn programa_que_termina_com_erro_nao_abriu() {
+        let pasta = pasta_de_teste("que-termina-com-erro-nao-abriu");
+        let falho = programa(&pasta, "exit 3");
+        let abertura = acompanhar_com(&falho, URL, PRAZO_DA_ABERTURA).unwrap();
+        assert!(!abertura.abriu().await);
+    }
+
+    #[tokio::test]
+    async fn programa_que_termina_bem_abriu() {
+        let pasta = pasta_de_teste("que-termina-bem-abriu");
+        let bom = programa(&pasta, "exit 0");
+        let abertura = acompanhar_com(&bom, URL, PRAZO_DA_ABERTURA).unwrap();
+        assert!(abertura.abriu().await);
+    }
+
+    #[tokio::test]
+    async fn programa_que_segue_aberto_abriu() {
+        let pasta = pasta_de_teste("que-segue-aberto-abriu");
+        let vivo = programa(&pasta, "exec sleep 2");
+        let abertura = acompanhar_com(&vivo, URL, Duration::from_millis(200)).unwrap();
+        assert!(abertura.abriu().await);
+    }
+
+    /// O `xdg-open` que falha costuma repetir o endereço na saída de erro, que
+    /// cairia no log do app com o `state` junto.
+    #[tokio::test]
+    async fn saida_do_programa_e_descartada() {
+        let pasta = pasta_de_teste("do-programa-e-descartada");
+        let conferidor = programa(
+            &pasta,
+            "[ \"$(readlink /proc/$$/fd/1)\" = /dev/null ] && \
+             [ \"$(readlink /proc/$$/fd/2)\" = /dev/null ]",
+        );
+        // `$$` é o shell do script, mesmo dentro de `$(…)`.
+        let abertura = acompanhar_com(&conferidor, URL, PRAZO_DA_ABERTURA).unwrap();
+        assert!(abertura.abriu().await);
+    }
+
+    #[tokio::test]
+    async fn processo_encerrado_nao_fica_zumbi() {
+        let pasta = pasta_de_teste("encerrado-nao-fica-zumbi");
+        let anotado = &pasta.join("pid");
+        let falho = programa(
+            &pasta,
+            &format!("echo $$ > '{}'\nexit 1", anotado.display()),
+        );
+        let abertura = acompanhar_com(&falho, URL, PRAZO_DA_ABERTURA).unwrap();
+        assert!(!abertura.abriu().await);
+        let pid = std::fs::read_to_string(anotado).unwrap();
+        assert!(!Path::new(&format!("/proc/{}", pid.trim())).exists());
+    }
 }
 
 #[cfg(test)]

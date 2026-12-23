@@ -476,7 +476,9 @@ próprias, o guia é <https://brisasync.com.br/guia-oauth.html>.
 Ressalva do Google: projeto no modo *Testing* expira a autorização em **7 dias**;
 publicar o app (Audience → Publish) evita reautorizar toda semana, ao custo da
 tela "app não verificado" e de um teto de 100 usuários novos até a verificação do
-escopo `drive` terminar.
+escopo `drive` terminar. O projeto do BrisaSync **já atingiu esse teto**: conta
+nova do Google Drive se conecta por um projeto próprio, criado pelo assistente; as
+contas já ligadas continuam funcionando.
 
 ## Limitações atuais
 
@@ -797,13 +799,11 @@ O lint do Flatpak (`scripts/check-flatpak.sh`) roda localmente.
 2. **Validações que faltam**: conta OneDrive real, conflito real (edição simultânea
    nos dois lados), login de verdade para conferir o item de autostart, e instalar o
    `.deb` com `dpkg` numa máquina limpa.
-3. **Projeto OAuth para distribuição**: o código já aceita o par do BrisaSync embutido
-   (usuário > BrisaSync > rclone) e o guia está em
-   `scripts/oauth-google.sh`. Falta o projeto existir: criar
-   no Google Cloud, publicar (senão o refresh token expira em 7 dias), colar o par
-   nos segredos do repositório e submeter à verificação do escopo `drive` — sem ela
-   o app fica com a tela "não verificado" e teto de 100 usuários novos. O
-   `client_id` compartilhado do rclone se aposenta em 2026.
+3. **Projeto OAuth para distribuição**: o projeto do BrisaSync **já atingiu o teto de
+   100 usuários** de um app não verificado. Sem a verificação do escopo `drive`, cada
+   pessoa conecta o Google Drive com um projeto próprio, pelo assistente (ver
+   `scripts/oauth-google.sh` para o passo a passo do console). O `client_id`
+   compartilhado do rclone se aposenta em 2026.
 4. **Windows de verdade**: o `-setup.exe` já sai no CI a cada tag (23,1 MB, com
    `rclone.exe` dentro). Falta rodar o app numa máquina Windows (bandeja, WebView2,
    autostart pela chave `Run`, desinstalação) e assinar o binário — hoje o

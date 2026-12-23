@@ -1,12 +1,21 @@
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "./Icons";
 import { Modal } from "./Modal";
-import { api, errorMessage } from "../lib/bridge";
+import { api, errorMessage, subscribe } from "../lib/bridge";
+import { AJUDA_DO_GOOGLE, type DestinoDaAjuda } from "../lib/ajudaDoGoogle";
+import { copiarTexto } from "./Doacoes";
 import { useT } from "../lib/i18n";
 import { Copiavel, EtapasGuia, LinkExterno } from "./GuiaOAuth";
 
 type Modo = "personal" | "manual" | "avancado";
 type Passo = "escolha" | "guia" | "credenciais" | "api" | "autorizar";
+
+/** Conteúdo do evento `oauth://endereco` (`login_comum::EnderecoDoLogin`). */
+interface EnderecoDoLogin {
+  provedor: string;
+  url: string;
+  abriu: boolean;
+}
 
 interface Credenciais {
   clientId: string;
@@ -110,6 +119,19 @@ export function DriveSetupWizard({
   const [erroAuth, setErroAuth] = useState<string | null>(null);
   const [decorrido, setDecorrido] = useState(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [endereco, setEndereco] = useState<EnderecoDoLogin | null>(null);
+  const [copiou, setCopiou] = useState<boolean | null>(null);
+  /** Muda a cada tentativa: a resposta de uma espera abandonada é ignorada. */
+  const tentativa = useRef(0);
+
+  useEffect(
+    () =>
+      subscribe("oauth://endereco", (payload) => {
+        const recebido = payload as EnderecoDoLogin;
+        if (recebido.provedor === "drive") setEndereco(recebido);
+      }),
+    [],
+  );
 
   const prazo = 600;
 
@@ -126,9 +148,14 @@ export function DriveSetupWizard({
     return () => clearInterval(timer);
   }, [busy]);
 
-  const cancelar = () => {
+  const desistirDaEspera = () => {
+    tentativa.current += 1;
     void api.cancelAuthorization().catch(() => undefined);
+    setEndereco(null);
     setBusy(false);
+  };
+  const cancelar = () => {
+    desistirDaEspera();
     onClose();
   };
 
@@ -158,13 +185,18 @@ export function DriveSetupWizard({
   };
 
   const autorizar = async () => {
+    const minha = ++tentativa.current;
     setErroAuth(null);
+    setEndereco(null);
+    setCopiou(null);
     setBusy(true);
     try {
       await onConnect("drive", name, { clientId: clientId.trim(), clientSecret: clientSecret.trim() });
       onClose();
     } catch (cause) {
+      if (minha !== tentativa.current) return;
       setErroAuth(errorMessage(cause));
+      setEndereco(null);
       setBusy(false);
     }
   };
@@ -233,6 +265,23 @@ export function DriveSetupWizard({
       }
     />
   );
+
+  /** Ação do botão de um caso da ajuda; `null` se o modo atual não tem o passo. */
+  const irAoDestino = (destino: DestinoDaAjuda): (() => void) | null => {
+    const abrirGuia = (indiceDaEtapa: number) => () => {
+      setEtapa(indiceDaEtapa);
+      irPara("guia");
+    };
+    if (destino === "usuarios") {
+      return modo === "avancado" && publico === "externo"
+        ? abrirGuia(titulosGuia.indexOf(t("Adicionar os usuários de teste")))
+        : null;
+    }
+    if (destino === "cliente") {
+      return modo === "avancado" ? abrirGuia(titulosGuia.length - 1) : () => irPara("credenciais");
+    }
+    return modo === "personal" ? () => irPara("credenciais") : null;
+  };
 
   // ── Passo 1: Escolha do modo ─────────────────────────────────────────────
 
@@ -765,12 +814,80 @@ export function DriveSetupWizard({
             })}
             <br />
             <span className="muted" style={{ fontSize: "var(--fs-sm)" }}>
-              {t(
-                "Esta caixa fecha sozinha ao concluir. Se o navegador não abriu, clique em Cancelar e tente de novo.",
-              )}
+              {t("Esta caixa fecha sozinha ao concluir.")}
             </span>
           </span>
         </div>
+      )}
+
+      {busy && (
+        <>
+          {endereco && !endereco.abriu && (
+            <div className="banner danger" role="alert">
+              <Icon name="alert" size={16} />
+              {t("O navegador não abriu. Copie o link e cole nele.")}
+            </div>
+          )}
+          <button
+            type="button"
+            className="btn"
+            disabled={!endereco}
+            onClick={() => {
+              if (endereco) void copiarTexto(endereco.url).then(setCopiou);
+            }}
+          >
+            <Icon name={copiou ? "check" : "copy"} size={15} />
+            {copiou ? t("Link copiado") : t("Copiar link")}
+          </button>
+          <p className="hint">{t("O link só vale neste computador.")}</p>
+          {copiou === false && endereco && (
+            <div className="field">
+              <label htmlFor="drive-link">
+                {t("Não foi possível copiar. Selecione o link abaixo e copie.")}
+              </label>
+              <input
+                id="drive-link"
+                className="input"
+                readOnly
+                value={endereco.url}
+                onFocus={(e) => e.target.select()}
+              />
+            </div>
+          )}
+        </>
+      )}
+
+      {(busy || erroAuth) && (
+        <details className="drive-manual">
+          <summary>{t("O que apareceu na página do Google?")}</summary>
+          <ul className="drive-passos">
+            {AJUDA_DO_GOOGLE.map((caso) => {
+              const ir = caso.passo ? irAoDestino(caso.passo) : null;
+              return (
+                <li key={caso.id}>
+                  <strong>{t(caso.titulo)}</strong>
+                  <br />
+                  {t(caso.solucao)}
+                  {ir && (
+                    <>
+                      <br />
+                      <button
+                        type="button"
+                        className="link-btn"
+                        onClick={() => {
+                          if (busy) desistirDaEspera();
+                          ir();
+                        }}
+                      >
+                        {busy ? t("Cancelar a espera e ir para esse passo") : t("Ir para esse passo")}
+                      </button>
+                    </>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </details>
       )}
 
       {erroAuth && (
