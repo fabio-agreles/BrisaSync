@@ -753,6 +753,26 @@ async fn concluir_rodada(
 
     let detail = detalhe_da_rodada(record, success, &error);
 
+    let silencioso =
+        !registrar_na_atividade(state, record, success, moved, &log, &detail, &caminhos).await;
+
+    if notify_enabled && !silencioso {
+        notificar(app, success, &detail);
+    }
+
+    agendar_repeticao(app, state, record, success, &error, auto_retry).await;
+}
+
+/// Põe a rodada na atividade. `false` = não havia o que contar.
+async fn registrar_na_atividade(
+    state: &AppState,
+    record: &JobRecord,
+    success: bool,
+    moved: bool,
+    log: &str,
+    detail: &str,
+    caminhos: &(String, String),
+) -> bool {
     // A rodada anterior desta pasta terminou sem registro (parada no meio,
     // motor caído): o que ela copiou entra agora, somado ao desta.
     let perdida = state.tirar_rodada_perdida(&record.profile_id);
@@ -779,7 +799,7 @@ async fn concluir_rodada(
         // numa falha a lista mostraria intenção, não resultado.
         let rodada = if success {
             let mut total = perdida.unwrap_or_default();
-            let desta = file_changes(&log, &caminhos.0, &caminhos.1);
+            let desta = file_changes(log, &caminhos.0, &caminhos.1);
             total.somar(RodadaPerdida {
                 files: desta.files,
                 omitidos: desta.omitidos,
@@ -798,19 +818,93 @@ async fn concluir_rodada(
             .push_activity_completa(
                 kind,
                 title,
-                &detail,
+                detail,
                 Some(&record.profile_id),
                 rodada.files,
                 rodada.omitidos,
             )
             .await;
     }
+    !silencioso
+}
 
-    if notify_enabled && !silencioso {
-        notificar(app, success, &detail);
+/// Prazos de `aplicar_se_terminou`: quem pausa ou sai do app espera por eles.
+const PRAZO_DA_CONSULTA_DO_FIM: Duration = Duration::from_secs(1);
+const PRAZO_DA_LEITURA_DO_FIM: Duration = Duration::from_secs(2);
+
+/// Antes de pedir a parada de uma tarefa: se ela já tinha terminado, ninguém a
+/// interrompeu, e o resultado dela (bom ou ruim) vale como o que o tique do
+/// monitor leria. `false` = está rodando, já foi parada ou não deu para saber no
+/// prazo: siga com a parada.
+///
+/// Sem notificação, nova tentativa nem faxina: quem para a tarefa está pausando,
+/// saindo ou mexendo na pasta.
+pub(crate) async fn aplicar_se_terminou(state: &AppState, job_id: u64, geracao: u64) -> bool {
+    let Some(record) = state.registro_do_job(job_id, geracao).await else {
+        return false;
+    };
+    if record.done || record.parada_pedida {
+        return false;
     }
-
-    agendar_repeticao(app, state, record, success, &error, auto_retry).await;
+    // Pasta mexida durante a rodada: o resultado é da configuração antiga, e
+    // aplicá-lo apagaria a ressincronização que a edição pediu.
+    let mexida = state.profiles.lock().await.iter().any(|profile| {
+        profile.id == record.profile_id
+            && ((profile.resync_needed && !record.resync)
+                || (profile.remote(), profile.local_path.clone()) != record.alvo)
+    });
+    if mexida {
+        return false;
+    }
+    let consulta = state.rclone.call_na_geracao(
+        geracao,
+        "job/status",
+        json!({ "jobid": job_id }),
+        PRAZO_DA_CONSULTA_DO_FIM,
+    );
+    if !consulta
+        .await
+        .is_ok_and(|status| status["finished"].as_bool() == Some(true))
+    {
+        return false;
+    }
+    let leitura = ler_tarefa(state, job_id, geracao);
+    let resultado = match tokio::time::timeout(PRAZO_DA_LEITURA_DO_FIM, leitura).await {
+        Ok(Some(resultado)) if resultado.finished && resultado.informado => resultado,
+        _ => return false,
+    };
+    let Resultado {
+        success,
+        error,
+        moved,
+        log,
+        itens,
+        ..
+    } = resultado;
+    match state
+        .concluir_job(job_id, geracao, escritas_locais(&log), true)
+        .await
+    {
+        Conclusao::Aplicar => {}
+        // Outro pedido de parada chegou antes: na dúvida, foi parada.
+        Conclusao::Descartada => {
+            registrar_rodada_descartada(state, &record, Some(&log)).await;
+            return true;
+        }
+        Conclusao::Nada => return true,
+    }
+    let bruto = erro_da_rodada(&error, &log);
+    let error = friendly_error(&bruto);
+    if let Some((caminhos, _)) =
+        atualizar_perfil(state, &record, success, &bruto, &error, itens).await
+    {
+        if success {
+            state.reset_attempts(&record.profile_id).await;
+        }
+        let detail = detalhe_da_rodada(&record, success, &error);
+        registrar_na_atividade(state, &record, success, moved, &log, &detail, &caminhos).await;
+    }
+    true
 }
 
 /// Grava o resultado na pasta e devolve os caminhos (nuvem, local) e a conta

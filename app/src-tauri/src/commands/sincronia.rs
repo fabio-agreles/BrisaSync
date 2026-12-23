@@ -661,6 +661,10 @@ pub(crate) async fn parar_tarefa_em(
     (job_id, geracao): (u64, u64),
     prazo: Duration,
 ) -> bool {
+    // Já tinha terminado: nada a parar, e o resultado dela vale.
+    if crate::monitor::aplicar_se_terminou(state, job_id, geracao).await {
+        return true;
+    }
     // Marca antes de pedir: se o monitor ler o fim da tarefa no meio do
     // caminho, já sabe que não deve tratá-lo como resultado da rodada.
     state.pedir_parada(job_id, geracao).await;
@@ -3320,6 +3324,8 @@ pub async fn set_paused(
         disparar_retomada(&app, &state);
     }
 
+    // Uma rodada que já tinha terminado foi aplicada ao ser parada.
+    let _ = app.emit("sync://changed", ());
     let snapshot = snapshot(&state).await;
     let _ = app.emit("sync://snapshot", snapshot.clone());
     Ok(snapshot)
@@ -3457,6 +3463,8 @@ async fn retomar_perfil(state: &AppState, id: &str) {
 pub async fn stop_all(app: AppHandle, state: State<'_, AppState>) -> AppResult<Snapshot> {
     let falhas = stop_running_jobs(&state).await;
     avisar_parada_pendente(&state, falhas, None).await;
+    // Uma rodada que já tinha terminado foi aplicada ao ser parada.
+    let _ = app.emit("sync://changed", ());
     let snapshot = snapshot(&state).await;
     let _ = app.emit("sync://snapshot", snapshot.clone());
     Ok(snapshot)

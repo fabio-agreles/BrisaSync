@@ -1,6 +1,9 @@
 //! Rodadas paradas no meio, com o rclone real e pelo caminho do app: a rodada
 //! seguinte não pode entender o que faltou copiar como arquivo apagado.
 
+#[path = "teste_depois_da_parada.rs"]
+mod depois;
+
 use super::teste_bisync::*;
 use crate::state::AppState;
 use std::collections::BTreeSet;
