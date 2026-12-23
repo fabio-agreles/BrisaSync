@@ -513,3 +513,43 @@ async fn previa_depois_da_parada_parte_das_listas_guardadas() {
         p.encerrar().await;
     }
 }
+
+/// Na primeira rodada depois da 1.2.1, a prévia, o limite de exclusões e a rodada
+/// partem da mesma lista, também quando o limite barra.
+#[tokio::test]
+async fn previa_depois_da_atualizacao_usa_a_base_da_rodada() {
+    let Some(mut p) =
+        PastaDaFila::preparar_na_conta("paravelhaprevia", 1000, conta_com_nome_proprio).await
+    else {
+        return;
+    };
+    p.state.settings.lock().await.max_exclusoes = 100;
+    novos_no_computador(&p);
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    for n in 0..NOVOS / 2 {
+        fs::remove_file(p.nuvem.join(format!("n/novo{n}.txt"))).unwrap();
+    }
+    p.apagar_do_computador(1..151);
+    vindo_da_1_2_1(&mut p).await;
+
+    let pasta = p.state.profiles.lock().await[0].clone();
+    for _ in 0..2 {
+        let previa = super::previa::prever(&p.state, "p").await.expect("prévia");
+        assert_eq!(previa.enviar.quantos as usize, NOVOS / 2);
+        assert_eq!(previa.apagar_aqui.quantos, 0);
+        assert_eq!(previa.apagar_na_nuvem.quantos, 150);
+        assert_eq!(previa.barrada.as_deref(), Some("exclusoes"));
+        let itens =
+            super::itens_da_lista_vigente(&p.state, &pasta.remote(), &pasta.local_path).await;
+        assert_eq!(itens, Some(1000), "a lista de antes da última rodada");
+    }
+    assert_eq!(
+        rodada_do_app(&p.state, "p", false).await,
+        "too many deletes"
+    );
+    assert_eq!(rodada_do_app(&p.state, "p", true).await, "");
+    assert_eq!(nomes(&p.local), nomes(&p.nuvem));
+    assert_eq!(nomes(&p.local).len(), 849 + NOVOS);
+    assert!(walk(&p.raiz.join("dados/lixeira")).is_empty());
+    p.encerrar().await;
+}
