@@ -165,15 +165,19 @@ fn guarda(p: &PastaDaFila) -> std::path::PathBuf {
     p.raiz.join("dados/listas/p")
 }
 
+fn tem_copia(p: &PastaDaFila) -> bool {
+    guarda(p).join("registro.json").is_file()
+}
+
 /// Pasta sincronizada com arquivos novos no computador e uma exclusão de
 /// verdade, com a rodada parada no meio do envio.
 async fn parada_no_meio(nome: &str, conta: fn(&str, &Path) -> String) -> Option<PastaDaFila> {
     let p = PastaDaFila::preparar_na_conta(nome, 1000, conta).await?;
     p.state.settings.lock().await.max_exclusoes = 0;
-    assert!(!guarda(&p).exists(), "rodada que valeu não deixa cópia");
+    assert!(!tem_copia(&p), "rodada que valeu não deixa cópia");
     novos_no_computador(&p);
     comecar_e_parar(&p, Copiados(150), &p.nuvem.join("n"), false).await;
-    assert!(guarda(&p).join("registro.json").is_file());
+    assert!(tem_copia(&p));
     Some(p)
 }
 
@@ -190,7 +194,7 @@ fn tudo_nos_dois_lados(p: &PastaDaFila) {
     assert_eq!(aqui, la);
     assert!(!aqui.contains("a0.txt"), "a exclusão de verdade vale");
     assert!(walk(&p.raiz.join("dados/lixeira")).is_empty());
-    assert!(!guarda(p).exists());
+    assert!(!tem_copia(p));
 }
 
 /// Troca o estado do app por um novo sobre a mesma pasta de dados.
@@ -346,7 +350,7 @@ async fn copia_da_pasta_antiga_nao_vale_para_a_editada() {
         .map(|_| ())
         .unwrap_err();
     assert_eq!(erro.code.as_deref(), Some(super::RESSINCRONIZAR_PENDENTE));
-    assert!(!guarda(&p).exists());
+    assert!(!tem_copia(&p));
     assert_eq!(foto(), antes, "as listas do par antigo ficam como estavam");
     p.encerrar().await;
 }
@@ -365,6 +369,91 @@ async fn limite_de_exclusoes_le_a_lista_restaurada() {
     assert_eq!(itens, Some(1000));
     assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
     tudo_nos_dois_lados(&p);
+    p.encerrar().await;
+}
+
+/// Como a 1.2.1 deixa a pasta ao se atualizar: sem nada em `<dados>/listas`.
+async fn vindo_da_1_2_1(p: &mut PastaDaFila) {
+    let _ = fs::remove_dir_all(p.raiz.join("dados/listas"));
+    reabrir(p).await;
+}
+
+/// A 1.2.1 parou uma rodada para se atualizar e as listas ficaram dizendo que
+/// tudo subiu. O estado é montado: rodada inteira e parte da nuvem retirada.
+#[tokio::test]
+async fn atualizacao_depois_de_parada_ruim_nao_apaga() {
+    let Some(mut p) =
+        PastaDaFila::preparar_na_conta("paravelha", 1000, conta_com_nome_proprio).await
+    else {
+        return;
+    };
+    p.state.settings.lock().await.max_exclusoes = 0;
+    novos_no_computador(&p);
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    for n in 0..NOVOS / 2 {
+        fs::remove_file(p.nuvem.join(format!("n/novo{n}.txt"))).unwrap();
+    }
+    vindo_da_1_2_1(&mut p).await;
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    tudo_nos_dois_lados(&p);
+    p.encerrar().await;
+}
+
+/// O mesmo com o defeito de verdade: várias paradas sem a cópia da versão nova.
+#[tokio::test]
+async fn atualizacao_depois_de_paradas_reais_nao_apaga() {
+    let Some(mut p) =
+        PastaDaFila::preparar_na_conta("paravelhareal", 1000, conta_com_nome_proprio).await
+    else {
+        return;
+    };
+    p.state.settings.lock().await.max_exclusoes = 0;
+    for (i, quantos) in [40, 100, 150, 200, 300, 400, 500, 600, 700, 800]
+        .into_iter()
+        .enumerate()
+    {
+        // Sem mudanças: deixa a `-old`, como em toda pasta em uso.
+        assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+        for n in 0..NOVOS {
+            escrever(&p.local, &format!("n{i}/novo{n}.txt"), "novo");
+        }
+        let destino = p.nuvem.join(format!("n{i}"));
+        comecar_e_parar(&p, Copiados(quantos), &destino, true).await;
+        vindo_da_1_2_1(&mut p).await;
+        assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+        assert!(
+            walk(&p.raiz.join("dados/lixeira")).is_empty(),
+            "parada com {quantos} copiados"
+        );
+        assert_eq!(nomes(&p.local).len(), 1000 + NOVOS * (i + 1));
+        assert_eq!(nomes(&p.local), nomes(&p.nuvem));
+    }
+    p.encerrar().await;
+}
+
+/// Pasta em ordem vinda da 1.2.1: o que foi apagado com o app fechado sai da
+/// nuvem, e só a primeira rodada parte das `-old`.
+#[tokio::test]
+async fn atualizacao_normal_aplica_exclusoes_e_depois_usa_as_listas() {
+    let Some(mut p) =
+        PastaDaFila::preparar_na_conta("paranormal", 50, conta_com_nome_proprio).await
+    else {
+        return;
+    };
+    escrever(&p.local, "ultimo.txt", "da última rodada da 1.2.1");
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    vindo_da_1_2_1(&mut p).await;
+    fs::remove_file(p.local.join("a5.txt")).unwrap();
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    assert!(!p.nuvem.join("a5.txt").exists(), "a exclusão vale");
+    assert_eq!(nomes(&p.local), nomes(&p.nuvem));
+
+    // A `-old` não tem este arquivo: partindo dela, ele voltaria.
+    reabrir(&mut p).await;
+    fs::remove_file(p.local.join("ultimo.txt")).unwrap();
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    assert!(!p.nuvem.join("ultimo.txt").exists());
+    assert!(!p.local.join("ultimo.txt").exists());
     p.encerrar().await;
 }
 

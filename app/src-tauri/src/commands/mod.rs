@@ -8,7 +8,7 @@ mod system;
 
 pub use contas::*;
 pub use files::*;
-pub(crate) use listas::{completar_guarda, descartar_guarda};
+pub(crate) use listas::{completar_guarda, confirmar_listas, descartar_guarda};
 pub use perfis::*;
 pub use previa::*;
 pub use sincronia::*;

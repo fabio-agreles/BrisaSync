@@ -11,6 +11,11 @@
 //!
 //! Partir de listas antigas é seguro: o que a rodada parada já copiou está igual
 //! dos dois lados.
+//!
+//! Até a 1.2.1 não havia cópia, e a última rodada pode ter sido parada (até para
+//! instalar a atualização). Por isso, enquanto nenhuma rodada desta versão em
+//! diante valer para a pasta (`MARCA`), ela parte das `-old`, que o rclone deixa
+//! com a lista de antes da última rodada.
 
 use super::sincronia::*;
 use crate::{
@@ -29,6 +34,8 @@ use std::{
 const LADOS: [&str; 2] = ["path1", "path2"];
 /// Gravado por último e apagado primeiro: com ele, a cópia está completa.
 const REGISTRO: &str = "registro.json";
+/// As listas do par gravado aqui são confiáveis: uma rodada com cópia já valeu.
+const MARCA: &str = "confiavel.json";
 
 /// Serializa quem mexe nas cópias: a tarefa que termina pode ser lida pelo
 /// monitor e por quem a parou ao mesmo tempo. Só E/S curta, sem `await`.
@@ -58,6 +65,12 @@ impl Registro {
         nomes_possiveis_da_sessao(&self.nuvem, &self.computador)
             == nomes_possiveis_da_sessao(nuvem, computador)
     }
+}
+
+#[derive(Default, PartialEq, Serialize, Deserialize)]
+struct Marca {
+    nuvem: String,
+    computador: String,
 }
 
 fn pasta_da_guarda(dados: &Path, id: &str) -> PathBuf {
@@ -104,11 +117,52 @@ fn copiar_par(guarda: &Path, indice: usize, par: [PathBuf; 2]) -> std::io::Resul
     Ok(())
 }
 
+/// Uma marca ilegível não prova nada: vale como ausente.
+fn ler_marca(guarda: &Path) -> std::io::Result<Option<Marca>> {
+    match std::fs::read(guarda.join(MARCA)) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).ok()),
+        Err(erro) if erro.kind() == ErrorKind::NotFound => Ok(None),
+        Err(erro) => Err(erro),
+    }
+}
+
+/// Só grava quando muda: a rodada automática passa aqui o tempo todo.
+fn marcar_confiavel(guarda: &Path, (nuvem, computador): &(String, String)) -> std::io::Result<()> {
+    let marca = Marca {
+        nuvem: nuvem.clone(),
+        computador: computador.clone(),
+    };
+    if ler_marca(guarda)?.is_some_and(|atual| atual == marca) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(guarda)?;
+    write_text(&guarda.join(MARCA), &serde_json::to_string_pretty(&marca)?)
+}
+
+/// Põe as `-old` no lugar das listas, em cada sessão possível do par que as tenha
+/// dos dois lados. As `-old` ficam, então repetir dá no mesmo.
+fn partir_das_anteriores(dir: &Path, nuvem: &str, computador: &str) -> std::io::Result<()> {
+    let _trava = trava();
+    for sessao in nomes_possiveis_da_sessao(nuvem, computador) {
+        let anteriores = LADOS.map(|lado| lista(dir, &sessao, lado, "-old"));
+        if !anteriores.iter().all(|arquivo| arquivo.is_file()) {
+            continue;
+        }
+        for (lado, anterior) in LADOS.into_iter().zip(anteriores) {
+            write_bytes(&lista(dir, &sessao, lado, ""), &std::fs::read(anterior)?)?;
+        }
+    }
+    Ok(())
+}
+
+/// Apaga a cópia; a `MARCA` fica.
 fn apagar_guarda(guarda: &Path) -> std::io::Result<()> {
     remover(&guarda.join(REGISTRO))?;
     if let Ok(entradas) = std::fs::read_dir(guarda) {
         for entrada in entradas.flatten() {
-            let _ = std::fs::remove_file(entrada.path());
+            if entrada.file_name() != MARCA {
+                let _ = std::fs::remove_file(entrada.path());
+            }
         }
         let _ = std::fs::remove_dir(guarda);
     }
@@ -247,8 +301,31 @@ pub(super) async fn guardar_listas(
     Ok(iniciada_em)
 }
 
-/// O resultado da rodada vale, ou a pasta foi removida: a cópia não serve mais.
-/// Se não der para apagá-la, a próxima rodada só parte de listas mais antigas.
+/// O resultado da rodada do par `alvo` vale: as listas passam a ser confiáveis e a
+/// cópia sai, nesta ordem.
+pub(crate) fn confirmar_listas(dados: &Path, id: &str, alvo: &(String, String)) {
+    let marcada = {
+        let _trava = trava();
+        marcar_confiavel(&pasta_da_guarda(dados, id), alvo)
+    };
+    if let Err(erro) = marcada {
+        eprintln!("listas: não foi possível marcar as de {id}: {erro}");
+    }
+    descartar_guarda(dados, id);
+}
+
+/// A pasta foi editada: a próxima rodada que valer marca de novo.
+pub(super) fn esquecer_marca(dados: &Path, id: &str) {
+    let _trava = trava();
+    let guarda = pasta_da_guarda(dados, id);
+    if let Err(erro) = remover(&guarda.join(MARCA)) {
+        eprintln!("listas: não foi possível apagar a marca de {id}: {erro}");
+    }
+    // Só sai se estiver vazia.
+    let _ = std::fs::remove_dir(guarda);
+}
+
+/// A cópia não serve mais. Se não der para apagá-la, a próxima rodada só parte de listas mais antigas.
 pub(crate) fn descartar_guarda(dados: &Path, id: &str) {
     let _trava = trava();
     if let Err(erro) = apagar_guarda(&pasta_da_guarda(dados, id)) {
@@ -282,8 +359,8 @@ pub(crate) async fn completar_guarda(
     }
 }
 
-/// Se a rodada anterior da pasta não terminou de forma confiável, devolve as
-/// listas ao estado de antes dela. Só com a vez e com o motor ligado.
+/// Se a rodada anterior da pasta não terminou de forma confiável, ou é de uma
+/// versão que não fazia a cópia, devolve as listas ao estado de antes dela. Só com a vez e com o motor ligado.
 ///
 /// `false` = não há de onde partir e a pasta ficou marcada para ressincronizar:
 /// refaça o preparo. Quando a escolha é do usuário, o erro é o de pasta que
@@ -299,6 +376,9 @@ pub(super) async fn retomar_listas(
         fora_do_executor(move || ler_registro(&guarda)).await?
     };
     let Some(registro) = lida.map_err(erro_de_disco)? else {
+        if !ressincroniza && profile.last_sync.is_some() {
+            conferir_marca(state, profile, guarda).await?;
+        }
         return Ok(true);
     };
     let do_par = registro.do_par(&profile.remote(), &profile.local_path);
@@ -355,6 +435,25 @@ pub(super) async fn retomar_listas(
         return Err(erro_ressincronizar_pendente());
     }
     Ok(false)
+}
+
+/// Sem a marca do par, a primeira rodada desta versão parte das `-old`.
+async fn conferir_marca(state: &AppState, profile: &Profile, guarda: PathBuf) -> AppResult<()> {
+    let (nuvem, computador) = (profile.remote(), profile.local_path.clone());
+    let sessoes = nomes_possiveis_da_sessao(&nuvem, &computador);
+    let marca = fora_do_executor(move || ler_marca(&guarda))
+        .await?
+        .map_err(erro_de_disco)?;
+    if marca.is_some_and(|m| nomes_possiveis_da_sessao(&m.nuvem, &m.computador) == sessoes) {
+        return Ok(());
+    }
+    let dir = pasta_das_listas(state).await.ok_or_else(erro_sem_pasta)?;
+    tirar_travas_mortas(state, &dir, sessoes.to_vec())
+        .await?
+        .ok_or_else(erro_ainda_em_andamento)?;
+    fora_do_executor(move || partir_das_anteriores(&dir, &nuvem, &computador))
+        .await?
+        .map_err(erro_de_disco)
 }
 
 /// Tira as travas das sessões deixadas por um motor que não existe mais, ou pelo
@@ -584,6 +683,46 @@ mod tests {
         assert!(registro.do_par(NUVEM, LOCAL));
         assert!(!registro.do_par(NUVEM, "/casa/outra"));
         assert!(!registro.do_par("conta2:nuvem", LOCAL));
+    }
+
+    #[test]
+    fn marca_sobrevive_a_copia_e_sai_na_edicao() {
+        let p = Pastas::novas("marca");
+        let alvo = (NUVEM.to_string(), LOCAL.to_string());
+        assert!(ler_marca(&p.guarda).unwrap().is_none());
+        confirmar_listas(&p.raiz, "p", &alvo);
+        p.guardar(false, 1);
+        assert!(ler_registro(&p.guarda).unwrap().is_some());
+        confirmar_listas(&p.raiz, "p", &alvo);
+        assert!(ler_registro(&p.guarda).unwrap().is_none());
+        assert!(ler_marca(&p.guarda).unwrap().is_some());
+        // Editada com cópia pendente: só a marca sai.
+        p.guardar(false, 2);
+        esquecer_marca(&p.raiz, "p");
+        assert!(ler_marca(&p.guarda).unwrap().is_none());
+        assert_eq!(p.registro().iniciada_em, 2);
+        // Removida: não sobra nada.
+        confirmar_listas(&p.raiz, "p", &alvo);
+        descartar_guarda(&p.raiz, "p");
+        esquecer_marca(&p.raiz, "p");
+        assert!(!p.guarda.exists());
+    }
+
+    #[test]
+    fn so_parte_das_anteriores_com_os_dois_lados() {
+        let p = Pastas::novas("anteriores");
+        p.escrever(SESSAO, "", "atual");
+        partir_das_anteriores(&p.dir, NUVEM, LOCAL).unwrap();
+        assert_eq!(p.ler(SESSAO, ""), dois("atual"));
+        std::fs::write(lista(&p.dir, SESSAO, "path1", "-old"), "anterior").unwrap();
+        partir_das_anteriores(&p.dir, NUVEM, LOCAL).unwrap();
+        assert_eq!(p.ler(SESSAO, ""), dois("atual"));
+        p.escrever(SESSAO, "-old", "anterior");
+        for _ in 0..2 {
+            partir_das_anteriores(&p.dir, NUVEM, LOCAL).unwrap();
+            assert_eq!(p.ler(SESSAO, ""), dois("anterior"));
+            assert_eq!(p.ler(SESSAO, "-old"), dois("anterior"));
+        }
     }
 
     /// Lista de `fim` com data de `ms`.

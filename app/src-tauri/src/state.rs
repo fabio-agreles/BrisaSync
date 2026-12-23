@@ -759,9 +759,9 @@ impl AppState {
 
     /// `concluir_job_detalhado`, dizendo se o fim foi `informado` pelo rclone (e
     /// não deduzido de um motor que parou de responder). Só um resultado
-    /// informado e aplicável descarta a cópia das listas de antes da rodada, e
-    /// antes de a tarefa sair das pendentes: a próxima da pasta pode começar logo
-    /// em seguida (ver `commands::listas`).
+    /// informado e aplicável marca as listas como confiáveis e descarta a cópia
+    /// das de antes da rodada, antes de a tarefa sair das pendentes: a próxima da
+    /// pasta pode começar logo em seguida (ver `commands::listas`).
     pub async fn concluir_job(
         &self,
         job_id: u64,
@@ -779,7 +779,11 @@ impl AppState {
                     Conclusao::Descartada
                 } else {
                     if informado {
-                        crate::commands::descartar_guarda(&self.dir, &record.profile_id);
+                        crate::commands::confirmar_listas(
+                            &self.dir,
+                            &record.profile_id,
+                            &record.alvo,
+                        );
                     }
                     Conclusao::Aplicar
                 }
