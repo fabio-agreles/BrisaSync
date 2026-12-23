@@ -1,8 +1,27 @@
 import { useEffect, useState } from "react";
 import { Icon } from "../../components/Icons";
+import { Modal } from "../../components/Modal";
 import { useT } from "../../lib/i18n";
+import { MODELOS, aplicarModelo, estadoDoModelo, type Modelo } from "../../lib/modelosDeFiltro";
 import { erroDoProxy } from "../../lib/proxy";
 import type { Settings as SettingsModel } from "../../lib/types";
+
+const TEXTO_DOS_MODELOS: Record<Modelo["id"], { nome: string; descricao: string }> = {
+  temporarios: {
+    nome: "Temporários",
+    descricao:
+      "Arquivos passageiros, downloads pela metade e arquivos que o sistema cria nas pastas.",
+  },
+  programacao: {
+    nome: "Programação",
+    descricao: "Histórico do Git, bibliotecas baixadas e arquivos de apoio das ferramentas.",
+  },
+  office: {
+    nome: "Office",
+    descricao:
+      "Arquivos de trava que o Office e o LibreOffice criam enquanto um documento está aberto.",
+  },
+};
 
 /** Aba de Ajustes: Sincronização automática, intervalo, banda, regras de ignorar e proxy. */
 export function AbaSincronizacao({
@@ -19,6 +38,8 @@ export function AbaSincronizacao({
   const [down, setDown] = useState(settings.bandwidthDown);
   const [newRule, setNewRule] = useState("");
   const [proxy, setProxy] = useState(settings.proxy);
+  // Modelo esperando a confirmação: mudar as regras faz tudo ser conferido de novo.
+  const [pedido, setPedido] = useState<{ modelo: Modelo; ligar: boolean } | null>(null);
 
   useEffect(() => {
     setProxy(settings.proxy);
@@ -53,6 +74,14 @@ export function AbaSincronizacao({
     }
     onUpdate({ ignoreRules: [...settings.ignoreRules, rule] });
     setNewRule("");
+  };
+
+  const confirmarModelo = () => {
+    if (!pedido) return;
+    onUpdate({
+      ignoreRules: aplicarModelo(settings.ignoreRules, pedido.modelo, pedido.ligar),
+    });
+    setPedido(null);
   };
 
   return (
@@ -249,6 +278,34 @@ export function AbaSincronizacao({
               "Valem para todas as pastas. Ao mudar as regras, a próxima sincronização de cada pasta confere tudo de novo — pode demorar mais que o normal.",
             )}
           </div>
+          {MODELOS.map((modelo) => {
+            const estado = estadoDoModelo(settings.ignoreRules, modelo);
+            const { nome, descricao } = TEXTO_DOS_MODELOS[modelo.id];
+            const idDescricao = `modelo-${modelo.id}`;
+            return (
+              <div className="row" key={modelo.id}>
+                <div className="row-text">
+                  <div className="row-title">{t(nome)}</div>
+                  <div className="row-desc" id={idDescricao}>
+                    {t(descricao)} {t("Regras: {regras}", { regras: modelo.regras.join(", ") })}
+                    {estado === "algumas"
+                      ? ` — ${t("Algumas destas regras já estão na lista.")}`
+                      : null}
+                  </div>
+                </div>
+                <div className="row-control">
+                  <button
+                    className={`switch ${estado === "todas" ? "on" : ""}`}
+                    role="switch"
+                    aria-checked={estado === "todas"}
+                    aria-label={t("Modelo {nome}", { nome: t(nome) })}
+                    aria-describedby={idDescricao}
+                    onClick={() => setPedido({ modelo, ligar: estado !== "todas" })}
+                  />
+                </div>
+              </div>
+            );
+          })}
           <div className="rules">
             {settings.ignoreRules.map((rule) => (
               <span className="rule" key={rule}>
@@ -283,6 +340,46 @@ export function AbaSincronizacao({
           </div>
         </div>
       </section>
+      {pedido ? (
+        <Modal
+          title={t(pedido.ligar ? "Ligar o modelo {nome}?" : "Desligar o modelo {nome}?", {
+            nome: t(TEXTO_DOS_MODELOS[pedido.modelo.id].nome),
+          })}
+          onClose={() => setPedido(null)}
+          footer={
+            <>
+              <button className="btn ghost" onClick={() => setPedido(null)}>
+                {t("Cancelar")}
+              </button>
+              <button className="btn primary" onClick={confirmarModelo}>
+                {pedido.ligar ? t("Ligar modelo") : t("Desligar modelo")}
+              </button>
+            </>
+          }
+        >
+          <p>
+            {pedido.ligar
+              ? t("Estas regras entram na lista: {regras}", {
+                  regras: pedido.modelo.regras
+                    .filter((regra) => !settings.ignoreRules.includes(regra))
+                    .join(", "),
+                })
+              : t("Estas regras saem da lista: {regras}", {
+                  regras: pedido.modelo.regras.join(", "),
+                })}
+          </p>
+          <p>
+            {pedido.ligar
+              ? t(
+                  "O que já está na nuvem continua lá, mas o que as regras deixam de fora para de ser atualizado.",
+                )
+              : t("Os arquivos que estas regras deixavam de fora voltam a ser sincronizados.")}{" "}
+            {t(
+              "Na próxima sincronização, cada pasta confere tudo de novo — pode demorar mais que o normal.",
+            )}
+          </p>
+        </Modal>
+      ) : null}
       {/* Rede */}
       <section className="card">
         <div className="card-head">

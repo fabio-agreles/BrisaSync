@@ -659,6 +659,30 @@ const EN: Record<string, string> = {
   "Aplicado na próxima sincronização.": "Applied on the next sync.",
   "Salvar limites": "Save limits",
   "Regras de ignorar": "Ignore rules",
+  "Temporários": "Temporary files",
+  "Arquivos passageiros, downloads pela metade e arquivos que o sistema cria nas pastas.":
+    "Short-lived files, unfinished downloads and files the system creates inside folders.",
+  "Programação": "Programming",
+  "Histórico do Git, bibliotecas baixadas e arquivos de apoio das ferramentas.":
+    "Git history, downloaded libraries and support files created by tools.",
+  "Office": "Office",
+  "Arquivos de trava que o Office e o LibreOffice criam enquanto um documento está aberto.":
+    "Lock files that Office and LibreOffice create while a document is open.",
+  "Regras: {regras}": "Rules: {regras}",
+  "Algumas destas regras já estão na lista.": "Some of these rules are already on the list.",
+  "Modelo {nome}": "{nome} preset",
+  "Ligar o modelo {nome}?": "Turn on the {nome} preset?",
+  "Desligar o modelo {nome}?": "Turn off the {nome} preset?",
+  "Ligar modelo": "Turn on preset",
+  "Desligar modelo": "Turn off preset",
+  "Estas regras entram na lista: {regras}": "These rules are added to the list: {regras}",
+  "Estas regras saem da lista: {regras}": "These rules are removed from the list: {regras}",
+  "O que já está na nuvem continua lá, mas o que as regras deixam de fora para de ser atualizado.":
+    "What is already in the cloud stays there, but whatever the rules leave out stops being updated.",
+  "Os arquivos que estas regras deixavam de fora voltam a ser sincronizados.":
+    "The files these rules left out are synced again.",
+  "Na próxima sincronização, cada pasta confere tudo de novo — pode demorar mais que o normal.":
+    "On the next sync, each folder checks everything again — it may take longer than usual.",
   "Versão de teste: pode ter falhas.": "Test version: it may have bugs.",
   "Versão de teste: pode ter falhas. Se algo der errado, conte em github.com/fabio-agreles/BrisaSync/issues.":
     "Test version: it may have bugs. If something goes wrong, tell us at github.com/fabio-agreles/BrisaSync/issues.",

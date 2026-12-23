@@ -461,6 +461,43 @@ mod testes {
     }
 
     #[test]
+    fn modelos_prontos_valem_como_regras() {
+        // Os mesmos valores de src/lib/modelosDeFiltro.ts: mude os dois juntos.
+        let modelos = [
+            "*.tmp",
+            "*.temp",
+            "*.part",
+            "*.crdownload",
+            "Thumbs.db",
+            "desktop.ini",
+            ".DS_Store",
+            ".git/",
+            "node_modules/",
+            "__pycache__/",
+            ".venv/",
+            ".gradle/",
+            "~$*",
+            ".~lock.*#",
+        ];
+        for regra in modelos {
+            assert!(validar_regra(regra).is_ok(), "{regra:?} deveria valer");
+        }
+        let linhas: Vec<String> = modelos.iter().map(|r| format!("- {r}")).collect();
+        let f = Filtro::novo(&linhas);
+        for arquivo in ["~$relatorio.docx", "Docs/~$relatorio.docx", ".~lock.a.odt#"] {
+            assert!(f.exclui(arquivo, false), "{arquivo} deveria ficar de fora");
+        }
+        assert!(f.exclui_pasta("node_modules"));
+        assert!(f.exclui_pasta("projeto/app/node_modules"));
+        for pasta in ["build", "dist", "target", "projeto/build"] {
+            assert!(!f.exclui_pasta(pasta), "{pasta} deveria entrar");
+        }
+        for arquivo in ["relatorio.docx", "build/saida.txt", "node_modules"] {
+            assert!(!f.exclui(arquivo, false), "{arquivo} deveria entrar");
+        }
+    }
+
+    #[test]
     fn alternativas_seguem_casando_com_o_resto() {
         let f = filtro(&["- {a,ab}c*.txt", "- /x/{*,*/**}.bak"]);
         assert!(f.exclui("ac.txt", false));
