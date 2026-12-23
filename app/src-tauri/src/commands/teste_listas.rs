@@ -203,13 +203,20 @@ fn tem_copia(p: &PastaDaFila) -> bool {
 /// Pasta sincronizada com arquivos novos no computador e uma exclusão de
 /// verdade, com a rodada parada no meio do envio.
 async fn parada_no_meio(nome: &str, conta: fn(&str, &Path) -> String) -> Option<PastaDaFila> {
-    let p = PastaDaFila::preparar_na_conta(nome, 1000, conta).await?;
-    p.state.settings.lock().await.max_exclusoes = 0;
-    assert!(!tem_copia(&p), "rodada que valeu não deixa cópia");
-    novos_no_computador(&p);
-    comecar_e_parar(&p, Copiados(150), &p.nuvem.join("n"), false).await;
-    assert!(tem_copia(&p));
-    Some(p)
+    for _ in 0..5 {
+        let p = PastaDaFila::preparar_na_conta(nome, 1000, conta).await?;
+        p.state.settings.lock().await.max_exclusoes = 0;
+        assert!(!tem_copia(&p), "rodada que valeu não deixa cópia");
+        novos_no_computador(&p);
+        comecar_e_parar(&p, Copiados(150), &p.nuvem.join("n"), false).await;
+        if tem_copia(&p) {
+            return Some(p);
+        }
+        // Máquina ocupada: a rodada acabou antes da parada, e o resultado valeu.
+        tudo_nos_dois_lados(&p);
+        p.encerrar().await;
+    }
+    panic!("nenhuma parada pegou a rodada no meio");
 }
 
 fn novos_no_computador(p: &PastaDaFila) {
@@ -392,12 +399,19 @@ async fn limite_de_exclusoes_le_a_lista_restaurada() {
     let Some(p) = parada_no_meio("paralimite", conta_com_nome_proprio).await else {
         return;
     };
+    // Os 1000 de antes, mais e menos o que a parada provou.
+    let na_copia = walk(&guarda(&p))
+        .into_iter()
+        .find(|c| c.to_string_lossy().ends_with(".path1.lst"))
+        .and_then(|c| crate::exclusoes::contar_itens_da_lista(&c));
+    let na_nuvem = p.na_nuvem() as u64;
+    assert!(na_copia.is_some_and(|itens| (999..=na_nuvem.max(1000)).contains(&itens)));
     let pasta = p.state.profiles.lock().await[0].clone();
     assert!(super::listas::retomar_listas(&p.state, &pasta, false)
         .await
         .unwrap());
     let itens = super::itens_da_lista_vigente(&p.state, &pasta.remote(), &pasta.local_path).await;
-    assert_eq!(itens, Some(1000));
+    assert_eq!(itens, na_copia);
     assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
     tudo_nos_dois_lados(&p);
     p.encerrar().await;
