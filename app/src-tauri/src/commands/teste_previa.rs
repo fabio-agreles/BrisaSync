@@ -100,6 +100,10 @@ fn da_previa(previa: &Previa, nuvem: &Path) -> Mudancas {
 
 /// Roda de verdade e devolve o que o log da rodada diz que ela fez.
 async fn rodar_e_ler(p: &PastaDaFila) -> Mudancas {
+    rodar_e_ler_com_log(p).await.0
+}
+
+async fn rodar_e_ler_com_log(p: &PastaDaFila) -> (Mudancas, String) {
     start_profile_with(&p.state, "p", false, false, true)
         .await
         .expect("rodada");
@@ -117,7 +121,6 @@ async fn rodar_e_ler(p: &PastaDaFila) -> Mudancas {
                 &r.log,
                 &record.alvo.0,
                 &record.alvo.1,
-                false,
                 |nome, acao| mudancas.entry(acao).or_default().push(nome),
             );
             let mut pastas = p.state.profiles.lock().await;
@@ -134,7 +137,7 @@ async fn rodar_e_ler(p: &PastaDaFila) -> Mudancas {
             for nomes in mudancas.values_mut() {
                 *nomes = curtos(nomes, &p.nuvem);
             }
-            return mudancas;
+            return (mudancas, r.log);
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -336,7 +339,7 @@ fn grupos(previa: &Previa, nuvem: &Path) -> [Nomes; 5] {
 /// inclusive com nomes que imitam o log do rclone, e nada muda por causa dela.
 #[tokio::test]
 async fn previa_igual_ao_disco_em_vinte_cenarios_por_semente() {
-    const BASES: [&str; 13] = [
+    const BASES: [&str; 17] = [
         "simples",
         "novo - com traço",
         "ação 🌊",
@@ -350,6 +353,10 @@ async fn previa_igual_ao_disco_em_vinte_cenarios_por_semente() {
         "Path1:  5 changes: 9 deleted",
         "NOTICE: a: Copied (new)",
         " começa com espaço",
+        "\"entre aspas\"",
+        "asp\"as: \"y\"",
+        "família 👨\u{200d}👩\u{200d}👧",
+        "às 10\u{202f}h\u{a0}30 \\ fim",
     ];
     const FINS: [&str; 4] = [".txt", "", " ", ".txt "];
     let Some(p) = PastaDaFila::preparar("previavinte", 40).await else {
@@ -361,7 +368,7 @@ async fn previa_igual_ao_disco_em_vinte_cenarios_por_semente() {
         let mut sorte = Sorte(semente);
         for cenario in 0..20 {
             let nome = |sorte: &mut Sorte, passo: usize| {
-                let (base, fim) = (BASES[sorte.ate(13)], FINS[sorte.ate(4)]);
+                let (base, fim) = (BASES[sorte.ate(17)], FINS[sorte.ate(4)]);
                 format!("{base} {semente}-{cenario}-{passo}{fim}")
             };
             for passo in 0..8 {
@@ -416,6 +423,99 @@ async fn previa_igual_ao_disco_em_vinte_cenarios_por_semente() {
         houve.iter().all(|n| *n >= 10),
         "pouco exercitado: {houve:?}"
     );
+    p.encerrar().await;
+}
+
+/// Nomes que o rclone escreve entre aspas: prévia, atividade e o eco da pasta
+/// local saem como estão no disco, também num conflito.
+#[cfg(unix)]
+#[tokio::test]
+async fn nomes_entre_aspas_batem_com_o_disco() {
+    let Some(p) = PastaDaFila::preparar("previaaspas", 12).await else {
+        return;
+    };
+    let nomes = [
+        "\"inteiro\"",
+        "asp\"as.txt",
+        "barra\\x",
+        "Captura às 10\u{202f}h.png",
+        "nb\u{a0}x",
+        "família 👨\u{200d}👩\u{200d}👧.jpg",
+        "x: \"y\"",
+        "fim\\",
+        "di\"r/\"f\"",
+    ];
+    // Dois conflitos; dos outros, três de lá e quatro daqui.
+    for (i, nome) in nomes.iter().enumerate() {
+        if i < 2 || i % 2 == 0 {
+            escrever(&p.local, nome, "daqui");
+        }
+        if i < 2 || i % 2 == 1 {
+            escrever(&p.nuvem, nome, "da nuvem");
+        }
+    }
+    for volta in 0..2 {
+        if volta == 1 {
+            // Agora somem: três daqui e três de lá.
+            for nome in &nomes[2..5] {
+                fs::remove_file(p.local.join(nome)).unwrap();
+            }
+            for nome in &nomes[5..8] {
+                fs::remove_file(p.nuvem.join(nome)).unwrap();
+            }
+        }
+        let disco = [relativos(&p.nuvem), relativos(&p.local)];
+        let previa = prever(&p.state, "p").await.unwrap();
+        let (atividade, log) = rodar_e_ler_com_log(&p).await;
+        let feito = pelo_disco(&disco, &p, false);
+        assert_eq!(grupos(&previa, &p.nuvem), feito);
+        assert_eq!(feito[4].len(), if volta == 0 { 2 } else { 0 });
+        assert_eq!(da_previa(&previa, &p.nuvem), atividade);
+        let ecos = crate::monitor::texto::escritas_locais(&log).unwrap();
+        let ecos: Nomes = ecos.into_iter().collect();
+        let esperados: Nomes = feito[1]
+            .union(&feito[2])
+            .map(|nome| p.local.join(nome).to_string_lossy().to_string())
+            .collect();
+        assert_eq!(ecos, esperados);
+    }
+    p.encerrar().await;
+}
+
+/// A pasta que faltava é conferida de novo com a vez na mão: sem resposta, a
+/// prévia desiste no prazo e solta a fila.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn conferir_a_pasta_que_faltava_tem_prazo() {
+    let Some(p) = PastaDaFila::preparar("previaprazo", 1).await else {
+        return;
+    };
+    {
+        let mut pastas = p.state.profiles.lock().await;
+        pastas[0].remote_path = "ainda-nao-existe".into();
+        pastas[0].resync_needed = true;
+        pastas[0].last_sync = None;
+    }
+    let pid = p.state.rclone.pid().await.expect("motor").to_string();
+    let sinal = |nome: &str| {
+        let ok = std::process::Command::new("kill")
+            .args([nome, &pid])
+            .status()
+            .expect("kill");
+        assert!(ok.success());
+    };
+    let vez = p.state.vez_da_rodada.lock().await;
+    let pedido = tokio::time::timeout(Duration::from_secs(12), prever(&p.state, "p"));
+    let (resultado, ()) = tokio::join!(pedido, async {
+        // Tempo de preparar; depois o motor congela.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        sinal("-STOP");
+        drop(vez);
+    });
+    sinal("-CONT");
+    let erro = resultado.expect("prendeu a fila").unwrap_err();
+    assert_eq!(erro.code.as_deref(), Some(super::LISTAGEM_ADIADA));
+    assert_livre(&p.state, "p").await;
     p.encerrar().await;
 }
 

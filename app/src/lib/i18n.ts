@@ -1249,6 +1249,8 @@ const EN: Record<string, string> = {
   "e mais {n}": "and {n} more",
   "A lista não está completa: só as exclusões aparecem aqui.":
     "The list is not complete: only the deletions are shown here.",
+  "A lista não está completa: faltam as cópias. Nenhuma exclusão foi encontrada.":
+    "The list is not complete: the copies are missing. No deletions were found.",
   "Pasta adicionada, mas desativada. Ative em Pastas quando quiser.":
     "Folder added, but turned off. Turn it on in Folders whenever you like.",
   "Deixar desativada": "Leave it off",

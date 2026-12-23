@@ -90,6 +90,16 @@ fn erro_motor_parou() -> AppError {
     )
 }
 
+fn erro_pasta_sem_resposta() -> AppError {
+    AppError::com_codigo(
+        LISTAGEM_ADIADA,
+        crate::idioma::texto(
+            "a pasta na nuvem ou no computador não respondeu a tempo; nada foi alterado",
+            "the cloud or computer folder did not respond in time; nothing was changed",
+        ),
+    )
+}
+
 /// Erro da simulação, com a causa estável e o texto amigável das rodadas.
 fn erro_do_motor(bruto: &str) -> AppError {
     let mensagem = texto::friendly_error(bruto);
@@ -295,7 +305,7 @@ fn ler_log(log: &str, remote: &str, local: &str) -> Previa {
             .strip_prefix("- WARNING  ")
             .and_then(|resto| texto::alvo_da_acao(resto, DOIS_LADOS))
         {
-            dos_dois_lados.insert(nome.to_string());
+            dos_dois_lados.insert(nome.into_owned());
         } else if let Some((nome, bytes)) = nome_e_tamanho(mensagem, texto::COPIA_SIMULADA) {
             copias.entry(nome.to_string()).or_insert(bytes);
         } else if let Some((nome, _)) = nome_e_tamanho(mensagem, DATA_SIMULADA) {
@@ -315,7 +325,7 @@ fn ler_log(log: &str, remote: &str, local: &str) -> Previa {
             }
         }
     }
-    texto::cada_mudanca(log, remote, local, true, |nome, acao| {
+    texto::cada_mudanca_simulada(log, remote, local, |nome, acao| {
         let (grupo, tamanhos) = match acao {
             "sent" => (&mut previa.enviar, &copias),
             "received" => (&mut previa.baixar, &copias),
@@ -345,14 +355,14 @@ fn exclusoes_pelas_diferencas(log: &str, previa: &mut Previa) {
         let lado = usize::from(lado == "Path2");
         if let Some(nome) = texto::alvo_da_acao(resto, "File was deleted") {
             com_diferenca[lado].insert(nome.to_string());
-            sumidos[lado].push(nome.to_string());
+            sumidos[lado].push(nome.into_owned());
         } else if let Some(nome) = texto::alvo_da_acao(resto, "File is new") {
-            com_diferenca[lado].insert(nome.to_string());
+            com_diferenca[lado].insert(nome.into_owned());
         } else if let Some((_, nome)) = resto
             .strip_prefix("File changed: ")
             .and_then(|resto| resto.split_once(" - "))
         {
-            com_diferenca[lado].insert(nome.to_string());
+            com_diferenca[lado].insert(texto::sem_aspas(nome).into_owned());
         }
     }
     let [da_nuvem, daqui] = sumidos;
@@ -509,8 +519,11 @@ async fn simular(
     state.rclone.ensure().await?;
     if preparada.faltam != Faltam::default() {
         // A pasta que faltava pode ter nascido durante a espera.
-        let (_, agora) =
-            enquanto_o_pedido_vale(state, id, pedido, conferir_pastas(state, &profile)).await??;
+        let conferir =
+            tokio::time::timeout(PRAZO_DA_RECONFERENCIA, conferir_pastas(state, &profile));
+        let (_, agora) = enquanto_o_pedido_vale(state, id, pedido, conferir)
+            .await?
+            .map_err(|_| erro_pasta_sem_resposta())??;
         if agora != preparada.faltam {
             return Ok(None);
         }
@@ -858,6 +871,35 @@ mod tests {
             ler_log(&log, "nuvem:", "/b").enviar,
             grupo(Some(9), &[&format!("{imita}.txt")])
         );
+    }
+
+    /// Linhas reais: o bisync põe entre aspas, com escapes, e a cópia não.
+    #[test]
+    fn conflito_e_tamanho_de_nome_entre_aspas() {
+        let log = r#"2026/12/23 14:26:59 NOTICE: - WARNING  New or changed in both paths       - "\"inteiro\""
+2026/12/23 14:26:59 NOTICE: "inteiro": Skipped rename as --dry-run is set
+2026/12/23 14:26:59 NOTICE: - Path1    Queue copy to Path2       - "/b/di\"r/f"
+2026/12/23 14:26:59 NOTICE: di"r/f: Skipped copy as --dry-run is set (size 7)
+"#;
+        assert_eq!(
+            ler_log(log, "nuvem:", "/b"),
+            Previa {
+                baixar: grupo(Some(7), &["di\"r/f"]),
+                conflitos: grupo(None, &["\"inteiro\""]),
+                ..Default::default()
+            }
+        );
+    }
+
+    #[test]
+    fn exclusoes_pelas_diferencas_com_nome_entre_aspas() {
+        let log = r#"2026/12/23 14:26:59 NOTICE: - Path1    File was deleted          - "asp\"as"
+2026/12/23 14:26:59 NOTICE: - Path1    File was deleted          - "x: \"y\""
+2026/12/23 14:26:59 NOTICE: - Path2    File changed: size (larger), time (newer) - "asp\"as"
+"#;
+        let mut previa = Previa::default();
+        exclusoes_pelas_diferencas(log, &mut previa);
+        assert_eq!(previa.apagar_aqui, grupo(None, &["x: \"y\""]));
     }
 
     #[test]

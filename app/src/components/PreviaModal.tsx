@@ -246,7 +246,11 @@ function Resultado({ previa, esperaEscolha }: { previa: Previa; esperaEscolha: b
         </div>
       ) : null}
       {previa.parcial ? (
-        <p>{t("A lista não está completa: só as exclusões aparecem aqui.")}</p>
+        <p>
+          {apagarAqui.quantos + apagarNaNuvem.quantos > 0
+            ? t("A lista não está completa: só as exclusões aparecem aqui.")
+            : t("A lista não está completa: faltam as cópias. Nenhuma exclusão foi encontrada.")}
+        </p>
       ) : null}
       {comMudanca.map(([titulo, grupo]) => (
         <details className="previa-grupo" key={titulo}>

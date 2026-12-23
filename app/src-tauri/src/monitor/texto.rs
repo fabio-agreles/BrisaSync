@@ -2,6 +2,7 @@
 //! moveu, a mensagem amigável e se a próxima rodada precisa de `--resync`. Sem
 //! estado: tudo aqui é texto entrando e texto saindo.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 
 use crate::models::{FileChange, Snapshot};
@@ -54,7 +55,7 @@ pub(super) const LIMITE_DE_NOMES: usize = 80;
 
 pub(super) fn file_changes(log: &str, remote: &str, local: &str) -> ArquivosDaRodada {
     let mut rodada = ArquivosDaRodada::default();
-    cada_mudanca(log, remote, local, false, |name, action| {
+    cada_mudanca(log, remote, local, |name, action| {
         if rodada.files.len() < LIMITE_DE_NOMES {
             rodada.files.push(FileChange {
                 name,
@@ -67,11 +68,30 @@ pub(super) fn file_changes(log: &str, remote: &str, local: &str) -> ArquivosDaRo
     rodada
 }
 
-/// Chama `registrar` com o nome e a ação de cada mudança do log, sem repetir.
-/// O log de uma `simulacao` (`dryRun`) tem as mesmas linhas de fila e, na
-/// ressincronização, `Skipped copy` no lugar de `Copied`: nela só valem essas, já
-/// que uma cópia de verdade no meio é de outra tarefa (o log é um só).
+/// Chama `registrar` com o nome e a ação de cada mudança do log de uma rodada, sem
+/// repetir.
 pub(crate) fn cada_mudanca(
+    log: &str,
+    remote: &str,
+    local: &str,
+    registrar: impl FnMut(String, &'static str),
+) {
+    ler_mudancas(log, remote, local, false, registrar);
+}
+
+/// `cada_mudanca` do log de uma simulação (`dryRun`). As linhas de fila são as
+/// mesmas; na ressincronização vem `Skipped copy` no lugar de `Copied`, e só ela
+/// vale: uma cópia de verdade no meio é de outra tarefa (o log é um só).
+pub(crate) fn cada_mudanca_simulada(
+    log: &str,
+    remote: &str,
+    local: &str,
+    registrar: impl FnMut(String, &'static str),
+) {
+    ler_mudancas(log, remote, local, true, registrar);
+}
+
+fn ler_mudancas(
     log: &str,
     remote: &str,
     local: &str,
@@ -115,7 +135,7 @@ pub(crate) fn cada_mudanca(
             ("Path2", _) => ("deletedRemote", local),
             _ => ("deletedLocal", remote),
         };
-        registrar(relativo(caminho, base), action);
+        registrar(relativo(&caminho, base), action);
     }
 }
 
@@ -148,14 +168,77 @@ pub(crate) fn linha_de_um_lado(mensagem: &str) -> Option<(&'static str, &str)> {
         .then(|| (lado, resto.trim_start_matches(' ')))
 }
 
-/// `<acao>       - <nome>` → `<nome>`, inteiro. A ação tem de vir logo no começo:
-/// mais adiante, ela é parte do nome de um arquivo.
-pub(crate) fn alvo_da_acao<'a>(texto: &'a str, acao: &str) -> Option<&'a str> {
+/// `<acao>       - <nome>` → `<nome>`, inteiro e como está no disco. A ação tem de
+/// vir logo no começo: mais adiante, ela é parte do nome de um arquivo.
+pub(crate) fn alvo_da_acao<'a>(texto: &'a str, acao: &str) -> Option<Cow<'a, str>> {
     let resto = texto.strip_prefix(acao)?;
     if !resto.starts_with("  ") {
         return None;
     }
-    resto.trim_start_matches(' ').strip_prefix("- ")
+    let alvo = resto.trim_start_matches(' ').strip_prefix("- ")?;
+    Some(sem_aspas(alvo))
+}
+
+/// Nas linhas `- PathN`, o bisync põe o caminho inteiro entre aspas, no formato do
+/// `strconv.Quote` do Go, quando algo nele pede escape (aspas, `\`, caractere
+/// invisível). Um nome que tem aspas nas pontas também vem assim, então as de fora
+/// nunca são do nome. O que não estiver nesse formato fica como veio.
+pub(crate) fn sem_aspas(alvo: &str) -> Cow<'_, str> {
+    alvo.strip_prefix('"')
+        .and_then(|resto| resto.strip_suffix('"'))
+        .and_then(desfazer_escapes)
+        .map_or(Cow::Borrowed(alvo), Cow::Owned)
+}
+
+/// `None` se houver aspas soltas ou um escape que o Go não escreve.
+fn desfazer_escapes(texto: &str) -> Option<String> {
+    // Em bytes: `\xNN` é um byte solto, não um caractere.
+    let mut saida = Vec::with_capacity(texto.len());
+    let mut resto = texto;
+    while let Some(c) = resto.chars().next() {
+        resto = &resto[c.len_utf8()..];
+        let mut novo = c;
+        if c == '"' {
+            return None;
+        }
+        if c == '\\' {
+            let escape = resto.chars().next()?;
+            resto = &resto[escape.len_utf8()..];
+            let digitos = match escape {
+                'x' => 2,
+                'u' => 4,
+                'U' => 8,
+                _ => 0,
+            };
+            if digitos > 0 {
+                let hexa = resto.get(..digitos)?;
+                if !hexa.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return None;
+                }
+                resto = &resto[digitos..];
+                let valor = u32::from_str_radix(hexa, 16).ok()?;
+                if escape == 'x' {
+                    saida.push(u8::try_from(valor).ok()?);
+                    continue;
+                }
+                novo = char::from_u32(valor)?;
+            } else {
+                novo = match escape {
+                    '"' | '\\' => escape,
+                    'n' => '\n',
+                    't' => '\t',
+                    'r' => '\r',
+                    'a' => '\u{7}',
+                    'b' => '\u{8}',
+                    'f' => '\u{c}',
+                    'v' => '\u{b}',
+                    _ => return None,
+                };
+            }
+        }
+        saida.extend_from_slice(novo.encode_utf8(&mut [0; 4]).as_bytes());
+    }
+    Some(String::from_utf8_lossy(&saida).into_owned())
 }
 
 /// A ressincronização não tem linhas de fila: copia direto, primeiro num
@@ -168,7 +251,7 @@ fn metade_da_ressincronizacao(line: &str) -> Option<Option<&'static str>> {
         return Some(None);
     }
     let (_, texto) = linha_de_um_lado(mensagem)?;
-    match alvo_da_acao(texto, "Resync is copying files to")? {
+    match &*alvo_da_acao(texto, "Resync is copying files to")? {
         "Path1" => Some(Some("sent")),
         "Path2" => Some(Some("received")),
         _ => None,
@@ -184,8 +267,33 @@ fn arquivo_copiado(line: &str, simulacao: bool) -> Option<&str> {
     // "Multi-thread" primeiro: a outra marca não casa com ela.
     [": Multi-thread Copied (", ": Copied ("]
         .iter()
-        .find_map(|marca| antes_da_marca(mensagem, marca))
-        .map(|(nome, _)| nome)
+        .find_map(|marca| {
+            antes_da_marca(mensagem, marca)
+                .map(|(nome, _)| nome)
+                .or_else(|| copiado_com_outro_nome(mensagem, marca))
+        })
+}
+
+/// `nome: Copied (new) to: outro` → `nome`: o destino ficou com outro nome. Se o
+/// que vem depois termina em outra mensagem do rclone, a marca é parte do nome do
+/// arquivo de que ela fala.
+fn copiado_com_outro_nome<'a>(mensagem: &'a str, marca: &str) -> Option<&'a str> {
+    const OUTRAS: [&str; 10] = [
+        ": Copied (",
+        ": Multi-thread Copied (",
+        ": Moved ",
+        ": Set ",
+        ": Updated ",
+        ": Skipped ",
+        ": Deleted",
+        ": Removing ",
+        ": Making ",
+        ": Files are equal",
+    ];
+    let inicio = mensagem.rfind(marca)?;
+    let (tipo, destino) = mensagem[inicio + marca.len()..].split_once(") to: ")?;
+    let limpo = !tipo.contains([')', ':']) && !OUTRAS.iter().any(|outra| destino.contains(outra));
+    limpo.then(|| &mensagem[..inicio])
 }
 
 /// `nome<marca>valor)` → (`nome`, `valor`), só com a marca no fim da mensagem: no
@@ -214,7 +322,7 @@ const APAGAR: &str = "Queue delete";
 /// Separa uma linha de fila do bisync (já sem cores) em lado, ação e caminho:
 /// `- Path1    Queue copy to Path2    - /home/ana/Brisa/Relatório - final.docx`.
 /// `None` para as outras linhas.
-fn linha_de_fila(line: &str) -> Option<(&'static str, &'static str, &str)> {
+fn linha_de_fila(line: &str) -> Option<(&'static str, &'static str, Cow<'_, str>)> {
     let (lado, texto) = linha_de_um_lado(mensagem_da_linha(line)?)?;
     [COPIAR_PARA_A_NUVEM, COPIAR_PARA_O_LOCAL, APAGAR]
         .into_iter()
@@ -238,7 +346,7 @@ pub(crate) fn escritas_locais(log: &str) -> Option<Vec<String>> {
             continue;
         };
         if acao == COPIAR_PARA_O_LOCAL || (acao == APAGAR && lado == "Path2") {
-            caminhos.push(caminho.to_string());
+            caminhos.push(caminho.into_owned());
             if caminhos.len() > LIMITE {
                 return None;
             }
@@ -320,7 +428,8 @@ pub(super) fn moved_anything(log: &str) -> bool {
     if log.trim().is_empty() {
         return true;
     }
-    if log.contains("No changes found") {
+    let parada = |raw| mensagem_da_linha(&sem_cores(raw)) == Some("No changes found");
+    if log.lines().any(parada) {
         return false;
     }
     // A ressincronização não traz o resumo de mudanças: valem as cópias dela.
@@ -1080,6 +1189,121 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(!moved_anything(&parada));
+    }
+
+    /// Log real do rclone 1.75.2 (só os caminhos foram trocados). Ele põe entre
+    /// aspas, com escapes, o caminho que tem aspas, `\` ou caractere invisível.
+    const LOG_COM_ASPAS: &str = r#"2026/12/23 14:26:59 NOTICE: - Path1    Queue copy to Path2       - "/b/\"inteiro\"..path1"
+2026/12/23 14:26:59 NOTICE: - Path2    Queue copy to Path1       - "nuvem{x1}:asp\"as..path2"
+2026/12/23 14:26:59 INFO  : - Path1    Queue copy to Path2       - "/b/zwj👨\u200d👩"
+2026/12/23 14:26:59 INFO  : - Path1    Queue copy to Path2       - "/b/nn\u202fx"
+2026/12/23 14:26:59 INFO  : - Path2    Queue delete              - "/b/fim\\"
+2026/12/23 14:26:59 INFO  : - Path2    Queue delete              - "/b/tag\U000e0061x"
+2026/12/23 14:26:59 INFO  : - Path2    Queue delete              - /b/comum '`
+"#;
+
+    #[test]
+    fn nome_entre_aspas_sai_como_no_disco() {
+        assert_eq!(
+            file_changes(LOG_COM_ASPAS, "nuvem:", "/b").files,
+            vec![
+                mudanca("\"inteiro\"..path1", "received"),
+                mudanca("asp\"as..path2", "sent"),
+                mudanca("zwj👨\u{200d}👩", "received"),
+                mudanca("nn\u{202f}x", "received"),
+                mudanca("fim\\", "deletedRemote"),
+                mudanca("tag\u{e0061}x", "deletedRemote"),
+                mudanca("comum '`", "deletedRemote"),
+            ]
+        );
+        assert_eq!(
+            escritas_locais(LOG_COM_ASPAS).unwrap(),
+            [
+                "/b/\"inteiro\"..path1",
+                "/b/zwj👨\u{200d}👩",
+                "/b/nn\u{202f}x",
+                "/b/fim\\",
+                "/b/tag\u{e0061}x",
+                "/b/comum '`",
+            ]
+        );
+    }
+
+    /// No Windows a `\` do caminho vem dobrada quando há aspas. Se vier crua
+    /// (`\U`, `\D` não são escapes válidos), o texto fica como está.
+    #[test]
+    fn caminho_do_windows_entre_aspas() {
+        let log = r#"2026/12/23 14:26:59 INFO  : - Path1    Queue copy to Path2       - "C:\\Users\\a\\Docs\\sub/nb\u00a0x.txt"
+2026/12/23 14:26:59 INFO  : - Path2    Queue delete              - C:\Users\a\Docs\novo.txt
+"#;
+        assert_eq!(
+            file_changes(log, "nuvem:", r"C:\Users\a\Docs").files,
+            vec![
+                mudanca("sub/nb\u{a0}x.txt", "received"),
+                mudanca("novo.txt", "deletedRemote"),
+            ]
+        );
+        let cru = r#"2026/12/23 14:26:59 INFO  : - Path2    Queue delete              - "C:\Users\Docs\x""#;
+        assert_eq!(escritas_locais(cru).unwrap(), [r#""C:\Users\Docs\x""#]);
+    }
+
+    #[test]
+    fn desfaz_os_escapes_do_go() {
+        for (alvo, esperado) in [
+            (r#""\"\\\n\t\r\a\b\f\v""#, "\"\\\n\t\r\u{7}\u{8}\u{c}\u{b}"),
+            (r#""\xc3\xa9 \u00e9 \U0001f30a é""#, "é é 🌊 é"),
+            (r#""\xff""#, "\u{fffd}"),
+            // Sem escapes o rclone não põe aspas, mas o formato é o mesmo.
+            (r#""a b""#, "a b"),
+            // Fora do formato: fica como veio.
+            (r#""a"b""#, r#""a"b""#),
+            (r#""\q""#, r#""\q""#),
+            (r#""\x4""#, r#""\x4""#),
+            (r#""\u+123""#, r#""\u+123""#),
+            (r#""\ud800""#, r#""\ud800""#),
+            (r#""\U00110000""#, r#""\U00110000""#),
+            (r#""\u12é4""#, r#""\u12é4""#),
+            (r#""fim\""#, r#""fim\""#),
+            ("\"", "\""),
+            ("\"só no começo", "\"só no começo"),
+            ("", ""),
+        ] {
+            assert_eq!(super::sem_aspas(alvo), esperado, "{alvo}");
+        }
+    }
+
+    /// O destino com outro nome vem depois da marca. Outra mensagem sobre um
+    /// arquivo que imita isso no nome não vira cópia.
+    #[test]
+    fn copia_com_outro_nome_no_destino_conta() {
+        let log = "2026/12/23 14:26:59 INFO  : - Path2    Resync is copying files to         - Path1
+2026/12/23 14:26:59 INFO  : a: b.txt: Copied (new) to: a_ b.txt
+2026/12/23 14:26:59 INFO  : grande.bin: Multi-thread Copied (replaced existing) to: Grande.bin
+2026/12/23 14:26:59 INFO  : x: Copied (new) to: y: Copied (new)
+2026/12/23 14:26:59 INFO  : p: Copied (new) to: q: Set directory modification time (using DirSetModTime)
+2026/12/23 14:26:59 INFO  : v: Copied (new) to: w: Moved (server-side)
+";
+        assert_eq!(
+            file_changes(log, "nuvem:", "/b").files,
+            vec![
+                mudanca("a: b.txt", "sent"),
+                mudanca("grande.bin", "sent"),
+                mudanca("x: Copied (new) to: y", "sent"),
+            ]
+        );
+    }
+
+    #[test]
+    fn sem_mudancas_so_vale_como_mensagem_do_rclone() {
+        let log = "2026/12/23 14:26:59 INFO  : - Path2    File is new               - No changes found.txt
+2026/12/23 14:26:59 INFO  : Path2:    1 changes:    1 new,    0 modified,    0 deleted
+2026/12/23 14:26:59 INFO  : - Path2    Queue copy to Path1       - nuvem:No changes found.txt
+2026/12/23 14:26:59 INFO  : INFO  : No changes found: Copied (new)
+";
+        assert!(moved_anything(log));
+        assert!(!moved_anything(
+            "2026/12/23 14:26:59 INFO  : \u{1b}[32mNo changes found\u{1b}[0m\n"
+        ));
     }
 
     /// Um nome que imita as frases do rclone não vira mudança, e o espaço no fim

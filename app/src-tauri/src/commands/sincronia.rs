@@ -1185,7 +1185,8 @@ const VALIDADE_DO_PREPARO: Duration = Duration::from_secs(if cfg!(test) { 3 } el
 
 /// Teto de `reconferir_na_vez`, somados os dois lados: disco de rede ou nuvem
 /// que parou de responder não pode prender a fila.
-const PRAZO_DA_RECONFERENCIA: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 20 });
+pub(super) const PRAZO_DA_RECONFERENCIA: Duration =
+    Duration::from_secs(if cfg!(test) { 4 } else { 20 });
 
 /// O que foi pedido ao iniciar uma rodada.
 #[derive(Clone, Copy)]

@@ -108,6 +108,13 @@ describe("PreviaModal", () => {
     expect(screen.queryByText(/Nada a mudar/)).not.toBeInTheDocument();
     segunda.unmount();
 
+    // Sem nenhuma exclusão, diz isso em vez de só avisar que falta algo.
+    prever.mockResolvedValueOnce({ ...vazia, barrada: "todos_mudaram", parcial: true });
+    const terceira = abrir();
+    expect(await screen.findByText(/Nenhuma exclusão foi encontrada/)).toBeInTheDocument();
+    expect(screen.queryByText(/só as exclusões aparecem aqui/)).not.toBeInTheDocument();
+    terceira.unmount();
+
     // Já barrada: a escolha é no aviso da pasta, não aqui.
     prever.mockResolvedValueOnce({
       ...vazia,
