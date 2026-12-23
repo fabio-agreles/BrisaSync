@@ -544,7 +544,8 @@ async fn previa_depois_da_atualizacao_usa_a_base_da_rodada() {
         assert_eq!(previa.barrada.as_deref(), Some("exclusoes"));
         let itens =
             super::itens_da_lista_vigente(&p.state, &pasta.remote(), &pasta.local_path).await;
-        assert_eq!(itens, Some(1000), "a lista de antes da última rodada");
+        // Os 1000 de antes da última rodada, menos o `a0.txt`, que ela apagou.
+        assert_eq!(itens, Some(999));
     }
     assert_eq!(
         rodada_do_app(&p.state, "p", false).await,
