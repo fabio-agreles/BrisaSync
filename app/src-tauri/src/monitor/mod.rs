@@ -553,15 +553,13 @@ pub(crate) async fn ler_tarefa(state: &AppState, job_id: u64, geracao: u64) -> O
             // rodada já começaria com a barra adiantada. O `job/status` não
             // depende dele.
             if finished {
+                crate::commands::completar_guarda(state, (job_id, geracao), &status).await;
                 if let Some(grupo) = status.get("group").and_then(Value::as_str) {
                     state
                         .rclone
                         .descartar_estatisticas(Some(geracao), grupo)
                         .await;
                 }
-            }
-            if finished {
-                crate::commands::completar_guarda(state, (job_id, geracao), &status).await;
             }
             let success = status
                 .get("success")

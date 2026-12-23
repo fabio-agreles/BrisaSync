@@ -1,5 +1,6 @@
 mod contas;
 mod files;
+mod linhas;
 mod listas;
 mod perfis;
 mod previa;

@@ -9,14 +9,23 @@
 //! anterior não terminou de forma confiável, seja por pausa, edição, saída,
 //! atualização ou queda: a próxima parte das listas guardadas.
 //!
-//! Partir de listas antigas é seguro: o que a rodada parada já copiou está igual
-//! dos dois lados.
+//! A lista antiga, sozinha, não sabe do que a rodada parada já fez, e o que a
+//! pessoa mexer nesses arquivos até a próxima seria desfeito: o apagado volta, o
+//! restaurado da lixeira sai de novo, o editado vira conflito. Por isso a cópia
+//! acompanha o que a tarefa parada provou (`linhas::Provas`), e nada além disso.
+//!
+//! **Risco que fica:** sem prova, vale a linha antiga, com os efeitos acima, mas
+//! só para os arquivos em que aquela rodada mexeu e a pessoa mexeu de novo antes
+//! da próxima. É o caso da queda do app ou do motor (não há log) e o das cópias
+//! de uma rodada que o rclone abortou sem gravar as listas novas. Nada é apagado
+//! sem passar por uma das lixeiras.
 //!
 //! Até a 1.2.1 não havia cópia, e a última rodada pode ter sido parada (até para
 //! instalar a atualização). Por isso, enquanto nenhuma rodada desta versão em
 //! diante valer para a pasta (`MARCA`), ela parte das `-old`, que o rclone deixa
 //! com a lista de antes da última rodada.
 
+use super::linhas::{Lista, Provas};
 use super::sincronia::*;
 use crate::{
     error::{AppError, AppResult},
@@ -24,11 +33,12 @@ use crate::{
     state::{write_bytes, write_text, AppState, RodadaPerdida},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
+    time::Duration,
 };
 
 const LADOS: [&str; 2] = ["path1", "path2"];
@@ -53,7 +63,11 @@ struct Registro {
     /// `JobRecord::started_at` da rodada.
     iniciada_em: u64,
     ressincroniza: bool,
-    /// Sessões copiadas, na ordem dos arquivos (`0.path1.lst`…). Vazio = não
+    /// Muda a cada troca dos arquivos da cópia e faz parte do nome deles: os
+    /// novos são gravados ao lado, e é o registro que passa de uns para os outros.
+    #[serde(default)]
+    versao: u32,
+    /// Sessões copiadas, na ordem dos arquivos (`0-0.path1.lst`…). Vazio = não
     /// havia listas, ou o nome da sessão não é o que o app deriva.
     sessoes: Vec<String>,
 }
@@ -81,8 +95,8 @@ fn lista(dir: &Path, sessao: &str, lado: &str, fim: &str) -> PathBuf {
     dir.join(format!("{sessao}.{lado}.lst{fim}"))
 }
 
-fn copia(guarda: &Path, indice: usize, lado: &str) -> PathBuf {
-    lista(guarda, &indice.to_string(), lado, "")
+fn copia(guarda: &Path, versao: u32, indice: usize, lado: &str) -> PathBuf {
+    lista(guarda, &format!("{versao}-{indice}"), lado, "")
 }
 
 fn remover(caminho: &Path) -> std::io::Result<()> {
@@ -109,12 +123,45 @@ fn gravar_registro(guarda: &Path, registro: &Registro) -> std::io::Result<()> {
     )
 }
 
-/// Copia o par de listas para a guarda, na posição `indice`.
-fn copiar_par(guarda: &Path, indice: usize, par: [PathBuf; 2]) -> std::io::Result<()> {
-    for (lado, origem) in LADOS.into_iter().zip(par) {
-        write_bytes(&copia(guarda, indice, lado), &std::fs::read(origem)?)?;
+fn ler_par(par: &[PathBuf; 2]) -> std::io::Result<[Vec<u8>; 2]> {
+    Ok([std::fs::read(&par[0])?, std::fs::read(&par[1])?])
+}
+
+/// Os dois lados, se der para entender as duas listas.
+fn interpretar(par: &[Vec<u8>; 2]) -> Option<[Lista; 2]> {
+    Some([Lista::ler(&par[0])?, Lista::ler(&par[1])?])
+}
+
+/// Troca as sessões copiadas. Cair no meio deixa a cópia anterior inteira.
+fn trocar_copia(
+    guarda: &Path,
+    registro: &mut Registro,
+    sessoes: Vec<(String, [Vec<u8>; 2])>,
+) -> std::io::Result<()> {
+    let velhos = arquivos_da_copia(guarda, registro);
+    registro.versao += 1;
+    registro.sessoes.clear();
+    for (indice, (sessao, par)) in sessoes.into_iter().enumerate() {
+        for (lado, bytes) in LADOS.into_iter().zip(&par) {
+            write_bytes(&copia(guarda, registro.versao, indice, lado), bytes)?;
+        }
+        registro.sessoes.push(sessao);
+    }
+    gravar_registro(guarda, registro)?;
+    for velho in velhos {
+        let _ = remover(&velho);
     }
     Ok(())
+}
+
+fn arquivos_da_copia(guarda: &Path, registro: &Registro) -> Vec<PathBuf> {
+    (0..registro.sessoes.len())
+        .flat_map(|indice| LADOS.map(|lado| copia(guarda, registro.versao, indice, lado)))
+        .collect()
+}
+
+fn par_da_copia(guarda: &Path, registro: &Registro, indice: usize) -> [PathBuf; 2] {
+    LADOS.map(|lado| copia(guarda, registro.versao, indice, lado))
 }
 
 /// Uma marca ilegível não prova nada: vale como ausente.
@@ -209,13 +256,13 @@ fn guardar_em(guarda: &Path, dir: &Path, mut registro: Registro) -> std::io::Res
     std::fs::create_dir_all(guarda)?;
     let mut candidatas = nomes_possiveis_da_sessao(&registro.nuvem, &registro.computador).to_vec();
     candidatas.dedup();
+    let mut sessoes = Vec::new();
     for sessao in candidatas {
         if let Some(par) = par_vigente(dir, &sessao) {
-            copiar_par(guarda, registro.sessoes.len(), par)?;
-            registro.sessoes.push(sessao);
+            sessoes.push((sessao, ler_par(&par)?));
         }
     }
-    gravar_registro(guarda, &registro)
+    trocar_copia(guarda, &mut registro, sessoes)
 }
 
 /// Põe as listas guardadas no lugar das que a rodada parada deixou. Pode ser
@@ -230,9 +277,9 @@ fn repor_em(guarda: &Path, dir: &Path, registro: &Registro) -> std::io::Result<(
         }
     }
     for (indice, sessao) in registro.sessoes.iter().enumerate() {
-        for lado in LADOS {
-            let bytes = std::fs::read(copia(guarda, indice, lado))?;
-            write_bytes(&lista(dir, sessao, lado, ""), &bytes)?;
+        let par = ler_par(&par_da_copia(guarda, registro, indice))?;
+        for (lado, bytes) in LADOS.into_iter().zip(&par) {
+            write_bytes(&lista(dir, sessao, lado, ""), bytes)?;
         }
     }
     for sessao in derivadas.iter().chain(&registro.sessoes) {
@@ -245,8 +292,14 @@ fn repor_em(guarda: &Path, dir: &Path, registro: &Registro) -> std::io::Result<(
     Ok(())
 }
 
-/// Ver `completar_guarda`.
-fn completar_em(guarda: &Path, inicio: u64, sucesso: bool, listagem: &Path) -> std::io::Result<()> {
+/// Ver `completar_guarda`. `provas` só vem de tarefa parada.
+fn completar_em(
+    guarda: &Path,
+    inicio: u64,
+    sucesso: bool,
+    listagem: &Path,
+    provas: Option<&Provas>,
+) -> std::io::Result<()> {
     let _trava = trava();
     let Some(mut registro) = ler_registro(guarda)? else {
         return Ok(());
@@ -258,23 +311,73 @@ fn completar_em(guarda: &Path, inicio: u64, sucesso: bool, listagem: &Path) -> s
     let (Some(sessao), Some(dir)) = (sessao, listagem.parent()) else {
         return Ok(());
     };
-    if registro.iniciada_em != inicio || registro.sessoes.iter().any(|nome| nome == sessao) {
+    if registro.iniciada_em != inicio {
         return Ok(());
     }
-    // O que foi copiado (se algo foi) é de outra sessão: não serve.
-    if !registro.sessoes.is_empty() {
-        registro.sessoes.clear();
-        gravar_registro(guarda, &registro)?;
+    if !registro.sessoes.iter().any(|nome| nome == sessao) {
+        // O que foi copiado (se algo foi) é de outra sessão: não serve.
+        let par = if registro.ressincroniza {
+            None
+        } else {
+            par_de_antes(dir, sessao, inicio, sucesso)
+        };
+        let sessoes = match par {
+            Some(par) => vec![(sessao.to_string(), ler_par(&par)?)],
+            None if registro.sessoes.is_empty() => return Ok(()),
+            None => Vec::new(),
+        };
+        trocar_copia(guarda, &mut registro, sessoes)?;
     }
-    if registro.ressincroniza {
-        return Ok(());
+    match provas {
+        // Uma ressincronização não enfileira nada: não há o que provar.
+        Some(provas) if !registro.ressincroniza => {
+            aplicar_provas(guarda, &mut registro, dir, sessao, sucesso, provas)
+        }
+        _ => Ok(()),
     }
-    if let Some(par) = par_de_antes(dir, sessao, inicio, sucesso) {
-        copiar_par(guarda, 0, par)?;
-        registro.sessoes.push(sessao.to_string());
-        gravar_registro(guarda, &registro)?;
+}
+
+/// Atualiza na cópia só o que a tarefa parada provou que fez.
+fn aplicar_provas(
+    guarda: &Path,
+    registro: &mut Registro,
+    dir: &Path,
+    sessao: &str,
+    sucesso: bool,
+    provas: &Provas,
+) -> std::io::Result<()> {
+    let mut sessoes = Vec::new();
+    let mut mudou = false;
+    for (indice, nome) in registro.sessoes.iter().enumerate() {
+        let mut par = ler_par(&par_da_copia(guarda, registro, indice))?;
+        if nome == sessao {
+            // Abortada, a rodada só deixa as listagens de antes de copiar (`-new`).
+            let novas = sucesso
+                .then(|| ler_par(&LADOS.map(|lado| lista(dir, sessao, lado, ""))).ok())
+                .flatten()
+                .and_then(|novas| interpretar(&novas));
+            let depois = interpretar(&par).and_then(|antes| provas.aplicar(&antes, novas.as_ref()));
+            if let Some(depois) = depois {
+                if depois.iter().any(Lista::vazia) {
+                    return recomecar_do_zero(guarda, registro);
+                }
+                par = [depois[0].bytes(), depois[1].bytes()];
+                mudou = true;
+            }
+        }
+        sessoes.push((nome.clone(), par));
+    }
+    if mudou {
+        trocar_copia(guarda, registro, sessoes)?;
     }
     Ok(())
+}
+
+/// Não sobrou nada para comparar, e o rclone recusa lista vazia. Sem nada nela
+/// não há exclusão a aplicar: ressincronizar dá no mesmo.
+fn recomecar_do_zero(guarda: &Path, registro: &mut Registro) -> std::io::Result<()> {
+    registro.ressincroniza = true;
+    trocar_copia(guarda, registro, Vec::new())
 }
 
 /// Copia as listas vigentes da pasta, já com a vez e logo antes de disparar a
@@ -292,6 +395,7 @@ pub(super) async fn guardar_listas(
         nuvem: profile.remote(),
         computador: profile.local_path.clone(),
         iniciada_em,
+        versao: 0,
         ressincroniza,
         sessoes: Vec::new(),
     };
@@ -333,10 +437,17 @@ pub(crate) fn descartar_guarda(dados: &Path, id: &str) {
     }
 }
 
-/// A tarefa terminou e o `status` dela traz o nome verdadeiro das listas. Se ele
-/// não é o que o app deriva (contas `alias`, por exemplo), a cópia de antes da
-/// rodada ficou sem elas: completa com as que o rclone pôs de lado. Precisa vir
-/// antes de a tarefa ser dada como concluída.
+/// Prazo da contagem de transferências; sem ela, as cópias ficam sem prova.
+const PRAZO_DA_CONTAGEM: Duration = Duration::from_secs(1);
+
+/// A tarefa terminou, e o `status` dela diz o que a cópia não sabia. Precisa vir
+/// antes de a tarefa ser dada como concluída e de o grupo de estatísticas dela
+/// ser descartado.
+///
+/// * O nome verdadeiro das listas. Se não é o que o app deriva (contas `alias`,
+///   por exemplo), a cópia de antes da rodada ficou sem elas: completa com as que
+///   o rclone pôs de lado.
+/// * Se o app a parou, o que ela provou ter feito.
 pub(crate) async fn completar_guarda(
     state: &AppState,
     (job_id, geracao): (u64, u64),
@@ -350,11 +461,35 @@ pub(crate) async fn completar_guarda(
         return;
     };
     let sucesso = status["success"].as_bool() == Some(true);
+    let log = status.pointer("/output/output").and_then(Value::as_str);
+    let log = log.filter(|_| record.parada_pedida).map(str::to_string);
+    let transferidos = match (&log, status["group"].as_str()) {
+        (Some(_), Some(grupo)) => state
+            .rclone
+            .call_na_geracao(
+                geracao,
+                "core/stats",
+                json!({ "group": grupo }),
+                PRAZO_DA_CONTAGEM,
+            )
+            .await
+            .ok()
+            .and_then(|contagem| contagem["transfers"].as_u64()),
+        _ => None,
+    };
     let guarda = pasta_da_guarda(&state.dir, &record.profile_id);
-    let feito =
-        fora_do_executor(move || completar_em(&guarda, record.started_at, sucesso, &listagem));
+    let feito = fora_do_executor(move || {
+        let provas = log.map(|log| Provas::do_log(&log, transferidos));
+        completar_em(
+            &guarda,
+            record.started_at,
+            sucesso,
+            &listagem,
+            provas.as_ref(),
+        )
+    });
     if let Ok(Err(erro)) = feito.await {
-        // A cópia segue sem as listas: a pasta pede a ressincronização.
+        // A cópia segue como estava.
         eprintln!("listas: não foi possível completar a cópia: {erro}");
     }
 }
@@ -599,6 +734,7 @@ mod tests {
                 nuvem: NUVEM.into(),
                 computador: LOCAL.into(),
                 iniciada_em,
+                versao: 0,
                 ressincroniza,
                 sessoes: vec![],
             };
@@ -773,9 +909,9 @@ mod tests {
             }
             let listagem = lista(&p.dir, "outro..nome", "path1", "");
             // De outra rodada: não mexe.
-            completar_em(&p.guarda, 4999, sucesso, &listagem).unwrap();
+            completar_em(&p.guarda, 4999, sucesso, &listagem, None).unwrap();
             assert!(p.registro().sessoes.is_empty(), "{caso}");
-            completar_em(&p.guarda, 5000, sucesso, &listagem).unwrap();
+            completar_em(&p.guarda, 5000, sucesso, &listagem, None).unwrap();
             let registro = p.registro();
             assert_eq!(
                 registro.sessoes.len(),
@@ -789,15 +925,109 @@ mod tests {
         }
     }
 
+    fn linhas_de(nomes: &[&str]) -> String {
+        let mut texto = String::from("# bisync listing v1 from x\n");
+        for nome in nomes {
+            texto.push_str(&format!(
+                "-        1 - - 2026-12-23T19:44:13+0000 \"{nome}\"\n"
+            ));
+        }
+        texto
+    }
+
+    fn log_da_parada() -> Provas {
+        Provas::do_log(
+            "2026/12/23 16:44:13 INFO  : - Path2    Queue copy to Path1       - conta:nuvem/novo\n\
+             2026/12/23 16:44:13 INFO  : - Path2    Queue delete              - /casa/local/foi\n\
+             2026/12/23 16:44:13 INFO  : foi: Moved into backup dir\n\
+             2026/12/23 16:44:13 INFO  : novo: Copied (new)\n",
+            Some(1),
+        )
+    }
+
+    #[test]
+    fn copia_acompanha_o_que_a_parada_provou() {
+        let p = Pastas::novas("provas");
+        let listagem = lista(&p.dir, SESSAO, "path1", "");
+        for (sucesso, esperado) in [(true, ["fica", "novo"].as_slice()), (false, &["fica"])] {
+            p.escrever(SESSAO, "", &linhas_de(&["fica", "foi"]));
+            p.guardar(false, 5000);
+            // A lista nova traz também o que não foi copiado.
+            p.escrever(SESSAO, "", &linhas_de(&["fica", "novo", "mentira"]));
+            let provas = log_da_parada();
+            for _ in 0..2 {
+                completar_em(&p.guarda, 5000, sucesso, &listagem, Some(&provas)).unwrap();
+            }
+            repor_em(&p.guarda, &p.dir, &p.registro()).unwrap();
+            assert_eq!(p.ler(SESSAO, ""), dois(&linhas_de(esperado)), "{sucesso}");
+        }
+    }
+
+    #[test]
+    fn copia_ilegivel_ou_de_ressincronizacao_fica_como_esta() {
+        let p = Pastas::novas("ilegiveis");
+        let listagem = lista(&p.dir, SESSAO, "path1", "");
+        for (texto, ressincroniza) in [("lixo", false), (&*linhas_de(&["fica", "foi"]), true)] {
+            p.escrever(SESSAO, "", texto);
+            p.guardar(ressincroniza, 5000);
+            completar_em(&p.guarda, 5000, true, &listagem, Some(&log_da_parada())).unwrap();
+            repor_em(&p.guarda, &p.dir, &p.registro()).unwrap();
+            assert_eq!(p.ler(SESSAO, ""), dois(texto));
+        }
+    }
+
+    #[test]
+    fn copia_que_ficaria_vazia_pede_ressincronizacao() {
+        let p = Pastas::novas("esvaziada");
+        p.escrever(SESSAO, "", &linhas_de(&["foi"]));
+        p.guardar(false, 5000);
+        let listagem = lista(&p.dir, SESSAO, "path1", "");
+        completar_em(&p.guarda, 5000, false, &listagem, Some(&log_da_parada())).unwrap();
+        let registro = p.registro();
+        assert!(registro.ressincroniza && registro.sessoes.is_empty());
+    }
+
+    /// Cair entre os arquivos novos e o registro deixa a cópia velha valendo.
+    #[test]
+    fn troca_interrompida_deixa_a_copia_anterior() {
+        let p = Pastas::novas("troca");
+        p.escrever(SESSAO, "", "antes");
+        p.guardar(false, 1);
+        let registro = p.registro();
+        let nova = copia(&p.guarda, registro.versao + 1, 0, "path1");
+        std::fs::write(nova, "pela metade").unwrap();
+        repor_em(&p.guarda, &p.dir, &registro).unwrap();
+        assert_eq!(p.ler(SESSAO, ""), dois("antes"));
+        let mut registro = p.registro();
+        let par = [b"depois".to_vec(), b"depois".to_vec()];
+        trocar_copia(&p.guarda, &mut registro, vec![(SESSAO.into(), par)]).unwrap();
+        repor_em(&p.guarda, &p.dir, &p.registro()).unwrap();
+        assert_eq!(p.ler(SESSAO, ""), dois("depois"));
+    }
+
     /// Havia listas velhas com o nome derivado, mas o rclone usa outro.
     #[test]
     fn copia_de_outra_sessao_nao_conta() {
         let p = Pastas::novas("trocada");
         p.escrever(SESSAO, "", "velha");
         p.guardar(false, 5000);
-        completar_em(&p.guarda, 5000, true, &lista(&p.dir, SESSAO, "path1", "")).unwrap();
+        completar_em(
+            &p.guarda,
+            5000,
+            true,
+            &lista(&p.dir, SESSAO, "path1", ""),
+            None,
+        )
+        .unwrap();
         assert_eq!(p.registro().sessoes, [SESSAO]);
-        completar_em(&p.guarda, 5000, true, &lista(&p.dir, "x", "path1", "")).unwrap();
+        completar_em(
+            &p.guarda,
+            5000,
+            true,
+            &lista(&p.dir, "x", "path1", ""),
+            None,
+        )
+        .unwrap();
         assert!(p.registro().sessoes.is_empty());
     }
 

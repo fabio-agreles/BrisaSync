@@ -47,6 +47,24 @@ async fn terminar_sem_ler(p: &PastaDaFila) {
     panic!("a rodada não terminou");
 }
 
+/// Nomes na cópia pendente, por lado.
+fn na_copia(p: &PastaDaFila) -> [BTreeSet<String>; 2] {
+    ["path1", "path2"].map(|lado| {
+        walk(&guarda(p))
+            .into_iter()
+            .filter(|c| c.to_string_lossy().ends_with(&format!(".{lado}.lst")))
+            .flat_map(|c| {
+                fs::read_to_string(c)
+                    .unwrap()
+                    .lines()
+                    .filter(|linha| !linha.starts_with('#'))
+                    .map(|linha| linha.split('"').nth(1).unwrap().to_string())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    })
+}
+
 /// Pausada depois de terminar e antes de o monitor ler: ninguém a interrompeu.
 #[tokio::test]
 async fn pausa_depois_do_fim_aplica_o_resultado() {
@@ -135,6 +153,52 @@ async fn fim_de_rodada_nao_desfaz_a_edicao_da_pasta() {
     p.state.profiles.lock().await[0].resync_needed = true;
     parar(&p.state, false).await;
     assert!(p.state.profiles.lock().await[0].resync_needed);
+    p.encerrar().await;
+}
+
+/// Parada no meio: o que entra na cópia está inteiro e igual dos dois lados, e
+/// apagar esses arquivos depois vale.
+#[tokio::test]
+async fn copia_so_ganha_o_que_esta_provado() {
+    let Some(p) = nova("depoisprova", 1000).await else {
+        return;
+    };
+    let mut ganhos = 0;
+    for (i, quantos) in [100, 300, 500, 700, 850, 895].into_iter().enumerate() {
+        for n in 0..NOVOS {
+            escrever(&p.local, &format!("n{i}/novo{n}.txt"), "novo");
+        }
+        comecar_e_parar(
+            &p,
+            Copiados(quantos),
+            &p.nuvem.join(format!("n{i}")),
+            i % 2 == 0,
+        )
+        .await;
+        let [nuvem, local] = na_copia(&p);
+        assert_eq!(nuvem, local);
+        let novos: Vec<_> = nuvem
+            .iter()
+            .filter(|nome| nome.starts_with(&format!("n{i}/")))
+            .collect();
+        ganhos += novos.len();
+        for nome in &novos {
+            assert_eq!(
+                fs::read_to_string(p.nuvem.join(nome)).unwrap(),
+                "novo",
+                "{nome}"
+            );
+        }
+        for nome in novos.iter().take(20) {
+            fs::remove_file(p.local.join(nome)).unwrap();
+        }
+        let esperado = nomes(&p.local);
+        assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+        assert_eq!(nomes(&p.local), esperado, "{quantos}");
+        assert_eq!(nomes(&p.nuvem), esperado, "{quantos}");
+        assert!(walk(&p.raiz.join("dados/lixeira")).is_empty());
+    }
+    eprintln!("arquivos provados nas paradas: {ganhos}");
     p.encerrar().await;
 }
 
