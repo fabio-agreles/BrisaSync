@@ -393,3 +393,34 @@ async fn edicao_depois_da_parada_nao_se_perde() {
     assert!(walk(&p.raiz.join("dados/lixeira")).is_empty());
     p.encerrar().await;
 }
+
+/// A prévia depois de uma rodada parada mostra o que falta, e não exclusões nem
+/// um conselho de ressincronizar; e a rodada seguinte faz isso mesmo.
+#[tokio::test]
+async fn previa_depois_da_parada_parte_das_listas_guardadas() {
+    for (nome, conta) in [
+        (
+            "paraprevia",
+            conta_com_nome_proprio as fn(&str, &Path) -> String,
+        ),
+        ("parapreviaalias", conta_de_teste),
+    ] {
+        let Some(p) = parada_no_meio(nome, conta).await else {
+            return;
+        };
+        let subiram = nomes(&p.nuvem)
+            .iter()
+            .filter(|nome| nome.starts_with("n/"))
+            .count();
+        let apagar_la = usize::from(p.nuvem.join("a0.txt").exists());
+        let previa = super::previa::prever(&p.state, "p").await.expect("prévia");
+        assert!(!previa.ressincroniza && previa.barrada.is_none());
+        assert_eq!(previa.enviar.quantos as usize, NOVOS - subiram, "{nome}");
+        assert_eq!(previa.baixar.quantos, 0);
+        assert_eq!(previa.apagar_aqui.quantos, 0);
+        assert_eq!(previa.apagar_na_nuvem.quantos as usize, apagar_la);
+        assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+        tudo_nos_dois_lados(&p);
+        p.encerrar().await;
+    }
+}

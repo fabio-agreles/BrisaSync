@@ -5,7 +5,8 @@
 //! listas de verdade (conferido no rclone 1.75.2, inclusive ao abortar e ao ser
 //! parado no meio). Vai para a mesma fila das rodadas, porque o log do rclone é
 //! um só por processo, mas não é uma: não entra em `AppState::jobs`, não grava
-//! `last_sync` nem atividade.
+//! `last_sync` nem atividade. A exceção é a pasta com uma rodada interrompida: as
+//! listas voltam antes ao que eram, como a rodada seguinte faria (`listas.rs`).
 
 use super::sincronia::*;
 use crate::{
@@ -445,6 +446,10 @@ async fn simular(
             reconferir_na_vez(state, preparada, &profile),
         )
         .await??;
+    }
+    // Como a rodada: depois de uma interrompida, parte das listas de antes dela.
+    if !super::listas::retomar_listas(state, &profile, preparada.resync).await? {
+        return Ok(None);
     }
     let lados = Lados::montar(state, preparada)?;
     let (_, conflict_resolve) = opcoes_da_rodada(state).await;
