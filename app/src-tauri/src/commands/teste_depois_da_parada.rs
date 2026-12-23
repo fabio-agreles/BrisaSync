@@ -284,6 +284,58 @@ async fn duas_paradas_seguidas_nao_duplicam_nem_apagam() {
     p.encerrar().await;
 }
 
+/// Queda, e a rodada seguinte falha: ela gasta a cópia, e a lista em uso continua
+/// a antiga.
+#[tokio::test]
+async fn restaurado_depois_de_uma_rodada_que_falhou_nao_e_apagado() {
+    let Some(mut p) = nova("depoisrede", 1000).await else {
+        return;
+    };
+    for n in 0..300 {
+        fs::remove_file(p.nuvem.join(format!("a{n}.txt"))).unwrap();
+    }
+    comecar(&p.state).await;
+    terminar_sem_ler(&p).await;
+    reabrir(&mut p).await;
+    let mut falhou = false;
+    for _ in 0..10 {
+        let fora = p.raiz.join("base/fora");
+        // A nuvem some com a rodada já começada.
+        comecar(&p.state).await;
+        fs::rename(&p.nuvem, &fora).unwrap();
+        terminar_sem_ler(&p).await;
+        let (job, record) = p.state.pending_jobs().await.remove(0);
+        let resultado = crate::monitor::ler_tarefa(&p.state, job, record.geracao)
+            .await
+            .unwrap();
+        p.state.mark_job_done(job, record.geracao).await;
+        let _ = fs::remove_dir_all(&p.nuvem);
+        fs::rename(&fora, &p.nuvem).unwrap();
+        if !resultado.success {
+            falhou = true;
+            break;
+        }
+        // Terminou antes de a nuvem sumir: volta ao começo.
+        p.encerrar().await;
+        p = nova("depoisrede", 1000).await.unwrap();
+        for n in 0..300 {
+            fs::remove_file(p.nuvem.join(format!("a{n}.txt"))).unwrap();
+        }
+        comecar(&p.state).await;
+        terminar_sem_ler(&p).await;
+        reabrir(&mut p).await;
+    }
+    assert!(falhou && !tem_copia(&p));
+    let restaurados = restaurar_tudo(&p).await;
+    assert_eq!(restaurados.len(), 300);
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    let aqui = nomes(&p.local);
+    let sumiram = restaurados.iter().filter(|n| !aqui.contains(*n)).count();
+    assert_eq!(sumiram, 0);
+    assert_eq!(aqui, nomes(&p.nuvem));
+    p.encerrar().await;
+}
+
 /// Vindo da 1.2.1: restaurado com a mesma data não é apagado, e uma exclusão em
 /// massa que já valeu não pede confirmação de novo. A feita agora, vale.
 #[tokio::test]

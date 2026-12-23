@@ -410,37 +410,97 @@ fn esquecer_em(guarda: &Path, inicio: Option<u64>, nomes: &HashSet<String>) -> s
     trocar_copia(guarda, &mut registro, sessoes)
 }
 
-/// O app pôs `alvo` de volta numa das pastas `ids` (já reservadas). Se ela tem
-/// uma rodada interrompida, a lista de antes ainda pode ter o arquivo com a mesma
-/// data, e a próxima rodada o leria como apagado na nuvem. Sem ele na lista, é um
-/// arquivo novo. Uma falha aqui não desfaz a restauração.
-pub(super) async fn esquecer_caminho(state: &AppState, ids: &[String], alvo: &Path) {
-    let pastas: Vec<(PathBuf, PathBuf)> = state
-        .profiles
-        .lock()
-        .await
-        .iter()
-        .filter(|profile| ids.contains(&profile.id))
-        .map(|profile| {
-            let guarda = pasta_da_guarda(&state.dir, &profile.id);
-            (guarda, PathBuf::from(&profile.local_path))
-        })
-        .collect();
-    let alvo = alvo.to_path_buf();
-    let feito = fora_do_executor(move || {
-        for (guarda, pasta) in pastas {
-            let feito = match nome_na_lista(&pasta, &alvo) {
-                Some(nome) => esquecer_em(&guarda, None, &[nome].into()),
-                None => continue,
-            };
-            if let Err(erro) = feito {
-                eprintln!("listas: o arquivo restaurado continua na cópia: {erro}");
+/// Tira `nomes` das listas em uso do par (e das `-old`, de que o rclone parte sem
+/// elas), nos dois lados. `true` = a lista ficaria vazia e foi deixada como está: o
+/// rclone recusa uma assim, e a pasta precisa ressincronizar.
+///
+/// O lado do computador vai primeiro. Cair entre os dois deixa a linha só no da
+/// nuvem, e o rclone trata o arquivo como novo e o envia (conferido); ao contrário,
+/// ele abortaria.
+fn tirar_das_listas_em_uso(
+    dir: &Path,
+    sessoes: &[String],
+    nomes: &HashSet<String>,
+) -> std::io::Result<bool> {
+    let _trava = trava();
+    let mut esvaziou = false;
+    for sessao in sessoes {
+        let mut em_uso = true;
+        for fim in ["", "-old"] {
+            let par = LADOS.map(|lado| lista(dir, sessao, lado, fim));
+            if !par.iter().all(|arquivo| arquivo.is_file()) {
+                continue;
             }
+            let Some(mut listas) = interpretar(&ler_par(&par)?) else {
+                em_uso = false;
+                continue;
+            };
+            if Lista::tirar(&mut listas, nomes) {
+                if listas.iter().any(Lista::vazia) {
+                    // Uma `-old` ao lado das listas é só reserva.
+                    esvaziou |= em_uso;
+                } else {
+                    for (arquivo, lado) in par.iter().zip(&listas).rev() {
+                        write_bytes(arquivo, &lado.bytes())?;
+                    }
+                }
+            }
+            em_uso = false;
         }
-    });
-    if let Err(erro) = feito.await {
-        eprintln!("listas: o arquivo restaurado continua na cópia: {erro}");
     }
+    Ok(esvaziou)
+}
+
+/// Quanto a restauração espera pelo motor para ajustar as listas em uso.
+const PRAZO_DO_MOTOR: Duration = Duration::from_secs(10);
+
+/// O app pôs `alvo` de volta numa das pastas `ids` (já reservadas). Uma lista
+/// antiga ainda pode ter o arquivo com a mesma data, e a próxima rodada o leria
+/// como apagado na nuvem. Sem ele na lista, é um arquivo novo.
+///
+/// Sai da cópia pendente e também das listas em uso: uma rodada que falhou depois
+/// da queda já gastou a cópia e deixou as antigas no lugar. Uma falha aqui não
+/// desfaz a restauração.
+pub(super) async fn esquecer_caminho(state: &AppState, ids: &[String], alvo: &Path) {
+    let pastas: Vec<Profile> = state.profiles.lock().await.clone();
+    for profile in pastas.iter().filter(|profile| ids.contains(&profile.id)) {
+        if let Err(erro) = esquecer_na_pasta(state, profile, alvo).await {
+            eprintln!("listas: o arquivo restaurado pode continuar na lista: {erro}");
+        }
+    }
+}
+
+async fn esquecer_na_pasta(state: &AppState, profile: &Profile, alvo: &Path) -> AppResult<()> {
+    let guarda = pasta_da_guarda(&state.dir, &profile.id);
+    let (pasta, alvo) = (PathBuf::from(&profile.local_path), alvo.to_path_buf());
+    let mut sessoes = nomes_possiveis_da_sessao(&profile.remote(), &profile.local_path).to_vec();
+    let na_copia = fora_do_executor(move || {
+        let Some(nome) = nome_na_lista(&pasta, &alvo) else {
+            return Ok(None);
+        };
+        let nomes: HashSet<String> = [nome].into();
+        esquecer_em(&guarda, None, &nomes)?;
+        let copiadas = ler_registro(&guarda)?.map(|registro| registro.sessoes);
+        std::io::Result::Ok(Some((nomes, copiadas.unwrap_or_default())))
+    })
+    .await??;
+    let Some((nomes, copiadas)) = na_copia else {
+        return Ok(());
+    };
+    sessoes.extend(copiadas);
+    sessoes.sort();
+    sessoes.dedup();
+    let dir = async {
+        state.rclone.ensure().await?;
+        pasta_das_listas(state).await.ok_or_else(erro_sem_pasta)
+    };
+    let dir = tokio::time::timeout(PRAZO_DO_MOTOR, dir)
+        .await
+        .map_err(|_| erro_sem_pasta())??;
+    if fora_do_executor(move || tirar_das_listas_em_uso(&dir, &sessoes, &nomes)).await?? {
+        marcar_para_ressincronizar(state, &profile.id, false).await?;
+    }
+    Ok(())
 }
 
 /// `alvo` relativo à pasta, com `/`, como nas listas. A pasta e o destino podem
@@ -597,10 +657,9 @@ pub(super) async fn retomar_listas(
         })
         .await?;
         match reposta {
-            Ok(()) if tem_listas => {
-                descartar_guarda(&state.dir, &profile.id);
-                return Ok(true);
-            }
+            // A cópia fica: a prévia também passa por aqui e não pode gastá-la. A
+            // rodada a troca pela dela, em `guardar_listas`.
+            Ok(()) if tem_listas => return Ok(true),
             // Falta um arquivo da própria cópia: ela não serve.
             Err(erro) if tem_listas && erro.kind() != ErrorKind::NotFound => {
                 return Err(erro_de_disco(erro))
@@ -1071,6 +1130,32 @@ mod tests {
         }
         repor_em(&p.guarda, &p.dir, &p.registro()).unwrap();
         assert_eq!(p.ler(SESSAO, ""), dois(&linhas_de(&["fica"])));
+    }
+
+    #[test]
+    fn restaurado_sai_das_listas_em_uso() {
+        let p = Pastas::novas("emuso");
+        let nomes = ["foi".to_string()].into();
+        let sessoes = ["sem-listas".to_string(), SESSAO.to_string()];
+        let tirar = || tirar_das_listas_em_uso(&p.dir, &sessoes, &nomes).unwrap();
+        assert!(!tirar());
+        p.escrever(SESSAO, "", &linhas_de(&["fica", "foi"]));
+        p.escrever(SESSAO, "-old", &linhas_de(&["foi", "velho"]));
+        p.escrever(SESSAO, "-err", &linhas_de(&["foi"]));
+        assert!(!tirar());
+        assert_eq!(p.ler(SESSAO, ""), dois(&linhas_de(&["fica"])));
+        assert_eq!(p.ler(SESSAO, "-old"), dois(&linhas_de(&["velho"])));
+        assert_eq!(p.ler(SESSAO, "-err"), dois(&linhas_de(&["foi"])));
+        // A reserva esvaziada não importa; a lista em uso, sim.
+        p.escrever(SESSAO, "-old", &linhas_de(&["foi"]));
+        assert!(!tirar());
+        p.escrever(SESSAO, "", &linhas_de(&["foi"]));
+        assert!(tirar());
+        assert_eq!(p.ler(SESSAO, ""), dois(&linhas_de(&["foi"])));
+        for lado in LADOS {
+            std::fs::remove_file(lista(&p.dir, SESSAO, lado, "")).unwrap();
+        }
+        assert!(tirar(), "sem as listas, o rclone partiria da reserva");
     }
 
     #[test]
