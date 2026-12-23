@@ -599,20 +599,26 @@ function fracao(percent: number): CSSProperties {
   return { "--p": Math.max(0, Math.min(100, percent)) / 100 } as CSSProperties;
 }
 
-function CotaDaConta({ item, onRefresh }: { item: AccountUsage; onRefresh: () => void }) {
+export function CotaDaConta({ item, onRefresh }: { item: AccountUsage; onRefresh: () => void }) {
   const t = useT();
   const percent =
     item.total && item.used ? Math.min(100, Math.round((item.used / item.total) * 100)) : 0;
   const temNumeros = item.total !== null && item.used !== null;
   // Cota ilimitada (Nextcloud, Workspace): o provedor informa o usado, mas não o total.
   const soUsado = item.total === null && item.used !== null;
+  const nivel = item.nivel === "alta" || item.nivel === "critica" ? item.nivel : null;
   return (
     <div className="account-quota">
       {soUsado ? null : (
-        <div className="progress">
+        <div className={nivel ? `progress ${nivel}` : "progress"}>
           <span style={fracao(percent)} />
         </div>
       )}
+      {nivel ? (
+        <div className={`quota-aviso ${nivel}`}>
+          {nivel === "critica" ? t("Nuvem praticamente cheia") : t("Nuvem quase cheia")}
+        </div>
+      ) : null}
       <div className="quota-foot">
         <span>
           {temNumeros

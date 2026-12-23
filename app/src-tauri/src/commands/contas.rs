@@ -533,6 +533,7 @@ pub async fn delete_account(
 async fn esquecer_cota_da_conta(state: &AppState, account: &str) {
     state.usage.lock().await.remove(account);
     state.usage_lido_em.lock().await.remove(account);
+    state.esquecer_nivel_de_cota(account).await;
 }
 
 /// O bisync guarda as listas em `<cache>/bisync/<remote>_<caminho>..<pasta>`. Sem
@@ -778,69 +779,90 @@ pub async fn account_usage(
     let mut usages = Vec::new();
     for account in accounts {
         if !forcar {
-            let lido_em = state.usage_lido_em.lock().await.get(&account.name).copied();
-            if cota_ainda_vale(lido_em, now_ms()) {
-                if let Some(guardada) = state.usage.lock().await.get(&account.name).cloned() {
-                    usages.push(guardada);
-                    continue;
-                }
+            if let Some(guardada) = cota_guardada_valida(&state, &account.name).await {
+                usages.push(guardada);
+                continue;
             }
         }
         state.rclone.ensure().await?;
-        let lido = ler_cota(&state, &account.name).await;
-        let usage = match lido {
-            Ok((total, used, free)) => {
-                let usage = AccountUsage {
-                    account: account.name.clone(),
-                    label: account.label.clone(),
-                    provider: account.provider.clone(),
-                    total,
-                    used,
-                    free,
-                    error: None,
-                    stale: false,
-                };
-                state
-                    .usage
-                    .lock()
-                    .await
-                    .insert(account.name.clone(), usage.clone());
-                state
-                    .usage_lido_em
-                    .lock()
-                    .await
-                    .insert(account.name.clone(), now_ms());
-                usage
-            }
-            Err(error) => {
-                // O Google responde 403 de cota em rajada; o OneDrive some por
-                // alguns segundos quando o token é renovado. Em vez de trocar a
-                // cota por “indisponível”, segue mostrando o último número lido
-                // e sinaliza que está desatualizado.
-                let anterior = state.usage.lock().await.get(&account.name).cloned();
-                match anterior {
-                    Some(mut usage) => {
-                        usage.error = Some(error.message);
-                        usage.stale = true;
-                        usage
-                    }
-                    None => AccountUsage {
-                        account: account.name.clone(),
-                        label: account.label.clone(),
-                        provider: account.provider.clone(),
-                        total: None,
-                        used: None,
-                        free: None,
-                        error: Some(error.message),
-                        stale: false,
-                    },
-                }
-            }
-        };
-        usages.push(usage);
+        usages.push(consultar_cota(&state, &account).await);
     }
 
     Ok(usages)
+}
+
+/// A leitura boa guardada há pouco, se ainda vale.
+async fn cota_guardada_valida(state: &AppState, account: &str) -> Option<AccountUsage> {
+    let lido_em = state.usage_lido_em.lock().await.get(account).copied();
+    if !cota_ainda_vale(lido_em, now_ms()) {
+        return None;
+    }
+    state.usage.lock().await.get(account).cloned()
+}
+
+/// Consulta a cota no provedor e guarda o resultado. Na falha, devolve o último
+/// número lido (marcado como desatualizado) ou só o erro.
+async fn consultar_cota(state: &AppState, account: &Account) -> AccountUsage {
+    match ler_cota(state, &account.name).await {
+        Ok((total, used, free)) => {
+            let usage = AccountUsage {
+                account: account.name.clone(),
+                label: account.label.clone(),
+                provider: account.provider.clone(),
+                total,
+                used,
+                free,
+                error: None,
+                stale: false,
+                nivel: crate::cota::nivel(used, total),
+            };
+            state
+                .usage
+                .lock()
+                .await
+                .insert(account.name.clone(), usage.clone());
+            state
+                .usage_lido_em
+                .lock()
+                .await
+                .insert(account.name.clone(), now_ms());
+            usage
+        }
+        Err(error) => {
+            // O Google responde 403 de cota em rajada; o OneDrive some por
+            // alguns segundos quando o token é renovado. Em vez de trocar a
+            // cota por “indisponível”, segue mostrando o último número lido
+            // e sinaliza que está desatualizado.
+            let anterior = state.usage.lock().await.get(&account.name).cloned();
+            match anterior {
+                Some(mut usage) => {
+                    usage.error = Some(error.message);
+                    usage.stale = true;
+                    usage
+                }
+                None => AccountUsage {
+                    account: account.name.clone(),
+                    label: account.label.clone(),
+                    provider: account.provider.clone(),
+                    total: None,
+                    used: None,
+                    free: None,
+                    error: Some(error.message),
+                    stale: false,
+                    nivel: crate::cota::Nivel::Normal,
+                },
+            }
+        }
+    }
+}
+
+/// Cota para o aviso do monitor: a guardada, se recente; senão, uma consulta.
+/// Quem chama garante que o motor já está ligado.
+pub(crate) async fn cota_para_aviso(state: &AppState, account: &Account) -> AccountUsage {
+    match cota_guardada_valida(state, &account.name).await {
+        Some(guardada) => guardada,
+        None => consultar_cota(state, account).await,
+    }
 }
 
 /// Lê `operations/about` com uma segunda chance.
@@ -1263,9 +1285,15 @@ mod testes_da_cota {
                     free: Some(5),
                     error: None,
                     stale: false,
+                    nivel: crate::cota::Nivel::Normal,
                 },
             );
             state.usage_lido_em.lock().await.insert(nome.to_string(), 1);
+            state
+                .niveis_de_cota
+                .lock()
+                .await
+                .insert(nome.to_string(), crate::cota::Nivel::Alta);
         }
 
         esquecer_cota_da_conta(&state, "Google Drive").await;
@@ -1278,6 +1306,12 @@ mod testes_da_cota {
             .contains_key("Google Drive"));
         assert!(state.usage.lock().await.contains_key("Dropbox"));
         assert!(state.usage_lido_em.lock().await.contains_key("Dropbox"));
+        assert!(!state
+            .niveis_de_cota
+            .lock()
+            .await
+            .contains_key("Google Drive"));
+        assert!(state.niveis_de_cota.lock().await.contains_key("Dropbox"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

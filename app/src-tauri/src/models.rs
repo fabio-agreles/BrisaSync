@@ -191,6 +191,8 @@ pub struct AccountUsage {
     /// `true` quando os números vieram de uma leitura anterior — é o que evita
     /// trocar a cota por “indisponível” a cada solavanco da API.
     pub stale: bool,
+    /// Ocupação dos números acima, para a tela destacar a nuvem quase cheia.
+    pub nivel: crate::cota::Nivel,
 }
 
 #[derive(Debug, Clone, Serialize)]

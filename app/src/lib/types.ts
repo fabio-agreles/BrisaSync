@@ -175,6 +175,8 @@ export type AccountUsage = {
   error: string | null;
   /** Os números vieram de uma leitura anterior (a atual falhou). */
   stale: boolean;
+  /** Nuvem quase cheia (90%) ou praticamente cheia (98%). Ausente no modo de demonstração. */
+  nivel?: "normal" | "alta" | "critica";
 };
 
 export type ViewId =

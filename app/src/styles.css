@@ -985,6 +985,25 @@ a {
   margin-top: 0;
 }
 
+.progress.alta > span {
+  background: var(--warn);
+}
+
+.progress.critica > span {
+  background: var(--danger);
+}
+
+.quota-aviso {
+  margin-top: 5px;
+  font-size: var(--fs-sm);
+  font-weight: 650;
+  color: var(--warn-ink);
+}
+
+.quota-aviso.critica {
+  color: var(--danger-ink);
+}
+
 .account-quota-note {
   padding: 6px 10px;
   font-size: var(--fs-md);

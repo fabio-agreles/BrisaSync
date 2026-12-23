@@ -1,3 +1,4 @@
+use crate::cota::Nivel;
 use crate::models::{
     now_ms, AccountUsage, ActivityEntry, FileChange, FolderSize, Profile, Settings, UpdateInfo,
 };
@@ -84,6 +85,8 @@ pub struct AppState {
     /// Quando cada cota foi lida da API (epoch ms), para não repetir a
     /// consulta a cada atualização da tela.
     pub usage_lido_em: Mutex<HashMap<String, u64>>,
+    /// Último nível de cota avisado de cada conta (`avisos-de-cota.json`).
+    pub niveis_de_cota: Mutex<HashMap<String, Nivel>>,
     /// Uma conexão de conta por vez (`connect_account`).
     pub conexao: Mutex<()>,
     /// Serializa quem mexe na lixeira local (`lixeira/`) e no seu índice
@@ -435,6 +438,9 @@ impl AppState {
         travado(&caminho, settings.is_none(), &texto);
         aviso(texto);
         let settings = settings.unwrap_or_default();
+        let (niveis_de_cota, texto) =
+            read_json::<HashMap<String, Nivel>>(&dir.join(crate::cota::ARQUIVO));
+        aviso(texto);
         // Lido antes de o `settings` ir para o `Mutex`: o fechamento da janela
         // consulta só a cópia atômica.
         let close_quits = settings.close_quits;
@@ -459,6 +465,7 @@ impl AppState {
             atualizacao: Mutex::new(None),
             provedores: Mutex::new(HashMap::new()),
             usage_lido_em: Mutex::new(HashMap::new()),
+            niveis_de_cota: Mutex::new(niveis_de_cota.unwrap_or_default()),
             conexao: Mutex::new(()),
             lixeira_trava: Mutex::new(()),
             conflitos_incompletos: Mutex::new(Vec::new()),
@@ -840,6 +847,45 @@ impl AppState {
     pub fn save_settings(&self, settings: &Settings) -> std::io::Result<()> {
         self.checar_gravavel()?;
         write_json(&self.dir.join("settings.json"), settings)
+    }
+
+    /// Registra uma leitura de cota e devolve o que há para avisar. A trava
+    /// fica até o fim da gravação, para o disco seguir a ordem da memória.
+    pub async fn anotar_cota(&self, leitura: &AccountUsage) -> Option<(Nivel, u64)> {
+        let mut niveis = self.niveis_de_cota.lock().await;
+        let antes = niveis.clone();
+        let aviso = crate::cota::aplicar_leitura(&mut niveis, leitura);
+        if *niveis != antes {
+            self.save_niveis_de_cota(&niveis);
+        }
+        aviso
+    }
+
+    /// Conta removida: o próximo uso do mesmo nome volta a avisar.
+    pub async fn esquecer_nivel_de_cota(&self, conta: &str) {
+        let mut niveis = self.niveis_de_cota.lock().await;
+        if niveis.remove(conta).is_some() {
+            self.save_niveis_de_cota(&niveis);
+        }
+    }
+
+    /// Descarta os níveis de contas que não existem mais (removidas por fora).
+    pub async fn manter_niveis_de_cota(&self, contas: &[&str]) {
+        let mut niveis = self.niveis_de_cota.lock().await;
+        let antes = niveis.len();
+        niveis.retain(|conta, _| contas.contains(&conta.as_str()));
+        if niveis.len() != antes {
+            self.save_niveis_de_cota(&niveis);
+        }
+    }
+
+    fn save_niveis_de_cota(&self, niveis: &HashMap<String, Nivel>) {
+        let gravado = self
+            .checar_gravavel()
+            .and_then(|()| write_json(&self.dir.join(crate::cota::ARQUIVO), niveis));
+        if let Err(erro) = gravado {
+            eprintln!("cota: não foi possível salvar os avisos: {erro}");
+        }
     }
 
     /// Ajuste "fechar a janela encerra o app", sincronizado com `settings`.
@@ -1858,6 +1904,53 @@ mod tests {
             modo(&super::backup_de(&path))
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod testes_dos_avisos_de_cota {
+    use super::AppState;
+    use crate::{cota::Nivel, models::AccountUsage};
+
+    fn leitura(conta: &str, used: u64) -> AccountUsage {
+        AccountUsage {
+            account: conta.to_string(),
+            label: conta.to_string(),
+            provider: "drive".to_string(),
+            total: Some(100),
+            used: Some(used),
+            free: None,
+            error: None,
+            stale: false,
+            nivel: Nivel::Normal,
+        }
+    }
+
+    #[tokio::test]
+    async fn nivel_avisado_sobrevive_a_reabertura_e_conta_removida_sai_do_arquivo() {
+        let dir = std::env::temp_dir().join(format!("brisasync-avisos-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("pasta temporária");
+
+        let state = AppState::load(dir.clone());
+        for conta in ["A", "B", "C"] {
+            assert_eq!(
+                state.anotar_cota(&leitura(conta, 91)).await,
+                Some((Nivel::Alta, 91))
+            );
+        }
+
+        let state = AppState::load(dir.clone());
+        assert_eq!(state.anotar_cota(&leitura("A", 92)).await, None);
+        state.esquecer_nivel_de_cota("A").await;
+        // Removida por fora do app: só as contas que ainda existem ficam.
+        state.manter_niveis_de_cota(&["B"]).await;
+
+        let state = AppState::load(dir.clone());
+        let niveis = state.niveis_de_cota.lock().await;
+        assert_eq!(niveis.len(), 1);
+        assert_eq!(niveis.get("B"), Some(&Nivel::Alta));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

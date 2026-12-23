@@ -11,6 +11,7 @@ mod autostart;
 mod autostart;
 mod autosync;
 mod commands;
+mod cota;
 mod error;
 mod filtro;
 mod idioma;

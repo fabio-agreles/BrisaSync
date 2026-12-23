@@ -1,5 +1,6 @@
 use crate::{
     commands::snapshot,
+    cota::{self, Nivel},
     error::AppError,
     models::now_ms,
     models::Profile,
@@ -27,6 +28,7 @@ pub fn spawn(app: AppHandle) {
 async fn tick(app: &AppHandle) {
     let state = app.state::<AppState>();
     manutencao_diaria(app, &state).await;
+    conferir_cotas_periodicamente(app, &state).await;
     // Vale também com o app pausado: é justamente a pausa que costuma pedir
     // a parada, e uma tarefa que não parou não pode ficar esquecida.
     if state.rclone.is_running().await {
@@ -123,18 +125,26 @@ const INTERVALO_DA_FAXINA_MS: u64 = 24 * 60 * 60 * 1000;
 static ULTIMA_FAXINA_LOCAL: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
 static ULTIMA_FAXINA_NUVEM: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
 
-/// Já passou um dia desde a última faxina?
-pub(crate) fn faxina_vencida(ultima_ms: Option<u64>, agora_ms: u64) -> bool {
-    ultima_ms.is_none_or(|ultima| agora_ms.saturating_sub(ultima) >= INTERVALO_DA_FAXINA_MS)
+/// Já passou o intervalo desde a última vez?
+pub(crate) fn faxina_vencida(ultima_ms: Option<u64>, agora_ms: u64, intervalo_ms: u64) -> bool {
+    ultima_ms.is_none_or(|ultima| agora_ms.saturating_sub(ultima) >= intervalo_ms)
 }
 
 /// Marca a faxina como feita agora, se estava vencida. `true` = quem chamou
 /// deve fazê-la.
 fn reservar_faxina(trava: &std::sync::Mutex<Option<u64>>, agora_ms: u64) -> bool {
+    reservar_a_cada(trava, agora_ms, INTERVALO_DA_FAXINA_MS)
+}
+
+fn reservar_a_cada(
+    trava: &std::sync::Mutex<Option<u64>>,
+    agora_ms: u64,
+    intervalo_ms: u64,
+) -> bool {
     let Ok(mut ultima) = trava.lock() else {
         return false;
     };
-    if !faxina_vencida(*ultima, agora_ms) {
+    if !faxina_vencida(*ultima, agora_ms, intervalo_ms) {
         return false;
     }
     *ultima = Some(agora_ms);
@@ -183,6 +193,80 @@ async fn manutencao_diaria(app: &AppHandle, state: &AppState) {
                     .await;
             }
         });
+    }
+}
+
+static ULTIMA_CONFERENCIA_DE_COTA: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
+
+/// A cada 6 h, avisa das contas com a nuvem quase cheia. Só com o motor já
+/// ligado, e em tarefa própria para não atrasar o monitor.
+async fn conferir_cotas_periodicamente(app: &AppHandle, state: &AppState) {
+    if !state.rclone.is_running().await
+        || !reservar_a_cada(&ULTIMA_CONFERENCIA_DE_COTA, now_ms(), cota::INTERVALO_MS)
+    {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move { conferir_cotas(&app).await });
+}
+
+async fn conferir_cotas(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let contas = match crate::commands::list_accounts_inner(&state).await {
+        Ok(contas) => contas,
+        Err(erro) => {
+            eprintln!("cota: não foi possível listar as contas: {erro}");
+            return;
+        }
+    };
+    let nomes: Vec<&str> = contas.iter().map(|conta| conta.name.as_str()).collect();
+    state.manter_niveis_de_cota(&nomes).await;
+    for conta in &contas {
+        // A consulta não pode religar um motor parado de propósito.
+        if state.saindo.load(Ordering::SeqCst)
+            || state.em_manutencao.load(Ordering::SeqCst)
+            || !state.rclone.is_running().await
+        {
+            return;
+        }
+        let leitura = crate::commands::cota_para_aviso(&state, conta).await;
+        let Some((nivel, pct)) = state.anotar_cota(&leitura).await else {
+            continue;
+        };
+        let detalhe = detalhe_da_cota(&conta.name, nivel, pct);
+        state
+            .push_activity(
+                "info",
+                crate::idioma::texto("Nuvem quase cheia", "Cloud almost full"),
+                &detalhe,
+                None,
+            )
+            .await;
+        if state.settings.lock().await.notifications {
+            mostrar_notificacao(
+                app,
+                crate::idioma::texto(
+                    "BrisaSync — nuvem quase cheia",
+                    "BrisaSync — cloud almost full",
+                ),
+                &detalhe,
+            );
+        }
+        let _ = app.emit("sync://changed", serde_json::json!({ "concluidas": 0 }));
+    }
+}
+
+fn detalhe_da_cota(conta: &str, nivel: Nivel, pct: u64) -> String {
+    if nivel == Nivel::Critica {
+        crate::idioma::escolhe(
+            format!("{conta}: {pct}% do espaço usado. Libere espaço para os envios não pararem."),
+            format!("{conta}: {pct}% of the space used. Free up space so uploads do not stop."),
+        )
+    } else {
+        crate::idioma::escolhe(
+            format!("{conta}: {pct}% do espaço usado."),
+            format!("{conta}: {pct}% of the space used."),
+        )
     }
 }
 
@@ -843,7 +927,6 @@ fn detalhe_da_rodada(record: &JobRecord, success: bool, error: &str) -> String {
 }
 
 fn notificar(app: &AppHandle, success: bool, detail: &str) {
-    use tauri_plugin_notification::NotificationExt;
     let heading = if success {
         crate::idioma::texto(
             "BrisaSync — sincronização concluída",
@@ -855,11 +938,16 @@ fn notificar(app: &AppHandle, success: bool, detail: &str) {
             "BrisaSync — sync failed",
         )
     };
+    mostrar_notificacao(app, heading, detail);
+}
+
+fn mostrar_notificacao(app: &AppHandle, titulo: &str, corpo: &str) {
+    use tauri_plugin_notification::NotificationExt;
     let _ = app
         .notification()
         .builder()
-        .title(heading)
-        .body(detail)
+        .title(titulo)
+        .body(corpo)
         .show();
 }
 
@@ -1184,9 +1272,9 @@ mod tests {
     fn faxina_so_uma_vez_por_dia() {
         use super::faxina_vencida;
         let dia = 24 * 60 * 60 * 1000;
-        assert!(faxina_vencida(None, 5));
-        assert!(!faxina_vencida(Some(1000), 1000 + dia - 1));
-        assert!(faxina_vencida(Some(1000), 1000 + dia));
+        assert!(faxina_vencida(None, 5, dia));
+        assert!(!faxina_vencida(Some(1000), 1000 + dia - 1, dia));
+        assert!(faxina_vencida(Some(1000), 1000 + dia, dia));
     }
 
     #[test]
