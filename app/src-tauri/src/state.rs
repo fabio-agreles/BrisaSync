@@ -6,12 +6,9 @@ use crate::rclone::Rclone;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
-        Arc,
-    },
+    sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 use tokio::sync::Mutex;
 
@@ -148,29 +145,33 @@ pub struct AppState {
     pub vez_da_rodada: Mutex<()>,
     /// Pastas que esperam `vez_da_rodada` (ver `entrar_na_fila`).
     na_fila: std::sync::Mutex<HashSet<String>>,
-    /// Prévias em curso (preparando, esperando a vez ou simulando), com o
-    /// pedido de parada de cada uma. Não são rodadas: ficam fora de `jobs`, e a
-    /// própria prévia para a tarefa dela no rclone (`commands::previa`).
-    previas: std::sync::Mutex<HashMap<String, Arc<AtomicBool>>>,
+    /// Prévias em curso (preparando, esperando a vez ou simulando). Não são
+    /// rodadas: ficam fora de `jobs`, e a própria prévia para a tarefa dela no
+    /// rclone (`commands::previa`).
+    previas: std::sync::Mutex<Previas>,
 }
+
+#[derive(Default)]
+struct Previas {
+    /// Por pasta: o número do pedido da tela e o aviso de parada.
+    em_curso: HashMap<String, (Option<u64>, AtomicBool)>,
+    /// Pedidos cancelados antes de começar (só os últimos).
+    canceladas: VecDeque<(String, u64)>,
+}
+
+/// Quantos cancelamentos adiantados guardar: os de pedidos já terminados também
+/// caem aqui e nunca são consumidos.
+const CANCELAMENTOS_GUARDADOS: usize = 16;
 
 /// Prévia em curso de uma pasta; sair de escopo a encerra.
 pub struct PreviaEmCurso<'a> {
     state: &'a AppState,
     id: String,
-    parar: Arc<AtomicBool>,
 }
 
 impl Drop for PreviaEmCurso<'_> {
     fn drop(&mut self) {
-        let mut previas = self.state.previas();
-        // Só a própria: outra prévia da pasta pode já ter começado.
-        if previas
-            .get(&self.id)
-            .is_some_and(|atual| Arc::ptr_eq(atual, &self.parar))
-        {
-            previas.remove(&self.id);
-        }
+        self.state.previas().em_curso.remove(&self.id);
     }
 }
 
@@ -507,7 +508,7 @@ impl AppState {
             lixeira_nuvem: LixeiraNaNuvem::default(),
             vez_da_rodada: Mutex::new(()),
             na_fila: std::sync::Mutex::new(HashSet::new()),
-            previas: std::sync::Mutex::new(HashMap::new()),
+            previas: std::sync::Mutex::default(),
         }
     }
 
@@ -597,25 +598,56 @@ impl AppState {
         pastas
     }
 
-    fn previas(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<AtomicBool>>> {
+    fn previas(&self) -> std::sync::MutexGuard<'_, Previas> {
         self.previas.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Registra a prévia da pasta até a guarda sair de escopo.
-    pub fn comecar_previa(&self, profile_id: &str) -> PreviaEmCurso<'_> {
-        let parar = Arc::new(AtomicBool::new(false));
-        self.previas()
-            .insert(profile_id.to_string(), Arc::clone(&parar));
-        PreviaEmCurso {
-            state: self,
-            id: profile_id.to_string(),
-            parar,
+    /// Registra a prévia da pasta até a guarda sair de escopo. `None` = já há
+    /// uma. Se o `pedido` foi cancelado antes, ela já nasce com a parada pedida.
+    pub fn comecar_previa(&self, id: &str, pedido: Option<u64>) -> Option<PreviaEmCurso<'_>> {
+        let mut previas = self.previas();
+        if previas.em_curso.contains_key(id) {
+            return None;
         }
+        let cancelada = previas
+            .canceladas
+            .iter()
+            .any(|(pasta, numero)| pasta == id && Some(*numero) == pedido);
+        let parar = AtomicBool::new(cancelada);
+        previas.em_curso.insert(id.to_string(), (pedido, parar));
+        Some(PreviaEmCurso {
+            state: self,
+            id: id.to_string(),
+        })
+    }
+
+    /// Cancela só esse pedido. `false` = ele não está em curso; fica anotado,
+    /// para o caso de ainda chegar.
+    pub fn cancelar_pedido_de_previa(&self, id: &str, pedido: u64) -> bool {
+        let mut previas = self.previas();
+        if let Some((atual, parar)) = previas.em_curso.get(id) {
+            if *atual == Some(pedido) {
+                parar.store(true, Ordering::SeqCst);
+                return true;
+            }
+        }
+        previas.canceladas.push_back((id.to_string(), pedido));
+        if previas.canceladas.len() > CANCELAMENTOS_GUARDADOS {
+            previas.canceladas.pop_front();
+        }
+        false
+    }
+
+    pub fn pedido_de_previa_em_curso(&self, id: &str, pedido: u64) -> bool {
+        self.previas()
+            .em_curso
+            .get(id)
+            .is_some_and(|(atual, _)| *atual == Some(pedido))
     }
 
     /// Pede a parada das prévias (`None` = todas), sem esperar.
     pub fn pedir_parada_das_previas(&self, profile_id: Option<&str>) {
-        for (id, parar) in self.previas().iter() {
+        for (id, (_, parar)) in self.previas().em_curso.iter() {
             if profile_id.is_none_or(|alvo| alvo == id) {
                 parar.store(true, Ordering::SeqCst);
             }
@@ -624,13 +656,15 @@ impl AppState {
 
     pub fn previa_deve_parar(&self, profile_id: &str) -> bool {
         self.previas()
+            .em_curso
             .get(profile_id)
-            .is_some_and(|parar| parar.load(Ordering::SeqCst))
+            .is_some_and(|(_, parar)| parar.load(Ordering::SeqCst))
     }
 
     /// Quantas prévias estão em curso (`None` = de qualquer pasta).
     pub fn previas_em_curso(&self, profile_id: Option<&str>) -> usize {
         self.previas()
+            .em_curso
             .keys()
             .filter(|id| profile_id.is_none_or(|alvo| alvo == *id))
             .count()

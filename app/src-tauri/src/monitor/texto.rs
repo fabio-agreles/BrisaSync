@@ -17,6 +17,11 @@ pub(super) struct ArquivosDaRodada {
 /// O rclone colore parte das mensagens com códigos ANSI; na interface isso
 /// aparecia como lixo (\u{1b}[31m) no meio do texto.
 pub(crate) fn clean_error(text: &str) -> String {
+    sem_cores(text).trim().to_string()
+}
+
+/// Uma linha do log sem as cores. Não apara: o espaço no fim é parte do nome.
+pub(crate) fn sem_cores(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars();
     while let Some(character) = chars.next() {
@@ -30,7 +35,7 @@ pub(crate) fn clean_error(text: &str) -> String {
             out.push(character);
         }
     }
-    out.trim().to_string()
+    out
 }
 
 /// Lê as linhas de fila do bisync para descobrir o que aconteceu com cada
@@ -49,7 +54,7 @@ pub(super) const LIMITE_DE_NOMES: usize = 80;
 
 pub(super) fn file_changes(log: &str, remote: &str, local: &str) -> ArquivosDaRodada {
     let mut rodada = ArquivosDaRodada::default();
-    cada_mudanca(log, remote, local, |name, action| {
+    cada_mudanca(log, remote, local, false, |name, action| {
         if rodada.files.len() < LIMITE_DE_NOMES {
             rodada.files.push(FileChange {
                 name,
@@ -63,12 +68,14 @@ pub(super) fn file_changes(log: &str, remote: &str, local: &str) -> ArquivosDaRo
 }
 
 /// Chama `registrar` com o nome e a ação de cada mudança do log, sem repetir.
-/// Vale também para o log de uma simulação (`dryRun`), que tem as mesmas linhas
-/// de fila e, na ressincronização, `Skipped copy` no lugar de `Copied`.
+/// O log de uma `simulacao` (`dryRun`) tem as mesmas linhas de fila e, na
+/// ressincronização, `Skipped copy` no lugar de `Copied`: nela só valem essas, já
+/// que uma cópia de verdade no meio é de outra tarefa (o log é um só).
 pub(crate) fn cada_mudanca(
     log: &str,
     remote: &str,
     local: &str,
+    simulacao: bool,
     mut registrar: impl FnMut(String, &'static str),
 ) {
     let mut vistos: HashSet<(String, &'static str)> = HashSet::new();
@@ -84,52 +91,71 @@ pub(crate) fn cada_mudanca(
     let mut copiando: Option<&'static str> = None;
 
     for raw in log.lines() {
-        let line = clean_error(raw);
+        let line = sem_cores(raw);
         if let Some(direcao) = metade_da_ressincronizacao(&line) {
             copiando = direcao;
             continue;
         }
-        if let (Some(action), Some(nome)) = (copiando, arquivo_copiado(&line)) {
+        if let (Some(action), Some(nome)) = (copiando, arquivo_copiado(&line, simulacao)) {
             if copiados.insert(nome.to_string()) {
                 registrar(nome.to_string(), action);
             }
             continue;
         }
-        let Some((descricao, caminho)) = linha_de_fila(&line) else {
+        let Some((lado, acao, caminho)) = linha_de_fila(&line) else {
             continue;
         };
-
-        let (action, base) = if descricao.contains("Queue copy to Path2") {
+        let (action, base) = match (lado, acao) {
             // veio da nuvem
-            ("received", local)
-        } else if descricao.contains("Queue copy to Path1") {
+            (_, COPIAR_PARA_O_LOCAL) => ("received", local),
             // foi para a nuvem
-            ("sent", remote)
-        } else if descricao.contains("Queue delete") {
+            (_, COPIAR_PARA_A_NUVEM) => ("sent", remote),
             // A exclusão é aplicada no lado que ainda tem o arquivo: se ela é
             // enfileirada no local, o arquivo sumiu da nuvem.
-            if descricao.trim_start().starts_with("Path2") {
-                ("deletedRemote", local)
-            } else {
-                ("deletedLocal", remote)
-            }
-        } else {
-            // "Do queued copies to", diffs, validação: nada a registrar aqui.
-            continue;
+            ("Path2", _) => ("deletedRemote", local),
+            _ => ("deletedLocal", remote),
         };
-
         registrar(relativo(caminho, base), action);
     }
 }
 
 /// O texto de uma linha `INFO` ou `NOTICE` do log, sem data e nível. A
 /// simulação escreve em `NOTICE` o que a rodada de verdade escreve em `INFO`.
+/// Vale o primeiro nível da linha: outro mais adiante é do nome de um arquivo.
 pub(crate) fn mensagem_da_linha(line: &str) -> Option<&str> {
-    ["INFO  : ", "NOTICE: "]
+    const NIVEIS: [(&str, bool); 4] = [
+        ("INFO  : ", true),
+        ("NOTICE: ", true),
+        ("ERROR : ", false),
+        ("DEBUG : ", false),
+    ];
+    let (inicio, tamanho, serve) = NIVEIS
         .iter()
-        .filter_map(|nivel| line.find(nivel).map(|inicio| (inicio, nivel.len())))
-        .min()
-        .map(|(inicio, tamanho)| &line[inicio + tamanho..])
+        .filter_map(|(nivel, serve)| Some((line.find(nivel)?, nivel.len(), *serve)))
+        .min()?;
+    serve.then(|| &line[inicio + tamanho..])
+}
+
+/// `- Path1    <texto>` → (`Path1`, `<texto>`). O bisync alinha as colunas com
+/// pelo menos dois espaços.
+pub(crate) fn linha_de_um_lado(mensagem: &str) -> Option<(&'static str, &str)> {
+    let (lado, resto) = ["Path1", "Path2"].into_iter().find_map(|lado| {
+        let resto = mensagem.strip_prefix("- ")?.strip_prefix(lado)?;
+        Some((lado, resto))
+    })?;
+    resto
+        .starts_with("  ")
+        .then(|| (lado, resto.trim_start_matches(' ')))
+}
+
+/// `<acao>       - <nome>` → `<nome>`, inteiro. A ação tem de vir logo no começo:
+/// mais adiante, ela é parte do nome de um arquivo.
+pub(crate) fn alvo_da_acao<'a>(texto: &'a str, acao: &str) -> Option<&'a str> {
+    let resto = texto.strip_prefix(acao)?;
+    if !resto.starts_with("  ") {
+        return None;
+    }
+    resto.trim_start_matches(' ').strip_prefix("- ")
 }
 
 /// A ressincronização não tem linhas de fila: copia direto, primeiro num
@@ -141,23 +167,33 @@ fn metade_da_ressincronizacao(line: &str) -> Option<Option<&'static str>> {
     if mensagem == "Resync updating listings" {
         return Some(None);
     }
-    if !mensagem.starts_with("- Path") {
-        return None;
-    }
-    let (_, destino) = mensagem.split_once("Resync is copying files to")?;
-    Some(match destino.trim_start_matches([' ', '-']) {
-        "Path1" => Some("sent"),
-        "Path2" => Some("received"),
+    let (_, texto) = linha_de_um_lado(mensagem)?;
+    match alvo_da_acao(texto, "Resync is copying files to")? {
+        "Path1" => Some(Some("sent")),
+        "Path2" => Some(Some("received")),
         _ => None,
-    })
+    }
 }
 
 /// `sub/a.mp3: Copied (new)` → `sub/a.mp3` (relativo à pasta sincronizada).
-fn arquivo_copiado(line: &str) -> Option<&str> {
+fn arquivo_copiado(line: &str, simulacao: bool) -> Option<&str> {
     let mensagem = mensagem_da_linha(line)?;
-    [": Copied (", ": Multi-thread Copied (", COPIA_SIMULADA]
+    if simulacao {
+        return antes_da_marca(mensagem, COPIA_SIMULADA).map(|(nome, _)| nome);
+    }
+    // "Multi-thread" primeiro: a outra marca não casa com ela.
+    [": Multi-thread Copied (", ": Copied ("]
         .iter()
-        .find_map(|marca| mensagem.rfind(marca).map(|fim| &mensagem[..fim]))
+        .find_map(|marca| antes_da_marca(mensagem, marca))
+        .map(|(nome, _)| nome)
+}
+
+/// `nome<marca>valor)` → (`nome`, `valor`), só com a marca no fim da mensagem: no
+/// meio, ela é parte do nome.
+pub(crate) fn antes_da_marca<'a>(mensagem: &'a str, marca: &str) -> Option<(&'a str, &'a str)> {
+    let inicio = mensagem.rfind(marca)?;
+    let valor = mensagem[inicio + marca.len()..].strip_suffix(')')?;
+    (!valor.contains([')', ':'])).then_some((&mensagem[..inicio], valor))
 }
 
 /// Marca da cópia que uma simulação faria: `nome: Skipped copy as --dry-run is
@@ -171,21 +207,18 @@ pub(crate) fn total_de_mudancas(log: &str, remote: &str, local: &str) -> usize {
     rodada.files.len() + rodada.omitidos.values().sum::<u32>() as usize
 }
 
-/// Separa uma linha de fila do bisync (já sem cores) em descrição e caminho:
-/// `- Path1    Queue copy to Path2    - /home/ana/Brisa/Relatório - final.docx`
-/// → (`Path1    Queue copy to Path2`, `/home/ana/Brisa/Relatório - final.docx`).
-/// O caminho começa no primeiro " - " depois da ação: cortar no último " - "
-/// partia nomes como "Relatório - final.docx". `None` para as outras linhas.
-fn linha_de_fila(line: &str) -> Option<(&str, &str)> {
-    const ACOES: [&str; 3] = ["Queue copy to Path1", "Queue copy to Path2", "Queue delete"];
-    let (_, resto) = line.split_once(" - ")?;
-    let fim_da_acao = ACOES
-        .iter()
-        .filter_map(|acao| resto.find(acao).map(|inicio| inicio + acao.len()))
-        .min()?;
-    let (descricao, depois) = resto.split_at(fim_da_acao);
-    let (_, caminho) = depois.split_once(" - ")?;
-    Some((descricao, caminho))
+const COPIAR_PARA_A_NUVEM: &str = "Queue copy to Path1";
+const COPIAR_PARA_O_LOCAL: &str = "Queue copy to Path2";
+const APAGAR: &str = "Queue delete";
+
+/// Separa uma linha de fila do bisync (já sem cores) em lado, ação e caminho:
+/// `- Path1    Queue copy to Path2    - /home/ana/Brisa/Relatório - final.docx`.
+/// `None` para as outras linhas.
+fn linha_de_fila(line: &str) -> Option<(&'static str, &'static str, &str)> {
+    let (lado, texto) = linha_de_um_lado(mensagem_da_linha(line)?)?;
+    [COPIAR_PARA_A_NUVEM, COPIAR_PARA_O_LOCAL, APAGAR]
+        .into_iter()
+        .find_map(|acao| Some((lado, acao, alvo_da_acao(texto, acao)?)))
 }
 
 /// Caminhos da pasta local que o próprio rclone escreveu ou apagou na rodada.
@@ -200,14 +233,12 @@ pub(crate) fn escritas_locais(log: &str) -> Option<Vec<String>> {
     }
     let mut caminhos = Vec::new();
     for raw in log.lines() {
-        let line = clean_error(raw);
-        let Some((descricao, caminho)) = linha_de_fila(&line) else {
+        let line = sem_cores(raw);
+        let Some((lado, acao, caminho)) = linha_de_fila(&line) else {
             continue;
         };
-        let local = descricao.contains("Queue copy to Path2")
-            || (descricao.trim_start().starts_with("Path2") && descricao.contains("Queue delete"));
-        if local {
-            caminhos.push(caminho.trim().to_string());
+        if acao == COPIAR_PARA_O_LOCAL || (acao == APAGAR && lado == "Path2") {
+            caminhos.push(caminho.to_string());
             if caminhos.len() > LIMITE {
                 return None;
             }
@@ -218,7 +249,7 @@ pub(crate) fn escritas_locais(log: &str) -> Option<Vec<String>> {
 
 /// `/home/ana/Brisa/sub/tres.txt` + `/home/ana/Brisa` → `sub/tres.txt`
 pub(super) fn relativo(caminho: &str, base: &str) -> String {
-    let caminho = sem_sufixo_do_remote(caminho.trim());
+    let caminho = sem_sufixo_do_remote(caminho);
     let caminho = caminho.as_str();
     let base = base.trim_end_matches(['/', '\\']);
     if base.is_empty() {
@@ -1049,6 +1080,43 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(!moved_anything(&parada));
+    }
+
+    /// Um nome que imita as frases do rclone não vira mudança, e o espaço no fim
+    /// faz parte do nome.
+    #[test]
+    fn nome_que_imita_o_log_nao_vira_mudanca() {
+        let log = "2026/12/23 14:26:59 INFO  : - Path1    File is new               - Queue delete - x.txt
+2026/12/23 14:26:59 INFO  : - Path1    Queue copy to Path2       - /b/Queue delete - x.txt
+2026/12/23 14:26:59 INFO  : - Path2    File is new               - - Path2 Queue copy to Path1 - z
+2026/12/23 14:26:59 INFO  : - Path2    Queue copy to Path1       - nuvem:- Path2 Queue copy to Path1 - z
+2026/12/23 14:26:59 INFO  : - Path1    Queue copy to Path2       - /b/nota
+2026/12/23 14:26:59 INFO  : - Path1    Queue copy to Path2       - /b/nota\u{20}
+2026/12/23 14:26:59 INFO  : - Path1    Do queued copies to                - Path2
+2026/12/23 14:26:59 INFO  : - Path2 Queue copy to Path1 - z: Copied (new)
+";
+        assert_eq!(
+            file_changes(log, "nuvem:", "/b").files,
+            vec![
+                mudanca("Queue delete - x.txt", "received"),
+                mudanca("- Path2 Queue copy to Path1 - z", "sent"),
+                mudanca("nota", "received"),
+                mudanca("nota ", "received"),
+            ]
+        );
+        assert_eq!(
+            escritas_locais(log).unwrap(),
+            ["/b/Queue delete - x.txt", "/b/nota", "/b/nota "]
+        );
+        let log =
+            "2026/12/23 14:26:59 INFO  : - Path2    Resync is copying files to         - Path1
+2026/12/23 14:26:59 INFO  : a: Copied (new) b.txt: Copied (new)
+2026/12/23 14:26:59 INFO  : a: Copied (new) b: Set directory modification time (using DirSetModTime)
+";
+        assert_eq!(
+            file_changes(log, "nuvem:", "/b").files,
+            vec![mudanca("a: Copied (new) b.txt", "sent")]
+        );
     }
 
     #[test]

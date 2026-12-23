@@ -1,7 +1,7 @@
 //! Testes da prévia com o rclone de verdade: ela lista o que a rodada seguinte
 //! faz e não muda nada, nem ao falhar ou ser cancelada no meio.
 
-use super::previa::{parar_previas, prever, Previa, PREVIA_CANCELADA};
+use super::previa::{cancelar, parar_previas, prever, prever_pedido, Previa, PREVIA_CANCELADA};
 use super::teste_bisync::{
     achar_rclone, conta_com_nome_proprio, escrever, pasta_temporaria, perfil_real, registro_falso,
     rodada_do_app, walk, LimpezaDoCache, PastaDaFila,
@@ -9,7 +9,7 @@ use super::teste_bisync::{
 use super::{pasta_das_listas, start_profile_with, PASTA_SINCRONIZANDO, PAUSADA};
 use crate::state::AppState;
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -117,6 +117,7 @@ async fn rodar_e_ler(p: &PastaDaFila) -> Mudancas {
                 &r.log,
                 &record.alvo.0,
                 &record.alvo.1,
+                false,
                 |nome, acao| mudancas.entry(acao).or_default().push(nome),
             );
             let mut pastas = p.state.profiles.lock().await;
@@ -254,72 +255,333 @@ impl Sorte {
     }
 }
 
-/// Portão da etapa: 20 cenários de criar, editar, apagar e renomear nos dois
-/// lados. A prévia é igual à rodada em todos, e nada muda por causa dela.
+type Nomes = BTreeSet<String>;
+
+/// Uma pasta com os nomes relativos a ela.
+fn relativos(dir: &Path) -> BTreeMap<String, (Vec<u8>, std::time::SystemTime)> {
+    retrato(dir)
+        .into_iter()
+        .map(|(caminho, dados)| {
+            let nome = caminho.strip_prefix(dir).unwrap();
+            (nome.to_string_lossy().to_string(), dados)
+        })
+        .collect()
+}
+
+/// O que mudou no DISCO entre antes e depois da rodada, nos grupos da prévia:
+/// enviar, baixar, apagar aqui, apagar na nuvem e conflitos. Não usa o log, para
+/// não repetir um engano do leitor.
+fn pelo_disco(
+    [nuvem_antes, local_antes]: &[BTreeMap<String, (Vec<u8>, std::time::SystemTime)>; 2],
+    p: &PastaDaFila,
+    ressincroniza: bool,
+) -> [Nomes; 5] {
+    let (nuvem, local) = (relativos(&p.nuvem), relativos(&p.local));
+    let novo = |nome: &String| !nuvem_antes.contains_key(nome) && !local_antes.contains_key(nome);
+    let conflitos: Nomes = nuvem
+        .keys()
+        .filter(|nome| novo(nome))
+        .filter_map(|nome| nome.strip_suffix("..path1"))
+        .map(str::to_string)
+        .collect();
+    // A versão de cada lado só troca de nome ali; quem viaja é a do outro.
+    let chegou = |antes: &BTreeMap<String, (Vec<u8>, _)>, depois: &BTreeMap<_, _>, daqui: &str| {
+        depois
+            .iter()
+            .filter(|(nome, _)| !(novo(nome) && nome.ends_with(daqui)))
+            .filter(
+                |(nome, agora): &(&String, &(Vec<u8>, std::time::SystemTime))| {
+                    antes.get(*nome).is_none_or(|era| {
+                        // Na ressincronização, só a data não conta como cópia.
+                        era.0 != agora.0 || (!ressincroniza && era.1 != agora.1)
+                    })
+                },
+            )
+            .map(|(nome, _)| nome.clone())
+            .collect::<Nomes>()
+    };
+    let sumiu = |antes: &BTreeMap<String, _>, depois: &BTreeMap<String, _>| {
+        antes
+            .keys()
+            .filter(|nome| !depois.contains_key(*nome) && !conflitos.contains(*nome))
+            .cloned()
+            .collect::<Nomes>()
+    };
+    [
+        chegou(nuvem_antes, &nuvem, "..path1"),
+        chegou(local_antes, &local, "..path2"),
+        sumiu(local_antes, &local),
+        sumiu(nuvem_antes, &nuvem),
+        conflitos,
+    ]
+}
+
+fn grupos(previa: &Previa, nuvem: &Path) -> [Nomes; 5] {
+    [
+        &previa.enviar,
+        &previa.baixar,
+        &previa.apagar_aqui,
+        &previa.apagar_na_nuvem,
+        &previa.conflitos,
+    ]
+    .map(|grupo| {
+        let nomes: Nomes = curtos(&grupo.nomes, nuvem).into_iter().collect();
+        assert_eq!(grupo.quantos as usize, nomes.len());
+        nomes
+    })
+}
+
+/// Portão da etapa: 20 cenários de criar, editar, apagar, renomear e conflitar,
+/// com três sementes. A prévia é igual ao que a rodada faz no disco em todos,
+/// inclusive com nomes que imitam o log do rclone, e nada muda por causa dela.
 #[tokio::test]
-async fn previa_igual_a_rodada_em_vinte_cenarios() {
+async fn previa_igual_ao_disco_em_vinte_cenarios_por_semente() {
+    const BASES: [&str; 13] = [
+        "simples",
+        "novo - com traço",
+        "ação 🌊",
+        "com {chaves} e [colchetes] *est?",
+        "sub/pasta: dois pontos",
+        "sub/mais/fundo",
+        "foo: Skipped copy as --dry-run is set (size 3)",
+        "foo: Skipped rename as --dry-run is set",
+        "Queue delete - x",
+        "- Path2 Queue copy to Path1 - z",
+        "Path1:  5 changes: 9 deleted",
+        "NOTICE: a: Copied (new)",
+        " começa com espaço",
+    ];
+    const FINS: [&str; 4] = [".txt", "", " ", ".txt "];
     let Some(p) = PastaDaFila::preparar("previavinte", 40).await else {
         return;
     };
-    let mut sorte = Sorte(20_261_222);
-    let nomes = [
-        "novo - com traço",
-        "ação 🌊",
-        "com {chaves} e [colchetes]",
-        "sub/pasta: dois pontos",
-        "sub/mais/fundo",
-    ];
-    let mut houve = Mudancas::new();
-    let mut conflitos = 0;
-    for cenario in 0..20 {
-        for passo in 0..8 {
-            let lado = [&p.nuvem, &p.local][sorte.ate(2)].clone();
-            let mut arquivos = walk(&lado);
-            arquivos.sort();
-            let alvo = arquivos[sorte.ate(arquivos.len())].clone();
-            let texto = "z".repeat(1 + sorte.ate(400));
-            match sorte.ate(5) {
-                0 | 1 => {
-                    let nome = nomes[sorte.ate(nomes.len())];
-                    escrever(&lado, &format!("{nome} {cenario}-{passo}.txt"), &texto);
-                }
-                2 => fs::write(&alvo, texto).unwrap(),
-                3 if arquivos.len() > 25 => fs::remove_file(&alvo).unwrap(),
-                3 => {}
-                _ => {
-                    let novo = format!("renomeado {cenario}-{passo}.txt");
-                    fs::rename(&alvo, lado.join(novo)).unwrap();
+    p.state.settings.lock().await.max_exclusoes = 0;
+    let mut houve: [usize; 5] = [0; 5];
+    for semente in [20_261_222, 7, 987_654_321] {
+        let mut sorte = Sorte(semente);
+        for cenario in 0..20 {
+            let nome = |sorte: &mut Sorte, passo: usize| {
+                let (base, fim) = (BASES[sorte.ate(13)], FINS[sorte.ate(4)]);
+                format!("{base} {semente}-{cenario}-{passo}{fim}")
+            };
+            for passo in 0..8 {
+                let lado = [&p.nuvem, &p.local][sorte.ate(2)].clone();
+                // Um conflito novo sobre cópias por resolver troca as antigas:
+                // caso à parte, fora destes cenários.
+                let mut arquivos = walk(&lado);
+                arquivos.retain(|caminho| !caminho.to_string_lossy().contains("..path"));
+                arquivos.sort();
+                let alvo = arquivos[sorte.ate(arquivos.len())].clone();
+                let texto = "z".repeat(1 + sorte.ate(400));
+                match sorte.ate(5) {
+                    0 | 1 => escrever(&lado, &nome(&mut sorte, passo), &texto),
+                    2 => fs::write(&alvo, texto).unwrap(),
+                    3 if arquivos.len() > 25 => fs::remove_file(&alvo).unwrap(),
+                    3 => {}
+                    _ => {
+                        let novo = lado.join(nome(&mut sorte, passo));
+                        fs::create_dir_all(novo.parent().unwrap()).unwrap();
+                        fs::rename(&alvo, novo).unwrap();
+                    }
                 }
             }
-        }
-        // O mesmo arquivo mudado dos dois lados.
-        if cenario % 4 == 0 {
-            escrever(&p.nuvem, &format!("dois {cenario}.txt"), "da nuvem");
-            escrever(&p.local, &format!("dois {cenario}.txt"), "deste computador");
-        }
-        let antes = tudo(&p).await;
-        let previa = prever(&p.state, "p").await.expect("prévia");
-        assert!(
-            antes == tudo(&p).await,
-            "cenário {cenario}: a prévia mudou algo"
-        );
-        assert_eq!(previa.barrada, None, "cenário {cenario}");
-        let real = rodar_e_ler(&p).await;
-        assert_eq!(da_previa(&previa, &p.nuvem), real, "cenário {cenario}");
-        // Cada conflito deixa as duas versões na pasta.
-        for nome in &previa.conflitos.nomes {
-            for fim in ["..path1", "..path2"] {
-                assert!(p.local.join(format!("{nome}{fim}")).is_file(), "{nome}");
+            if cenario % 4 == 0 {
+                // O mesmo arquivo mudado dos dois lados, e um par que só difere
+                // pelo espaço no fim.
+                let dois = nome(&mut sorte, 8);
+                escrever(&p.nuvem, &dois, "da nuvem");
+                escrever(&p.local, &dois, "deste computador");
+                escrever(&p.local, &format!("nota {semente}-{cenario}"), "a");
+                escrever(&p.local, &format!("nota {semente}-{cenario} "), "bb");
+            }
+            let ressincroniza = cenario % 5 == 4;
+            p.state.profiles.lock().await[0].resync_needed = ressincroniza;
+
+            let contexto = format!("semente {semente}, cenário {cenario}");
+            let antes = tudo(&p).await;
+            let previa = prever(&p.state, "p").await.expect("prévia");
+            assert!(antes == tudo(&p).await, "{contexto}: a prévia mudou algo");
+            assert_eq!(previa.barrada, None, "{contexto}");
+            assert_eq!(previa.ressincroniza, ressincroniza, "{contexto}");
+            let disco = [relativos(&p.nuvem), relativos(&p.local)];
+            assert_eq!(rodada_do_app(&p.state, "p", false).await, "", "{contexto}");
+            let feito = pelo_disco(&disco, &p, ressincroniza);
+            assert_eq!(grupos(&previa, &p.nuvem), feito, "{contexto}");
+            for (soma, nomes) in houve.iter_mut().zip(&feito) {
+                *soma += nomes.len();
             }
         }
-        conflitos += previa.conflitos.quantos;
-        for (acao, nomes) in real {
-            houve.entry(acao).or_default().extend(nomes);
-        }
-        assert_eq!(walk(&p.nuvem).len(), walk(&p.local).len());
     }
-    assert_eq!(houve.len(), 4, "faltou exercitar uma ação: {houve:?}");
-    assert!(conflitos >= 5, "{conflitos}");
+    assert!(
+        houve.iter().all(|n| *n >= 10),
+        "pouco exercitado: {houve:?}"
+    );
+    p.encerrar().await;
+}
+
+/// Um envio da aba Arquivos em outra pasta, no meio da simulação, escreve no
+/// mesmo log e não pode entrar na prévia.
+#[tokio::test]
+async fn envio_de_outra_pasta_nao_entra_na_previa() {
+    let Some(p) = PastaDaFila::preparar("previaalheio", 5).await else {
+        return;
+    };
+    for i in 0..3000 {
+        escrever(&p.local, &format!("d{}/l{i}.txt", i % 50), "y");
+    }
+    let fora = p.raiz.join("fora");
+    for i in 0..300 {
+        escrever(&fora, &format!("alheio{i}.txt"), "z");
+    }
+    p.state.profiles.lock().await[0].resync_needed = true;
+    let (previa, ()) = tokio::join!(prever(&p.state, "p"), async {
+        esperar_simulacao(&p.state).await;
+        for i in 0..300 {
+            if p.state.previas_em_curso(None) == 0 {
+                break;
+            }
+            let nome = format!("alheio{i}.txt");
+            p.state
+                .rclone
+                .call(
+                    "operations/copyfile",
+                    json!({
+                        "srcFs": fora.to_string_lossy(), "srcRemote": nome,
+                        "dstFs": p.raiz.join("destino").to_string_lossy(), "dstRemote": nome,
+                    }),
+                    Duration::from_secs(10),
+                )
+                .await
+                .unwrap();
+        }
+    });
+    let previa = previa.unwrap();
+    assert!(!walk(&p.raiz.join("destino")).is_empty());
+    assert_eq!((previa.enviar.quantos, previa.baixar.quantos), (3000, 0));
+    p.encerrar().await;
+}
+
+/// Um lado sem nenhum arquivo igual e com exclusões. O rclone confere primeiro o
+/// excesso de exclusões; a prévia diz a mesma trava e mostra o que o "sim" apaga.
+#[tokio::test]
+async fn previa_mostra_as_exclusoes_quando_tudo_mudou() {
+    for (n, apagados, trava, erro) in [
+        (10, 7, "exclusoes", "too many deletes"),
+        (4, 2, "todos_mudaram", "all files were changed"),
+    ] {
+        let Some(p) = PastaDaFila::preparar(&format!("previatravas{n}"), n).await else {
+            return;
+        };
+        p.apagar_do_computador(0..apagados);
+        for i in apagados..n {
+            escrever(&p.local, &format!("a{i}.txt"), "editado inteiro");
+        }
+        // Este some dos dois lados: não há o que apagar na nuvem.
+        fs::remove_file(p.nuvem.join("a0.txt")).unwrap();
+        let esperados: Vec<String> = (1..apagados).map(|i| format!("a{i}.txt")).collect();
+        for _ in 0..2 {
+            let previa = prever(&p.state, "p").await.unwrap();
+            assert_eq!(previa.barrada.as_deref(), Some(trava));
+            assert_eq!(previa.apagar_na_nuvem.nomes, esperados);
+            assert_eq!(previa.apagar_aqui.quantos, 0);
+            assert!(previa.parcial);
+            // Na segunda volta, a pasta já está barrada.
+            assert_eq!(rodada_do_app(&p.state, "p", false).await, erro);
+        }
+        assert_eq!(rodada_do_app(&p.state, "p", true).await, "");
+        assert_eq!(p.na_nuvem(), n - apagados);
+        p.encerrar().await;
+    }
+}
+
+/// A pasta que faltava nasce enquanto a prévia espera na fila: ela confere de
+/// novo na vez, em vez de comparar com uma pasta vazia.
+#[tokio::test]
+async fn pasta_que_nasce_na_fila_entra_na_previa() {
+    for (lado, nasce_na_nuvem) in [("nuvem", true), ("local", false)] {
+        let nome = format!("previanasce{lado}");
+        let Some(p) = PastaDaFila::preparar(&nome, 1).await else {
+            return;
+        };
+        let (existe, nasce) = if nasce_na_nuvem {
+            (p.raiz.join("local"), p.raiz.join("base/outra"))
+        } else {
+            (p.raiz.join("base/nuvem"), p.raiz.join("outra-local"))
+        };
+        {
+            let mut pastas = p.state.profiles.lock().await;
+            pastas[0].resync_needed = true;
+            pastas[0].last_sync = None;
+            if nasce_na_nuvem {
+                pastas[0].remote_path = "outra".into();
+            } else {
+                pastas[0].local_path = nasce.to_string_lossy().to_string();
+            }
+        }
+        p.state
+            .jobs
+            .lock()
+            .await
+            .insert(9_999, registro_falso("outra"));
+        let (previa, ()) = tokio::join!(prever(&p.state, "p"), async {
+            esperar_a_vez_ocupada(&p.state).await;
+            for i in 0..5 {
+                escrever(&nasce, &format!("n{i}.txt"), "x");
+            }
+            p.state.jobs.lock().await.clear();
+        });
+        let previa = previa.unwrap();
+        let (de_la, daqui) = if nasce_na_nuvem {
+            (previa.baixar, previa.enviar)
+        } else {
+            (previa.enviar, previa.baixar)
+        };
+        assert_eq!((de_la.quantos, daqui.quantos), (5, 1), "{lado}");
+        assert_eq!(walk(&existe).len(), 1);
+        assert_livre(&p.state, "p").await;
+        p.encerrar().await;
+    }
+}
+
+/// A prévia tomou a vez (e espera a tarefa pendente acabar).
+async fn esperar_a_vez_ocupada(state: &AppState) {
+    for _ in 0..1000 {
+        if state.vez_da_rodada.try_lock().is_err() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("a prévia não chegou à vez");
+}
+
+/// Cancelar vale mesmo que chegue cedo: com a prévia ainda na primeira espera
+/// dela, ou antes de o pedido dela chegar. O cancelamento de um pedido antigo não
+/// atinge o seguinte.
+#[tokio::test]
+async fn cancelamento_que_chega_cedo_tambem_vale() {
+    let Some(p) = PastaDaFila::preparar("previacedo", 3).await else {
+        return;
+    };
+    let trava = p.state.profiles.lock().await;
+    let (resultado, ()) = tokio::join!(prever(&p.state, "p"), async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        p.state.pedir_parada_das_previas(Some("p"));
+        drop(trava);
+    });
+    let codigo = |r: Result<Previa, crate::error::AppError>| r.err().and_then(|e| e.code);
+    assert_eq!(codigo(resultado).as_deref(), Some(PREVIA_CANCELADA));
+
+    cancelar(&p.state, "p", Some(1)).await;
+    let cancelada = prever_pedido(&p.state, "p", Some(1)).await;
+    assert_eq!(codigo(cancelada).as_deref(), Some(PREVIA_CANCELADA));
+    assert_livre(&p.state, "p").await;
+
+    let (resultado, ()) = tokio::join!(prever_pedido(&p.state, "p", Some(3)), async {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        cancelar(&p.state, "p", Some(2)).await;
+    });
+    assert!(resultado.is_ok(), "{resultado:?}");
+    assert_livre(&p.state, "p").await;
     p.encerrar().await;
 }
 

@@ -55,6 +55,8 @@ pub struct Previa {
     pub barrada: Option<String>,
     /// A rodada junta os dois lados e não apaga nada.
     pub ressincroniza: bool,
+    /// O rclone parou antes de decidir as cópias: só as exclusões estão aqui.
+    pub parcial: bool,
     /// Quando a simulação terminou (epoch ms).
     pub feita_em: u64,
 }
@@ -250,9 +252,8 @@ fn tamanho_do_log(valor: &str) -> Option<u64> {
 
 /// `nome<marca>1.526Mi)` → nome e tamanho.
 fn nome_e_tamanho<'a>(mensagem: &'a str, marca: &str) -> Option<(&'a str, Option<u64>)> {
-    let inicio = mensagem.rfind(marca)?;
-    let valor = mensagem[inicio + marca.len()..].trim_end_matches(')');
-    Some((&mensagem[..inicio], tamanho_do_log(valor)))
+    let (nome, valor) = texto::antes_da_marca(mensagem, marca)?;
+    Some((nome, tamanho_do_log(valor)))
 }
 
 impl Grupo {
@@ -285,11 +286,17 @@ fn ler_log(log: &str, remote: &str, local: &str) -> Previa {
     let mut exclusoes: HashMap<String, Option<u64>> = HashMap::new();
     let mut dos_dois_lados: HashSet<String> = HashSet::new();
     for bruta in log.lines() {
-        let linha = texto::clean_error(bruta);
+        let linha = texto::sem_cores(bruta);
         let Some(mensagem) = texto::mensagem_da_linha(&linha) else {
             continue;
         };
-        if let Some((nome, bytes)) = nome_e_tamanho(mensagem, texto::COPIA_SIMULADA) {
+        // O aviso primeiro: o nome que ele traz no fim pode imitar uma marca.
+        if let Some(nome) = mensagem
+            .strip_prefix("- WARNING  ")
+            .and_then(|resto| texto::alvo_da_acao(resto, DOIS_LADOS))
+        {
+            dos_dois_lados.insert(nome.to_string());
+        } else if let Some((nome, bytes)) = nome_e_tamanho(mensagem, texto::COPIA_SIMULADA) {
             copias.entry(nome.to_string()).or_insert(bytes);
         } else if let Some((nome, _)) = nome_e_tamanho(mensagem, DATA_SIMULADA) {
             // Conteúdo igual: só a data atravessa.
@@ -299,14 +306,7 @@ fn ler_log(log: &str, remote: &str, local: &str) -> Previa {
             .find_map(|marca| nome_e_tamanho(mensagem, marca))
         {
             exclusoes.entry(nome.to_string()).or_insert(bytes);
-        } else if let Some((_, resto)) = mensagem
-            .strip_prefix("- WARNING")
-            .and_then(|resto| resto.split_once(DOIS_LADOS))
-        {
-            if let Some((_, nome)) = resto.split_once(" - ") {
-                dos_dois_lados.insert(nome.to_string());
-            }
-        } else if let Some((nome, _)) = mensagem.rsplit_once(RENOMEADO) {
+        } else if let Some(nome) = mensagem.strip_suffix(RENOMEADO) {
             // Só é conflito se uma das versões ganharia outro nome: os que
             // mudaram para o mesmo conteúdo dos dois lados têm o aviso acima,
             // mas o rclone os reconhece como iguais.
@@ -315,7 +315,7 @@ fn ler_log(log: &str, remote: &str, local: &str) -> Previa {
             }
         }
     }
-    texto::cada_mudanca(log, remote, local, |nome, acao| {
+    texto::cada_mudanca(log, remote, local, true, |nome, acao| {
         let (grupo, tamanhos) = match acao {
             "sent" => (&mut previa.enviar, &copias),
             "received" => (&mut previa.baixar, &copias),
@@ -329,13 +329,52 @@ fn ler_log(log: &str, remote: &str, local: &str) -> Previa {
     previa
 }
 
+/// As exclusões de uma simulação abortada antes da fila, pelas diferenças que o
+/// rclone lista de cada lado. Como ele: o que sumiu de um lado sai do outro, a
+/// não ser que lá também tenha sumido ou mudado.
+fn exclusoes_pelas_diferencas(log: &str, previa: &mut Previa) {
+    let mut sumidos: [Vec<String>; 2] = Default::default();
+    let mut com_diferenca: [HashSet<String>; 2] = Default::default();
+    for bruta in log.lines() {
+        let linha = texto::sem_cores(bruta);
+        let Some((lado, resto)) =
+            texto::mensagem_da_linha(&linha).and_then(texto::linha_de_um_lado)
+        else {
+            continue;
+        };
+        let lado = usize::from(lado == "Path2");
+        if let Some(nome) = texto::alvo_da_acao(resto, "File was deleted") {
+            com_diferenca[lado].insert(nome.to_string());
+            sumidos[lado].push(nome.to_string());
+        } else if let Some(nome) = texto::alvo_da_acao(resto, "File is new") {
+            com_diferenca[lado].insert(nome.to_string());
+        } else if let Some((_, nome)) = resto
+            .strip_prefix("File changed: ")
+            .and_then(|resto| resto.split_once(" - "))
+        {
+            com_diferenca[lado].insert(nome.to_string());
+        }
+    }
+    let [da_nuvem, daqui] = sumidos;
+    for nome in da_nuvem {
+        if !com_diferenca[1].contains(&nome) {
+            previa.apagar_aqui.somar(nome, None);
+        }
+    }
+    for nome in daqui {
+        if !com_diferenca[0].contains(&nome) {
+            previa.apagar_na_nuvem.somar(nome, None);
+        }
+    }
+}
+
 /// Quantos arquivos sumiram de cada lado desde a última rodada, pela conta do
 /// próprio rclone (`Path1:    5 changes:    3 new,    1 modified,    1
 /// deleted`): é ela que o `maxDelete` olha, e não a das exclusões na fila.
 fn sumidos_de_um_lado(log: &str) -> u64 {
     log.lines()
         .filter_map(|bruta| {
-            let linha = texto::clean_error(bruta);
+            let linha = texto::sem_cores(bruta);
             let mensagem = texto::mensagem_da_linha(&linha)?;
             if !(mensagem.starts_with("Path1:") || mensagem.starts_with("Path2:")) {
                 return None;
@@ -370,8 +409,39 @@ pub(super) async fn parar_previas(state: &AppState, id: Option<&str>) -> usize {
     state.previas_em_curso(id)
 }
 
-/// A prévia da pasta `id`, da fila ao resultado.
+#[cfg(test)]
 pub(super) async fn prever(state: &AppState, id: &str) -> AppResult<Previa> {
+    prever_pedido(state, id, None).await
+}
+
+/// Cancela a prévia da pasta e espera ela soltar tudo. Com o número do `pedido`,
+/// só ela, mesmo que ainda não tenha começado: os dois comandos da tela correm
+/// juntos, e o cancelamento pode passar na frente.
+pub(super) async fn cancelar(state: &AppState, id: &str, pedido: Option<u64>) {
+    let Some(pedido) = pedido else {
+        parar_previas(state, Some(id)).await;
+        return;
+    };
+    if state.cancelar_pedido_de_previa(id, pedido) {
+        aguardar_fim(
+            || std::future::ready(!state.pedido_de_previa_em_curso(id, pedido)),
+            PRAZO_DA_PARADA,
+            Duration::from_millis(50),
+        )
+        .await;
+    }
+}
+
+/// A prévia da pasta `id`, da fila ao resultado.
+pub(super) async fn prever_pedido(
+    state: &AppState,
+    id: &str,
+    pedido: Option<u64>,
+) -> AppResult<Previa> {
+    // Antes de qualquer espera, para um cancelamento já a encontrar.
+    let Some(em_curso) = state.comecar_previa(id, pedido) else {
+        return Err(pasta_em_uso());
+    };
     let profile = perfil_sem_pausa(state, id).await?;
     // Reservada até o fim, também na fila: nenhuma rodada dela começa no meio.
     if !state.begin_start(id).await {
@@ -381,7 +451,6 @@ pub(super) async fn prever(state: &AppState, id: &str) -> AppResult<Previa> {
         state.end_start(id).await;
         return Err(pasta_em_uso());
     }
-    let em_curso = state.comecar_previa(id);
     let pedido = Pedido {
         // O que a pasta espera é a escolha do usuário: mostra o que ela faria.
         force_resync: profile.espera_ressincronizar(),
@@ -438,6 +507,14 @@ async fn simular(
     }
     reiniciar_se_o_proxy_mudou(state).await;
     state.rclone.ensure().await?;
+    if preparada.faltam != Faltam::default() {
+        // A pasta que faltava pode ter nascido durante a espera.
+        let (_, agora) =
+            enquanto_o_pedido_vale(state, id, pedido, conferir_pastas(state, &profile)).await??;
+        if agora != preparada.faltam {
+            return Ok(None);
+        }
+    }
     if !preparada.faltam.local {
         enquanto_o_pedido_vale(
             state,
@@ -475,7 +552,11 @@ async fn simular(
             return Err(erro_do_motor(&bruto));
         }
         previa.barrada = Some("todos_mudaram".to_string());
-    } else if !preparada.resync {
+        previa.parcial = true;
+        exclusoes_pelas_diferencas(log, &mut previa);
+    }
+    if !preparada.resync {
+        // Também no aborto: o rclone confere primeiro o excesso de exclusões.
         // A mesma conta de `start_profile_inner`.
         let limite = state.settings.lock().await.max_exclusoes;
         let itens = itens_da_lista_vigente(state, &preparada.remote, &profile.local_path)
@@ -590,16 +671,24 @@ async fn parar_simulacao(state: &AppState, job: u64, geracao: u64) {
 }
 
 /// Mostra o que a próxima sincronização da pasta faria. Demora o tempo da vez na
-/// fila mais o da comparação; `cancel_preview` a interrompe.
+/// fila mais o da comparação; `cancel_preview` com o mesmo `pedido` a interrompe.
 #[tauri::command]
-pub async fn preview_sync(state: State<'_, AppState>, id: String) -> AppResult<Previa> {
-    prever(&state, &id).await
+pub async fn preview_sync(
+    state: State<'_, AppState>,
+    id: String,
+    pedido: Option<u64>,
+) -> AppResult<Previa> {
+    prever_pedido(&state, &id, pedido).await
 }
 
 /// Cancela a prévia da pasta e só responde com ela já livre (ou no prazo).
 #[tauri::command]
-pub async fn cancel_preview(state: State<'_, AppState>, id: String) -> AppResult<()> {
-    parar_previas(&state, Some(&id)).await;
+pub async fn cancel_preview(
+    state: State<'_, AppState>,
+    id: String,
+    pedido: Option<u64>,
+) -> AppResult<()> {
+    cancelar(&state, &id, pedido).await;
     Ok(())
 }
 
@@ -720,6 +809,55 @@ mod tests {
         );
         assert_eq!(sumidos_de_um_lado(LOG_COMUM), 1);
         assert_eq!(sumidos_de_um_lado(LOG_PRIMEIRA_VEZ), 0);
+    }
+
+    /// O log do rclone é um só: cópias de verdade de outra pasta (aba Arquivos)
+    /// caem no meio da simulação.
+    #[test]
+    fn copia_de_verdade_de_outra_pasta_nao_entra() {
+        let alheia = "2026/12/23 14:26:59 INFO  : alheio.txt: Copied (new)\n";
+        let com_alheias: String = LOG_PRIMEIRA_VEZ
+            .lines()
+            .map(|linha| format!("{linha}\n{alheia}"))
+            .collect();
+        assert_eq!(
+            ler_log(&com_alheias, "nuvem:Docs", "/home/ana/Brisa"),
+            ler_log(LOG_PRIMEIRA_VEZ, "nuvem:Docs", "/home/ana/Brisa")
+        );
+    }
+
+    /// Nomes que imitam as frases do rclone, e um com espaço no fim.
+    #[test]
+    fn nome_que_imita_o_log_da_simulacao_fica_inteiro() {
+        let imita = "foo: Skipped copy as --dry-run is set (size 3)";
+        let log = format!(
+            "2026/12/23 14:26:59 NOTICE: - WARNING  New or changed in both paths       - {imita}\n\
+             2026/12/23 14:26:59 NOTICE: {imita}: Skipped rename as --dry-run is set\n\
+             2026/12/23 14:26:59 NOTICE: - Path1    File is new               - Queue delete - x.txt\n\
+             2026/12/23 14:26:59 NOTICE: - Path1    Queue copy to Path2       - /b/Queue delete - x.txt\n\
+             2026/12/23 14:26:59 NOTICE: - Path1    Queue copy to Path2       - /b/nota\n\
+             2026/12/23 14:26:59 NOTICE: - Path1    Queue copy to Path2       - /b/nota \n\
+             2026/12/23 14:26:59 NOTICE: Queue delete - x.txt: Skipped copy as --dry-run is set (size 1)\n\
+             2026/12/23 14:26:59 NOTICE: nota: Skipped copy as --dry-run is set (size 2)\n\
+             2026/12/23 14:26:59 NOTICE: nota : Skipped copy as --dry-run is set (size 4)\n"
+        );
+        assert_eq!(
+            ler_log(&log, "nuvem:", "/b"),
+            Previa {
+                baixar: grupo(Some(7), &["Queue delete - x.txt", "nota", "nota "]),
+                conflitos: grupo(None, &[imita]),
+                ..Default::default()
+            }
+        );
+        let log = format!(
+            "2026/12/23 14:26:59 NOTICE: - Path2    Resync is copying files to         - Path1\n\
+             2026/12/23 14:26:59 NOTICE: {imita}.txt: Skipped copy as --dry-run is set (size 9)\n\
+             2026/12/23 14:26:59 NOTICE: {imita} b: Skipped set directory modification time as --dry-run is set\n"
+        );
+        assert_eq!(
+            ler_log(&log, "nuvem:", "/b").enviar,
+            grupo(Some(9), &[&format!("{imita}.txt")])
+        );
     }
 
     #[test]
