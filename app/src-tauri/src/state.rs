@@ -753,6 +753,22 @@ impl AppState {
         geracao: u64,
         escritas_locais: Option<Vec<String>>,
     ) -> Conclusao {
+        self.concluir_job(job_id, geracao, escritas_locais, true)
+            .await
+    }
+
+    /// `concluir_job_detalhado`, dizendo se o fim foi `informado` pelo rclone (e
+    /// não deduzido de um motor que parou de responder). Só um resultado
+    /// informado e aplicável descarta a cópia das listas de antes da rodada, e
+    /// antes de a tarefa sair das pendentes: a próxima da pasta pode começar logo
+    /// em seguida (ver `commands::listas`).
+    pub async fn concluir_job(
+        &self,
+        job_id: u64,
+        geracao: u64,
+        escritas_locais: Option<Vec<String>>,
+        informado: bool,
+    ) -> Conclusao {
         match self.jobs.lock().await.get_mut(&job_id) {
             Some(record) if !record.done && record.geracao == geracao => {
                 record.done = true;
@@ -762,6 +778,9 @@ impl AppState {
                 if record.parada_pedida {
                     Conclusao::Descartada
                 } else {
+                    if informado {
+                        crate::commands::descartar_guarda(&self.dir, &record.profile_id);
+                    }
                     Conclusao::Aplicar
                 }
             }
@@ -1266,8 +1285,13 @@ fn renomear_com_tentativas(temporario: &Path, destino: &Path) -> std::io::Result
 /// Grava texto com a mesma garantia dos JSONs: temporário, `0600` e `rename`.
 /// Usado pelo relatório de diagnóstico, que não é JSON.
 pub fn write_text(path: &Path, texto: &str) -> std::io::Result<()> {
+    write_bytes(path, texto.as_bytes())
+}
+
+/// `write_text` para qualquer conteúdo.
+pub fn write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let temporary = temporario_unico(path);
-    gravar_temporario(&temporary, texto.as_bytes())?;
+    gravar_temporario(&temporary, bytes)?;
     renomear_ou_limpar(&temporary, path)
 }
 

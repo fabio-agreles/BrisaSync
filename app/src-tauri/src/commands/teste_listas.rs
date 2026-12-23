@@ -1,0 +1,395 @@
+//! Rodadas paradas no meio, com o rclone real e pelo caminho do app: a rodada
+//! seguinte não pode entender o que faltou copiar como arquivo apagado.
+
+use super::teste_bisync::*;
+use crate::state::AppState;
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+/// Quando parar a rodada.
+#[derive(Clone, Copy, Debug)]
+enum Momento {
+    /// Tantos ms depois de começar (listagem dos dois lados).
+    Ms(u64),
+    /// Assim que o destino tiver tantos arquivos novos.
+    Copiados(usize),
+}
+use Momento::{Copiados, Ms};
+
+const PARADAS: [Momento; 24] = [
+    Ms(20),
+    Copiados(1),
+    Copiados(40),
+    Ms(60),
+    Copiados(100),
+    Copiados(150),
+    Copiados(200),
+    Ms(120),
+    Copiados(250),
+    Copiados(300),
+    Copiados(350),
+    Copiados(400),
+    Ms(200),
+    Copiados(450),
+    Copiados(500),
+    Copiados(550),
+    Copiados(600),
+    Copiados(650),
+    Copiados(700),
+    Copiados(750),
+    Ms(300),
+    Copiados(800),
+    Copiados(850),
+    Copiados(890),
+];
+const NOVOS: usize = 900;
+
+fn nomes(dir: &Path) -> BTreeSet<String> {
+    walk(dir)
+        .into_iter()
+        .map(|c| c.strip_prefix(dir).unwrap().to_string_lossy().into_owned())
+        .collect()
+}
+
+async fn parar(state: &AppState, pela_pausa: bool) {
+    let falhas = if pela_pausa {
+        state.paused.store(true, Ordering::SeqCst);
+        let falhas = super::stop_running_jobs(state).await;
+        state.paused.store(false, Ordering::SeqCst);
+        falhas
+    } else {
+        super::stop_profile_jobs(state, "p").await
+    };
+    assert_eq!(falhas, 0, "a parada precisa ser confirmada");
+}
+
+async fn comecar_e_parar(p: &PastaDaFila, momento: Momento, destino: &Path, pela_pausa: bool) {
+    super::start_profile_with(&p.state, "p", false, false, true)
+        .await
+        .expect("rodada");
+    match momento {
+        Ms(ms) => tokio::time::sleep(Duration::from_millis(ms)).await,
+        Copiados(quantos) => {
+            let inicio = std::time::Instant::now();
+            while fs::read_dir(destino).map_or(0, Iterator::count) < quantos
+                && inicio.elapsed() < Duration::from_secs(20)
+            {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        }
+    }
+    parar(&p.state, pela_pausa).await;
+}
+
+/// Várias paradas na mesma pasta. Em cada uma: arquivos novos num dos lados, uma
+/// exclusão de verdade antes da rodada e uma edição local depois da parada.
+async fn paradas_nao_apagam(
+    nome: &str,
+    conta: fn(&str, &Path) -> String,
+    novos_na_nuvem: bool,
+    paradas: &[Momento],
+) {
+    let Some(p) = PastaDaFila::preparar_na_conta(nome, 1000, conta).await else {
+        return;
+    };
+    p.state.settings.lock().await.max_exclusoes = 0;
+    let mut esperados = nomes(&p.local);
+    let mut ruins = Vec::new();
+    for (i, momento) in paradas.iter().copied().enumerate() {
+        let (origem, destino) = if novos_na_nuvem {
+            (&p.nuvem, &p.local)
+        } else {
+            (&p.local, &p.nuvem)
+        };
+        for n in 0..NOVOS {
+            let novo = format!("n{i}/novo{n}.txt");
+            escrever(origem, &novo, "novo");
+            esperados.insert(novo);
+        }
+        let (apagado, editado) = (format!("a{i}.txt"), format!("a{}.txt", 500 + i));
+        fs::remove_file(p.local.join(&apagado)).unwrap();
+        esperados.remove(&apagado);
+
+        comecar_e_parar(&p, momento, &destino.join(format!("n{i}")), i % 2 == 0).await;
+        escrever(&p.local, &editado, "editado depois da parada");
+        let erro = rodada_do_app(&p.state, "p", false).await;
+
+        let na_lixeira = walk(&p.raiz.join("dados/lixeira")).len();
+        let (aqui, la) = (nomes(&p.local), nomes(&p.nuvem));
+        let ok = |dir: &Path| {
+            fs::read_to_string(dir.join(&editado)).is_ok_and(|t| t == "editado depois da parada")
+        };
+        if !erro.is_empty()
+            || na_lixeira > 0
+            || aqui != esperados
+            || la != esperados
+            || !ok(&p.local)
+            || !ok(&p.nuvem)
+        {
+            ruins.push(format!(
+                "{momento:?}: erro {erro:?}, {na_lixeira} na lixeira, {} aqui e {} na nuvem de {}",
+                aqui.len(),
+                la.len(),
+                esperados.len()
+            ));
+            // Segue do que restou, para contar todas as paradas ruins.
+            let _ = rodada_do_app(&p.state, "p", true).await;
+            esperados = nomes(&p.local);
+            let _ = fs::remove_dir_all(p.raiz.join("dados/lixeira"));
+        }
+    }
+    p.encerrar().await;
+    assert!(ruins.is_empty(), "{ruins:#?}");
+}
+
+#[tokio::test]
+async fn paradas_no_envio_nao_apagam_do_computador() {
+    paradas_nao_apagam("paraenvio", conta_com_nome_proprio, false, &PARADAS).await;
+}
+
+#[tokio::test]
+async fn paradas_no_download_nao_apagam_da_nuvem() {
+    paradas_nao_apagam("parabaixa", conta_com_nome_proprio, true, &PARADAS).await;
+}
+
+/// `alias`: o nome das listas não é o que o app deriva.
+#[tokio::test]
+async fn paradas_com_nome_de_sessao_desconhecido_nao_apagam() {
+    paradas_nao_apagam("paraalias", conta_de_teste, false, &PARADAS[..14]).await;
+}
+
+fn guarda(p: &PastaDaFila) -> std::path::PathBuf {
+    p.raiz.join("dados/listas/p")
+}
+
+/// Pasta sincronizada com arquivos novos no computador e uma exclusão de
+/// verdade, com a rodada parada no meio do envio.
+async fn parada_no_meio(nome: &str, conta: fn(&str, &Path) -> String) -> Option<PastaDaFila> {
+    let p = PastaDaFila::preparar_na_conta(nome, 1000, conta).await?;
+    p.state.settings.lock().await.max_exclusoes = 0;
+    assert!(!guarda(&p).exists(), "rodada que valeu não deixa cópia");
+    novos_no_computador(&p);
+    comecar_e_parar(&p, Copiados(150), &p.nuvem.join("n"), false).await;
+    assert!(guarda(&p).join("registro.json").is_file());
+    Some(p)
+}
+
+fn novos_no_computador(p: &PastaDaFila) {
+    for n in 0..NOVOS {
+        escrever(&p.local, &format!("n/novo{n}.txt"), "novo");
+    }
+    fs::remove_file(p.local.join("a0.txt")).unwrap();
+}
+
+fn tudo_nos_dois_lados(p: &PastaDaFila) {
+    let (aqui, la) = (nomes(&p.local), nomes(&p.nuvem));
+    assert_eq!(aqui.len(), 999 + NOVOS);
+    assert_eq!(aqui, la);
+    assert!(!aqui.contains("a0.txt"), "a exclusão de verdade vale");
+    assert!(walk(&p.raiz.join("dados/lixeira")).is_empty());
+    assert!(!guarda(p).exists());
+}
+
+/// Troca o estado do app por um novo sobre a mesma pasta de dados.
+async fn reabrir(p: &mut PastaDaFila) {
+    let pastas = p.state.profiles.lock().await.clone();
+    p.state.save_profiles(&pastas).unwrap();
+    let ajustes = p.state.settings.lock().await.clone();
+    p.state.save_settings(&ajustes).unwrap();
+    p.state.rclone.stop().await;
+    p.state = AppState::load(p.raiz.join("dados"));
+}
+
+#[tokio::test]
+async fn sair_no_meio_e_reabrir_nao_apaga() {
+    let Some(mut p) = PastaDaFila::preparar_na_conta("parasai", 1000, conta_com_nome_proprio).await
+    else {
+        return;
+    };
+    p.state.settings.lock().await.max_exclusoes = 0;
+    novos_no_computador(&p);
+    super::start_profile_with(&p.state, "p", false, false, true)
+        .await
+        .expect("rodada");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    super::parar_ao_sair(&p.state).await;
+    reabrir(&mut p).await;
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    tudo_nos_dois_lados(&p);
+    p.encerrar().await;
+}
+
+/// O app cai sem parar nada: ninguém leu o fim da rodada.
+#[tokio::test]
+async fn queda_no_meio_e_reabrir_nao_apaga() {
+    let Some(mut p) = PastaDaFila::preparar_na_conta("paracai", 1000, conta_com_nome_proprio).await
+    else {
+        return;
+    };
+    p.state.settings.lock().await.max_exclusoes = 0;
+    novos_no_computador(&p);
+    super::start_profile_with(&p.state, "p", false, false, true)
+        .await
+        .expect("rodada");
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    reabrir(&mut p).await;
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    tudo_nos_dois_lados(&p);
+    p.encerrar().await;
+}
+
+/// Nome de sessão desconhecido e fim não lido: nada é apagado, e a pasta espera
+/// a escolha do usuário em vez de confiar na lista nova.
+#[tokio::test]
+async fn sem_saber_as_listas_a_pasta_espera_a_ressincronizacao() {
+    let Some(mut p) = PastaDaFila::preparar_na_conta("paranao", 1000, conta_de_teste).await else {
+        return;
+    };
+    p.state.settings.lock().await.max_exclusoes = 0;
+    novos_no_computador(&p);
+    super::start_profile_with(&p.state, "p", false, false, true)
+        .await
+        .expect("rodada");
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    reabrir(&mut p).await;
+    let erro = super::start_profile_with(&p.state, "p", false, false, true)
+        .await
+        .map(|_| ())
+        .unwrap_err();
+    assert_eq!(erro.code.as_deref(), Some(super::RESSINCRONIZAR_PENDENTE));
+    // Já no disco: reabrir de novo não esquece.
+    reabrir(&mut p).await;
+    assert!(p.state.profiles.lock().await[0].espera_ressincronizar());
+    assert_eq!(nomes(&p.local).len(), 999 + NOVOS);
+    p.encerrar().await;
+}
+
+/// Ressincronização sem listas anteriores, parada no meio: a seguinte também
+/// ressincroniza, mesmo que nada mais a tivesse pedido.
+#[tokio::test]
+async fn ressincronizacao_sem_listas_parada_recomeca() {
+    for (nome, conta) in [
+        (
+            "paraum",
+            conta_com_nome_proprio as fn(&str, &Path) -> String,
+        ),
+        ("paraumalias", conta_de_teste),
+    ] {
+        let Some(p) = PastaDaFila::preparar_na_conta(nome, 1000, conta).await else {
+            return;
+        };
+        for arquivo in walk(&super::pasta_das_listas(&p.state).await.unwrap()) {
+            if arquivo.to_string_lossy().contains(nome) {
+                fs::remove_file(arquivo).unwrap();
+            }
+        }
+        for n in 0..NOVOS {
+            escrever(&p.local, &format!("n/novo{n}.txt"), "novo");
+        }
+        super::start_profile_with(&p.state, "p", true, false, true)
+            .await
+            .expect("rodada");
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        parar(&p.state, true).await;
+        assert!(!p.state.profiles.lock().await[0].resync_needed);
+
+        super::start_profile_with(&p.state, "p", false, false, true)
+            .await
+            .expect("rodada");
+        let (job, record) = p.state.pending_jobs().await.remove(0);
+        assert!(record.resync, "{nome}: não parte de listas parciais");
+        while !crate::monitor::ler_tarefa(&p.state, job, record.geracao)
+            .await
+            .is_some_and(|r| r.finished)
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(nomes(&p.local), nomes(&p.nuvem));
+        assert_eq!(nomes(&p.local).len(), 1000 + NOVOS);
+        p.encerrar().await;
+    }
+}
+
+/// Editada para outro caminho com a cópia pendente: ela não vale para o novo
+/// par, que ressincroniza, e some.
+#[tokio::test]
+async fn copia_da_pasta_antiga_nao_vale_para_a_editada() {
+    let Some(p) = parada_no_meio("paraedita", conta_com_nome_proprio).await else {
+        return;
+    };
+    let nova = p.raiz.join("outra");
+    escrever(&nova, "da-outra.txt", "o");
+    let dir = super::pasta_das_listas(&p.state).await.unwrap();
+    // O nome da raiz é único: os outros testes usam a mesma pasta de listas.
+    let marca = p.raiz.file_name().unwrap().to_string_lossy().to_string();
+    let foto = || -> Vec<_> {
+        let mut listas: Vec<_> = walk(&dir)
+            .into_iter()
+            .filter(|c| c.to_string_lossy().contains(&marca))
+            .filter(|c| !c.to_string_lossy().contains("_outra."))
+            .map(|c| (c.clone(), fs::read(c).unwrap()))
+            .collect();
+        listas.sort();
+        listas
+    };
+    let antes = foto();
+    {
+        // Sem a marca que `aplicar_edicao` põe: a cópia, sozinha, basta.
+        let mut pastas = p.state.profiles.lock().await;
+        pastas[0].local_path = nova.to_string_lossy().to_string();
+    }
+    let erro = super::start_profile_with(&p.state, "p", false, false, true)
+        .await
+        .map(|_| ())
+        .unwrap_err();
+    assert_eq!(erro.code.as_deref(), Some(super::RESSINCRONIZAR_PENDENTE));
+    assert!(!guarda(&p).exists());
+    assert_eq!(foto(), antes, "as listas do par antigo ficam como estavam");
+    p.encerrar().await;
+}
+
+/// O limite de exclusões da rodada que retoma sai da lista restaurada.
+#[tokio::test]
+async fn limite_de_exclusoes_le_a_lista_restaurada() {
+    let Some(p) = parada_no_meio("paralimite", conta_com_nome_proprio).await else {
+        return;
+    };
+    let pasta = p.state.profiles.lock().await[0].clone();
+    assert!(super::listas::retomar_listas(&p.state, &pasta, false)
+        .await
+        .unwrap());
+    let itens = super::itens_da_lista_vigente(&p.state, &pasta.remote(), &pasta.local_path).await;
+    assert_eq!(itens, Some(1000));
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    tudo_nos_dois_lados(&p);
+    p.encerrar().await;
+}
+
+/// Um arquivo que já tinha subido e foi editado depois da parada: as duas
+/// versões diferem, e a do computador não pode sumir.
+#[tokio::test]
+async fn edicao_depois_da_parada_nao_se_perde() {
+    let Some(p) = parada_no_meio("paraeditado", conta_com_nome_proprio).await else {
+        return;
+    };
+    let subiu = nomes(&p.nuvem)
+        .into_iter()
+        .find(|nome| nome.starts_with("n/novo"))
+        .expect("algum arquivo novo subiu");
+    escrever(&p.local, &subiu, "editado depois da parada");
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    for lado in [&p.local, &p.nuvem] {
+        assert!(
+            walk(lado)
+                .iter()
+                .any(|c| fs::read_to_string(c).unwrap() == "editado depois da parada"),
+            "{}",
+            lado.display()
+        );
+    }
+    assert!(walk(&p.raiz.join("dados/lixeira")).is_empty());
+    p.encerrar().await;
+}

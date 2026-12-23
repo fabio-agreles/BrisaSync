@@ -91,7 +91,12 @@ async fn tick(app: &AppHandle) {
         // editada ou desativada, atualização), o resultado é da configuração
         // antiga: não se aplica à pasta, mas o que ela moveu é registrado.
         match state
-            .concluir_job_detalhado(job_id, record.geracao, escritas_locais(&resultado.log))
+            .concluir_job(
+                job_id,
+                record.geracao,
+                escritas_locais(&resultado.log),
+                resultado.informado,
+            )
             .await
         {
             Conclusao::Aplicar => {}
@@ -507,6 +512,8 @@ pub(crate) struct Resultado {
     /// Arquivos na lista da pasta ao fim de uma rodada boa (`None` = não deu
     /// para ler).
     pub(crate) itens: Option<u64>,
+    /// O próprio rclone disse que a tarefa terminou. `false` = o app deduziu.
+    pub(crate) informado: bool,
 }
 
 /// Lê o estado de uma tarefa no rclone. `None` = não deu para ler agora; tenta
@@ -553,6 +560,9 @@ pub(crate) async fn ler_tarefa(state: &AppState, job_id: u64, geracao: u64) -> O
                         .await;
                 }
             }
+            if finished {
+                crate::commands::completar_guarda(state, (job_id, geracao), &status).await;
+            }
             let success = status
                 .get("success")
                 .and_then(Value::as_bool)
@@ -583,6 +593,7 @@ pub(crate) async fn ler_tarefa(state: &AppState, job_id: u64, geracao: u64) -> O
                 moved: moved_anything(log),
                 log: log.to_string(),
                 itens,
+                informado: true,
             })
         }
         Err(erro) => {
@@ -596,6 +607,9 @@ pub(crate) async fn ler_tarefa(state: &AppState, job_id: u64, geracao: u64) -> O
                     moved: true,
                     log: String::new(),
                     itens: None,
+                    // O rclone só esquece tarefa terminada, e sem parada pedida o
+                    // que ela gravou vale.
+                    informado: true,
                 });
             }
             // Falha de transporte (timeout, daemon ocupado): estado desconhecido.
@@ -624,6 +638,7 @@ pub(crate) async fn ler_tarefa(state: &AppState, job_id: u64, geracao: u64) -> O
                 moved: true,
                 log: String::new(),
                 itens: None,
+                informado: false,
             })
         }
     }

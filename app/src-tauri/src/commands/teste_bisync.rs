@@ -2291,6 +2291,15 @@ pub(super) struct PastaDaFila {
 impl PastaDaFila {
     /// `None` = sem rclone nesta máquina: o teste é pulado.
     pub(super) async fn preparar(nome: &str, n: usize) -> Option<Self> {
+        Self::preparar_na_conta(nome, n, conta_de_teste).await
+    }
+
+    /// `preparar` com a conta criada por `criar_conta`.
+    pub(super) async fn preparar_na_conta(
+        nome: &str,
+        n: usize,
+        criar_conta: fn(&str, &Path) -> String,
+    ) -> Option<Self> {
         if !achar_rclone() {
             assert!(
                 std::env::var_os("CI").is_none(),
@@ -2306,7 +2315,7 @@ impl PastaDaFila {
             escrever(&nuvem, &format!("a{i}.txt"), "x");
         }
         fs::create_dir_all(&local).unwrap();
-        let conta = conta_de_teste(nome, &base);
+        let conta = criar_conta(nome, &base);
         let state = crate::state::AppState::load(raiz.join("dados"));
         let limpeza = LimpezaDoCache::preparar(&state, &raiz).await;
         state.settings.lock().await.max_exclusoes = 100;

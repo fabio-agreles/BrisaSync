@@ -395,6 +395,7 @@ pub async fn delete_profile(
     // O cadastro sumiu; agora interrompe a sincronização que porventura esteja
     // rodando para essa pasta, senão o rclone continuaria enviando arquivos.
     let falhas = stop_profile_jobs(&state, &id).await;
+    super::descartar_guarda(&state.dir, &id);
     super::sincronia::avisar_parada_pendente(&state, falhas, None).await;
     // A lixeira dela (no disco e na nuvem) não some na hora: expira em 30
     // dias pela faxina diária, como a de qualquer pasta. Remover por engano

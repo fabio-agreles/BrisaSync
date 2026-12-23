@@ -453,7 +453,7 @@ pub(crate) fn pid_do_daemon_ocioso(pid: Option<u32>, job_rodando: bool) -> Optio
 
 /// O daemon tem algum job rodando? Na dúvida (falha ao perguntar), sim: a
 /// trava fica para a próxima.
-async fn daemon_tem_job(state: &AppState) -> bool {
+pub(super) async fn daemon_tem_job(state: &AppState) -> bool {
     let listar = || async {
         state
             .rclone
@@ -545,7 +545,7 @@ pub(crate) fn trava_pode_sair(
 }
 
 /// O processo ainda existe? Na dúvida (sistema sem como saber), sim.
-fn processo_vivo(pid: u32) -> bool {
+pub(super) fn processo_vivo(pid: u32) -> bool {
     #[cfg(target_os = "linux")]
     {
         Path::new("/proc").join(pid.to_string()).exists()
@@ -714,8 +714,9 @@ async fn concluir_parada(state: &AppState, job_id: u64, geracao: u64, log: Optio
 }
 
 /// O log (`output.output`) de uma tarefa já terminada do daemon atual. De
-/// passagem descarta o grupo de estatísticas dela, como `monitor::ler_tarefa`
-/// faz com as que terminam sozinhas.
+/// passagem completa a cópia das listas (`listas::completar_guarda`) e descarta
+/// o grupo de estatísticas dela, como `monitor::ler_tarefa` faz com as que
+/// terminam sozinhas.
 async fn log_da_tarefa(state: &AppState, job_id: u64, geracao: u64) -> Option<String> {
     if geracao != state.rclone.geracao() || !state.rclone.is_running().await {
         return None;
@@ -730,6 +731,7 @@ async fn log_da_tarefa(state: &AppState, job_id: u64, geracao: u64) -> Option<St
         )
         .await
         .ok()?;
+    super::completar_guarda(state, (job_id, geracao), &status).await;
     if let Some(grupo) = status.get("group").and_then(Value::as_str) {
         state
             .rclone
@@ -1100,6 +1102,16 @@ pub(crate) const PASTA_SINCRONIZANDO: &str = "pasta_sincronizando";
 /// resync (`Profile::espera_ressincronizar`). Não é falha da pasta: quem chama
 /// automaticamente desiste em silêncio, sem trocar o erro que ela já mostra.
 pub(crate) const RESSINCRONIZAR_PENDENTE: &str = "ressincronizar_pendente";
+
+pub(super) fn erro_ressincronizar_pendente() -> AppError {
+    AppError::com_codigo(
+        RESSINCRONIZAR_PENDENTE,
+        crate::idioma::texto(
+            "esta pasta precisa ser ressincronizada; confirme em Pastas",
+            "this folder needs a resync; confirm it in Folders",
+        ),
+    )
+}
 
 /// Código da confirmação de exclusões recusada porque outra pasta está na vez.
 /// Ela vale para o que o usuário viu: esperando na fila, valeria também para
@@ -1487,13 +1499,7 @@ pub(super) async fn preparar_rodada(
         // comum viraria resync sozinha (`precisa_ressincronizar`) sem a
         // confirmação.
         if profile.espera_ressincronizar() && !pedido.force_resync {
-            return Err(AppError::com_codigo(
-                RESSINCRONIZAR_PENDENTE,
-                crate::idioma::texto(
-                    "esta pasta precisa ser ressincronizada; confirme em Pastas",
-                    "this folder needs a resync; confirm it in Folders",
-                ),
-            ));
+            return Err(erro_ressincronizar_pendente());
         }
         if state.rclone.proxy_desatualizado().await {
             if let Some(_vez) = vez_livre(state).await {
@@ -1717,6 +1723,10 @@ async fn start_profile_inner(
     // em silêncio um campo `bwlimit`, então antes ele não valia nada.
     aplicar_bwlimit(state, &bandwidth).await;
     limpar_travas_se_nada_roda(state, &profile.id).await;
+    // Antes de ler a lista vigente (limite de exclusões, abaixo).
+    if !super::listas::retomar_listas(state, &profile, resync).await? {
+        return Ok(None);
+    }
 
     let trash_dir = state.dir.join("lixeira").join(&profile.id);
     let _ = std::fs::create_dir_all(&trash_dir);
@@ -1744,11 +1754,16 @@ async fn start_profile_inner(
     };
     params["maxDelete"] = json!(crate::exclusoes::porcentagem(limite, itens));
 
+    let iniciada_em = super::listas::guardar_listas(state, &profile, resync).await?;
+
     // Admissão: da última conferência até registrar a tarefa, ninguém grava
     // a pasta nem coleta as tarefas para pausar (ver `AppState::admissao`).
     // Dura pouco: com `_async` o rclone devolve o `jobid` sem esperar a rodada.
     let admissao = state.admissao.lock().await;
-    conferir_admissao(state, &profile, &regras_da_preparacao).await?;
+    if let Err(erro) = conferir_admissao(state, &profile, &regras_da_preparacao).await {
+        super::descartar_guarda(&state.dir, &profile.id);
+        return Err(erro);
+    }
 
     let grupo = grupo_da_rodada(&profile.id, now_ms());
     params["_group"] = json!(grupo);
@@ -1762,7 +1777,7 @@ async fn start_profile_inner(
         } else {
             profile.remote()
         },
-        started_at: now_ms(),
+        started_at: iniciada_em,
         resync,
         done: false,
         misses: 0,
@@ -1796,6 +1811,8 @@ async fn start_profile_inner(
                 Ok(_) => true,
                 Err(e) => e.code.as_deref() == Some(crate::rclone::RECUSADO_PELO_RC),
             };
+            // Recusado: nenhuma rodada mexeu nas listas.
+            let recusado = respondeu && resposta.is_err();
             let erro = resposta.err().unwrap_or_else(|| {
                 AppError::new(crate::idioma::texto(
                     "o rclone não retornou um identificador de tarefa",
@@ -1826,7 +1843,12 @@ async fn start_profile_inner(
                 });
             match desfecho_sem_id(respondeu, &busca, outros_trabalhando) {
                 SemId::Registrar(id) => id,
-                SemId::Desistir => return Err(erro),
+                SemId::Desistir => {
+                    if recusado {
+                        super::descartar_guarda(&state.dir, &profile.id);
+                    }
+                    return Err(erro);
+                }
                 SemId::Incerta => {
                     // Reiniciar interromperia as outras tarefas; a trava `.lck` do
                     // bisync protege a pasta e a próxima rodada a confere.

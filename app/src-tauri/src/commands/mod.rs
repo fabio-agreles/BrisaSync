@@ -1,5 +1,6 @@
 mod contas;
 mod files;
+mod listas;
 mod perfis;
 mod previa;
 mod sincronia;
@@ -7,6 +8,7 @@ mod system;
 
 pub use contas::*;
 pub use files::*;
+pub(crate) use listas::{completar_guarda, descartar_guarda};
 pub use perfis::*;
 pub use previa::*;
 pub use sincronia::*;
@@ -372,6 +374,9 @@ pub async fn engine_status(state: State<'_, AppState>) -> AppResult<EngineStatus
 
 #[cfg(test)]
 mod teste_bisync;
+
+#[cfg(test)]
+mod teste_listas;
 
 #[cfg(test)]
 mod teste_previa;
