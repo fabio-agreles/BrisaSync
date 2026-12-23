@@ -979,8 +979,10 @@ impl AppState {
     /// de backup; na ordem inversa ela não estaria em nenhum. Nenhuma pasta faz
     /// o caminho contrário, porque o modo não muda.
     ///
-    /// Arquivo que não mudou não é regravado: criar, editar ou remover uma pasta
-    /// mexe num só, e a falha do outro não deixa a operação pela metade.
+    /// Arquivo que não mudou não é regravado: criar ou editar uma pasta mexe num
+    /// só, e a falha do outro não deixa a operação pela metade. Remover uma de
+    /// dois sentidos regrava os dois se houver backup depois dela (muda a
+    /// `ordem`); a queda no meio só faz a remoção não valer.
     pub fn save_profiles(&self, profiles: &[Profile]) -> std::io::Result<()> {
         self.checar_gravavel()?;
         let (mut principais, mut backups) = (Vec::new(), Vec::new());
@@ -1180,10 +1182,16 @@ const ARQUIVO_DOS_BACKUPS: &str = "profiles-backup.json";
 #[derive(Serialize, Deserialize)]
 struct PastaDeBackup {
     /// Posição na lista inteira, para a tela manter a ordem ao reabrir.
-    #[serde(default)]
+    /// Valor inválido conta como ausente: não vale perder o arquivo inteiro.
+    #[serde(default, deserialize_with = "ordem_ou_nada")]
     ordem: Option<usize>,
     #[serde(flatten)]
     pasta: Profile,
+}
+
+fn ordem_ou_nada<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<usize>, D::Error> {
+    let valor = serde_json::Value::deserialize(de)?;
+    Ok(valor.as_u64().and_then(|n| usize::try_from(n).ok()))
 }
 
 /// A lista única a partir dos dois arquivos. Entre registros de mesmo id vale o
@@ -1212,11 +1220,19 @@ fn juntar_pastas(mut pastas: Vec<Profile>, mut backups: Vec<PastaDeBackup>) -> V
     pastas
 }
 
-/// `write_json`, a não ser que o arquivo já tenha exatamente esse conteúdo.
+/// `write_json`, a não ser que o arquivo já tenha exatamente esse conteúdo. Aí só
+/// a cópia é posta em dia: velha, ela poderia devolver como dois sentidos uma
+/// pasta que desde então virou backup.
 fn gravar_se_mudou<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
     let igual = serde_json::to_vec_pretty(value)
         .is_ok_and(|novo| std::fs::read(path).is_ok_and(|atual| atual == novo));
     if igual {
+        let copia = backup_de(path);
+        if std::fs::read(&copia).ok() != std::fs::read(path).ok()
+            && std::fs::copy(path, &copia).is_ok()
+        {
+            restringir(&copia);
+        }
         return Ok(());
     }
     write_json(path, value)
@@ -1272,8 +1288,24 @@ fn gravar_privado(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 fn read_json<T: DeserializeOwned>(path: &Path) -> (Option<T>, Aviso) {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
-        // Não existe: primeira execução, não há nada a avisar.
-        Err(erro) if erro.kind() == std::io::ErrorKind::NotFound => return (None, None),
+        // Não existe: primeira execução, a não ser que haja uma cópia boa (o app
+        // caiu no meio de uma recuperação, ou o arquivo foi apagado por fora).
+        Err(erro) if erro.kind() == std::io::ErrorKind::NotFound => {
+            let Some(value) = ler_copia(path) else {
+                return (None, None);
+            };
+            if std::fs::copy(backup_de(path), path).is_ok() {
+                restringir(path);
+            }
+            let nome = path.file_name().unwrap_or_default().to_string_lossy();
+            return (
+                Some(value),
+                Some(crate::idioma::escolhe(
+                    format!("{nome} não estava lá; recuperei a cópia de segurança."),
+                    format!("{nome} was missing; the backup copy was restored."),
+                )),
+            );
+        }
         // Existe mas não abre (permissão, disco): não é primeira execução.
         Err(erro) => {
             let nome = path.display();
@@ -1301,11 +1333,8 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> (Option<T>, Aviso) {
         Err(error) => {
             let copia = path.with_extension("json.corrompido");
             let _ = std::fs::rename(path, &copia);
-            let recuperado = std::fs::read(backup_de(path))
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<T>(&bytes).ok());
 
-            match recuperado {
+            match ler_copia(path) {
                 Some(value) => {
                     // Devolve o arquivo bom ao lugar: a próxima gravação parte dele.
                     let _ = std::fs::copy(backup_de(path), path);
@@ -1329,6 +1358,11 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> (Option<T>, Aviso) {
             }
         }
     }
+}
+
+fn ler_copia<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    let bytes = std::fs::read(backup_de(path)).ok()?;
+    serde_json::from_slice(&bytes).ok()
 }
 
 /// Nome de temporário exclusivo da gravação: `<arquivo>.<pid>-<contador>.tmp`.
@@ -2357,11 +2391,89 @@ mod testes_do_modo_em_disco {
         let state = AppState::load(dir.clone());
         let mut pastas = vec![pasta("a", Modo::DoisSentidos), pasta("b", Modo::ParaNuvem)];
         state.save_profiles(&pastas).unwrap();
+        let antes = std::fs::read(dir.join("profiles.json")).unwrap();
         pastas[1].last_sync = Some(5);
         state.save_profiles(&pastas).unwrap();
+        assert_eq!(std::fs::read(dir.join("profiles.json")).unwrap(), antes);
         assert!(dir.join("profiles-backup.json.bak").exists());
-        assert!(!dir.join("profiles.json.bak").exists());
+        // A cópia, porém, acompanha o arquivo.
+        assert_eq!(std::fs::read(dir.join("profiles.json.bak")).unwrap(), antes);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Trocar o modo é remover a pasta e adicionar o mesmo par como backup: a
+    /// recuperação de `profiles.json` não pode trazer de volta a de dois sentidos.
+    #[tokio::test]
+    async fn copia_velha_nao_devolve_a_pasta_que_virou_backup() {
+        let dir = pasta_temporaria("copia-velha");
+        let state = AppState::load(dir.clone());
+        state
+            .save_profiles(&[pasta("x", Modo::DoisSentidos)])
+            .unwrap();
+        state.save_profiles(&[]).unwrap();
+        let mut novo = pasta("y", Modo::ParaNuvem);
+        novo.remote_path = "nuvem-x".into();
+        for rodada in 0..3 {
+            novo.last_sync = Some(rodada);
+            state.save_profiles(std::slice::from_ref(&novo)).unwrap();
+        }
+        std::fs::write(dir.join("profiles.json"), b"").unwrap();
+        assert_eq!(
+            lidas(&AppState::load(dir.clone())).await,
+            [("y".to_string(), Modo::ParaNuvem, true)]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn gravar_so_o_backup_deixa_copia_das_de_dois_sentidos() {
+        let dir = pasta_temporaria("sem-copia");
+        let state = AppState::load(dir.clone());
+        let mut pastas = vec![pasta("a", Modo::DoisSentidos), pasta("b", Modo::ParaNuvem)];
+        for rodada in 0..3 {
+            pastas[1].last_sync = Some(rodada);
+            state.save_profiles(&pastas).unwrap();
+        }
+        std::fs::write(dir.join("profiles.json"), b"").unwrap();
+        assert_eq!(lidas(&AppState::load(dir.clone())).await.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Queda entre mover o ilegível para `.corrompido` e devolver a cópia.
+    #[tokio::test]
+    async fn arquivo_ausente_com_copia_boa_e_recuperado_com_aviso() {
+        let dir = pasta_temporaria("ausente");
+        escrever(&dir, "profiles.json", &[registro("a", Value::Null)]);
+        escrever(
+            &dir,
+            "profiles-backup.json.bak",
+            &[registro("b", json!("paraNuvem"))],
+        );
+        let state = AppState::load(dir.clone());
+        assert_eq!(lidas(&state).await.len(), 2);
+        assert_eq!(state.recuperacao.len(), 1);
+        assert!(state.recuperacao[0].contains("profiles-backup.json"));
+        // Recuperado de vez: a abertura seguinte não avisa de novo.
+        assert!(AppState::load(dir.clone()).recuperacao.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn ordem_invalida_nao_derruba_os_outros_backups() {
+        for ordem in [json!(-1), json!("1"), json!(1.5), json!({}), Value::Null] {
+            let dir = pasta_temporaria("ordem");
+            let mut ruim = registro("z", json!("daNuvem"));
+            ruim["ordem"] = ordem.clone();
+            escrever(
+                &dir,
+                "profiles-backup.json",
+                &[registro("b", json!("paraNuvem")), ruim],
+            );
+            let state = AppState::load(dir.clone());
+            assert_eq!(lidas(&state).await.len(), 2, "{ordem}");
+            assert!(state.recuperacao.is_empty(), "{ordem}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[tokio::test]
