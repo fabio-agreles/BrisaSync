@@ -26,6 +26,7 @@ const AJUSTES: SettingsModel = {
   closeQuits: false,
   conflictPolicy: "ask",
   checkUpdates: true,
+  maxExclusoes: 500,
 };
 
 function renderizar(
@@ -97,6 +98,16 @@ describe("Ajustes em abas", () => {
   it("lista as regras de ignorar na aba Sincronização", () => {
     renderizar({ tab: "sync", nonce: 1 });
     expect(screen.getByText("*.tmp")).toBeInTheDocument();
+  });
+
+  it("escolhe quantas exclusões param a sincronização", () => {
+    const onUpdate = vi.fn().mockResolvedValue(true);
+    renderizar({ tab: "sync", nonce: 1 }, { onUpdate });
+    const limite = screen.getByRole("combobox", { name: "Limite de exclusões de uma vez" });
+    expect(limite).toHaveValue("500");
+    expect(screen.getByRole("option", { name: "Só pela metade" })).toHaveValue("0");
+    fireEvent.change(limite, { target: { value: "100" } });
+    expect(onUpdate).toHaveBeenCalledWith({ maxExclusoes: 100 });
   });
 
   it("salva o app próprio do Dropbox só com o par inteiro e sem espaços", () => {

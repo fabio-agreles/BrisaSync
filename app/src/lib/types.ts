@@ -21,8 +21,7 @@ export type Profile = {
   lastBytes: number;
   excludedFolders?: string[];
   syncIntervalMin?: number | null;
-  /** O bisync barrou uma rodada que apagaria mais da metade dos arquivos de
-   *  um lado; a pasta espera o usuário confirmar ou restaurar. */
+  /** O bisync barrou uma rodada que apagaria arquivos demais de um lado; a pasta espera o usuário confirmar ou restaurar. */
   deletesBlocked?: boolean;
 };
 
@@ -115,6 +114,9 @@ export type Settings = {
   conflictPolicy: "ask" | "newer" | "remote" | "local";
   /** Procura atualização sozinho, ao abrir e uma vez por dia (padrão: ligado). */
   checkUpdates: boolean;
+  /** Quantos arquivos uma rodada apaga antes de pedir confirmação; 0 = só
+   *  quando passar da metade, que vale sempre. */
+  maxExclusoes: number;
 };
 
 export type FolderSize = {

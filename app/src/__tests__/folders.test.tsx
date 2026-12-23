@@ -13,7 +13,7 @@ const base: Profile = {
   enabled: true,
   resyncNeeded: false,
   lastSync: null,
-  lastError: "a sincronização foi barrada porque apagaria mais da metade dos arquivos",
+  lastError: "a sincronização foi barrada porque apagaria muitos arquivos de uma vez",
   lastBytes: 0,
 };
 
@@ -67,7 +67,7 @@ describe("Folders: exclusões barradas", () => {
     fireEvent.click(screen.getByRole("button", { name: /Decidir sobre as alterações/ }));
     expect(onSync).not.toHaveBeenCalled();
     expect(screen.getByText("Confirmar as alterações?")).toBeInTheDocument();
-    expect(screen.queryByText(/mais da metade/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/muitos arquivos de uma vez/)).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Confirmar alterações" }));
     expect(onSync).toHaveBeenCalledWith("p1", false, true);

@@ -327,12 +327,12 @@ pub(crate) fn friendly_error(error: &str) -> String {
         );
     }
     if lower.contains("too many deletes") {
-        // Proteção do bisync: ele recusa apagar mais da metade dos arquivos de
-        // uma vez para não mascarar uma listagem incompleta. A decisão é do
+        // Proteção do bisync: ele recusa apagar arquivos demais de uma vez
+        // (`exclusoes::porcentagem`) para não mascarar uma listagem incompleta. A decisão é do
         // usuário: confirmar as exclusões ou trazer os arquivos de volta.
         return crate::idioma::escolhe(
-            "a sincronização foi barrada porque apagaria mais da metade dos arquivos de uma vez. Toque no aviso para confirmar as exclusões ou restaurar os arquivos.".to_string(),
-            "sync was blocked because it would delete more than half of the files at once. Tap the notice to confirm the deletions or restore the files.".to_string(),
+            "a sincronização foi barrada porque apagaria muitos arquivos de uma vez. Toque no aviso para confirmar as exclusões ou restaurar os arquivos.".to_string(),
+            "sync was blocked because it would delete many files at once. Tap the notice to confirm the deletions or restore the files.".to_string(),
         );
     }
     if todos_mudaram(error) {
@@ -588,8 +588,8 @@ mod tests {
         crate::idioma::definir("en");
         let msg = friendly_error("too many deletes");
         crate::idioma::definir("pt");
-        assert!(msg.contains("more than half"), "{msg}");
-        assert!(friendly_error("too many deletes").contains("mais da metade"));
+        assert!(msg.contains("many files at once"), "{msg}");
+        assert!(friendly_error("too many deletes").contains("muitos arquivos de uma vez"));
     }
 
     #[test]

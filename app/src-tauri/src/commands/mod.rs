@@ -559,6 +559,7 @@ mod tests {
             sync_interval_min: None,
             filters_applied: None,
             deletes_blocked: false,
+            itens_na_ultima_rodada: None,
         };
 
         let entrada = ActivityEntry {
@@ -607,6 +608,7 @@ mod tests {
             sync_interval_min: None,
             filters_applied: None,
             deletes_blocked: false,
+            itens_na_ultima_rodada: None,
         };
         let entrada = ActivityEntry {
             id: "1".to_string(),

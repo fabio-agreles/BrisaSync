@@ -13,6 +13,7 @@ mod autosync;
 mod commands;
 mod cota;
 mod error;
+mod exclusoes;
 mod filtro;
 mod idioma;
 mod login_comum;

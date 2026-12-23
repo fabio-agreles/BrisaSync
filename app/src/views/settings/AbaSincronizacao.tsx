@@ -113,6 +113,32 @@ export function AbaSincronizacao({
 
           <div className="row">
             <div className="row-text">
+              <div className="row-title">{t("Perguntar antes de apagar muitos arquivos")}</div>
+              <div className="row-desc">
+                {t(
+                  "A sincronização para e pede confirmação quando vai apagar mais que cerca desta quantidade, ou mais da metade da pasta. A quantidade passa a valer depois que a pasta sincroniza uma vez.",
+                )}
+              </div>
+            </div>
+            <div className="row-control">
+              <select
+                className="select"
+                aria-label={t("Limite de exclusões de uma vez")}
+                value={settings.maxExclusoes}
+                onChange={(event) =>
+                  onUpdate({ maxExclusoes: Number(event.target.value) })
+                }
+              >
+                <option value={100}>{t("100 arquivos")}</option>
+                <option value={500}>{t("500 arquivos")}</option>
+                <option value={1000}>{t("1000 arquivos")}</option>
+                <option value={0}>{t("Só pela metade")}</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="row">
+            <div className="row-text">
               <div className="row-title">{t("Tentar de novo sozinho")}</div>
               <div className="row-desc">
                 {t(

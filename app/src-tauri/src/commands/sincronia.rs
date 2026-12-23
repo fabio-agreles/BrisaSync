@@ -1061,7 +1061,7 @@ pub async fn start_profile_auto(state: &AppState, id: &str) -> AppResult<Snapsho
 
 /// O usuário confirmou as exclusões que a trava `maxDelete` barrou (ou as
 /// alterações de "all files were changed"): uma rodada com `force`, que aceita
-/// apagar mais da metade dos arquivos de um lado ou copiar todos os mudados.
+/// apagar além do limite de exclusões ou copiar todos os mudados.
 pub async fn start_profile_confirmando_exclusoes(
     state: &AppState,
     id: &str,
@@ -1289,6 +1289,13 @@ pub(super) async fn start_profile_inner(
         conflict_resolve,
         confirmar_exclusoes && !resync,
     );
+    // Também por quantidade. Num resync (nada é apagado) a contagem anterior é
+    // de outra configuração ou não serve: fica a metade.
+    let limite = state.settings.lock().await.max_exclusoes;
+    params["maxDelete"] = json!(crate::exclusoes::porcentagem(
+        limite,
+        profile.itens_na_ultima_rodada.filter(|_| !resync),
+    ));
 
     // Admissão: da última conferência até registrar a tarefa, ninguém grava
     // a pasta nem coleta as tarefas para pausar (ver `AppState::admissao`).
@@ -2010,18 +2017,18 @@ async fn conferir_lados(
         let detalhe = match lado {
             LadoVazio::Nuvem => crate::idioma::escolhe(
                 format!(
-                    "A nuvem tem bem menos itens ({remotos}) que a pasta local ({locais}); o limite de segurança (50%) protege contra exclusões em massa."
+                    "A nuvem tem bem menos itens ({remotos}) que a pasta local ({locais}); o limite de segurança de exclusões protege contra exclusões em massa."
                 ),
                 format!(
-                    "Cloud has far fewer items ({remotos}) than local folder ({locais}); the 50% safety limit protects against mass deletions."
+                    "Cloud has far fewer items ({remotos}) than local folder ({locais}); the deletion safety limit protects against mass deletions."
                 ),
             ),
             LadoVazio::Local => crate::idioma::escolhe(
                 format!(
-                    "A pasta local tem bem menos itens ({locais}) que a nuvem ({remotos}); o limite de segurança (50%) protege contra exclusões em massa."
+                    "A pasta local tem bem menos itens ({locais}) que a nuvem ({remotos}); o limite de segurança de exclusões protege contra exclusões em massa."
                 ),
                 format!(
-                    "Local folder has far fewer items ({locais}) than cloud ({remotos}); the 50% safety limit protects against mass deletions."
+                    "Local folder has far fewer items ({locais}) than cloud ({remotos}); the deletion safety limit protects against mass deletions."
                 ),
             ),
         };
@@ -2515,7 +2522,7 @@ pub(crate) fn parametros_do_bisync(
         // Pela API RC o bisync *não* herda o padrão de 50% do CLI: sem este campo
         // `maxDelete` vale 0 e qualquer exclusão aborta com "too many deletes"
         // (o usuário apaga um arquivo e a pasta fica presa em erro).
-        "maxDelete": 50,
+        "maxDelete": crate::exclusoes::METADE,
         // Como o bisync guarda as duas versões de um arquivo que mudou dos dois
         // lados. O padrão do rclone (`--conflict-loser num`) gera
         // `nota.txt.conflict1` / `.conflict2`, que a aba Conflitos não reconhece;
@@ -3209,6 +3216,7 @@ mod tests {
             sync_interval_min: None,
             filters_applied: None,
             deletes_blocked: false,
+            itens_na_ultima_rodada: None,
         };
         let mut perfis = vec![perfil("a"), perfil("b")];
         assert!(super::definir_ultimo_erro(&mut perfis, "b", "falhou"));
@@ -3482,7 +3490,7 @@ mod tests {
     fn force_so_quando_o_usuario_confirma() {
         assert!(params(false, false).get("force").is_none());
         assert_eq!(params(false, true)["force"], true);
-        assert_eq!(params(false, false)["maxDelete"], 50);
+        assert_eq!(params(false, false)["maxDelete"], crate::exclusoes::METADE);
     }
 
     #[test]
@@ -3576,6 +3584,7 @@ mod tests {
             sync_interval_min: None,
             filters_applied: None,
             deletes_blocked: false,
+            itens_na_ultima_rodada: None,
         };
         let mut so_intervalo = base.clone();
         so_intervalo.sync_interval_min = Some(5);
@@ -3909,6 +3918,7 @@ mod tests {
             sync_interval_min: None,
             filters_applied: None,
             deletes_blocked: false,
+            itens_na_ultima_rodada: None,
         };
         let mut desativada = base.clone();
         desativada.id = "off".into();
@@ -4053,6 +4063,7 @@ mod tests {
             sync_interval_min: None,
             filters_applied: None,
             deletes_blocked: false,
+            itens_na_ultima_rodada: None,
         }
     }
 

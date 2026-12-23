@@ -1503,6 +1503,9 @@ mod tests {
         assert_eq!(pastas[0].remote(), "Trabalho:Documentos");
         assert_eq!(pastas[1].excluded_folders, vec!["Rascunhos"]);
         assert_eq!(pastas[1].sync_interval_min, Some(15));
+        // Campos novos: o limite vem com o padrão, e sem contagem vale a metade.
+        assert_eq!(ajustes.max_exclusoes, 500);
+        assert!(pastas.iter().all(|p| p.itens_na_ultima_rodada.is_none()));
         assert!(!dir.join("profiles.json.corrompido").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }

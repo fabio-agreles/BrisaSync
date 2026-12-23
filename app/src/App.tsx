@@ -45,6 +45,7 @@ const DEFAULT_SETTINGS: Settings = {
   closeQuits: false,
   conflictPolicy: "ask",
   checkUpdates: true,
+  maxExclusoes: 500,
 };
 
 const TITLES: Record<ViewId, { title: string; subtitle: string }> = {

@@ -44,6 +44,7 @@ const AJUSTES = {
   closeQuits: false,
   conflictPolicy: "ask",
   checkUpdates: true,
+  maxExclusoes: 500,
 } as Settings;
 
 const SNAP: Snapshot = {

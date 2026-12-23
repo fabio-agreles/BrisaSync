@@ -504,6 +504,9 @@ pub(crate) struct Resultado {
     pub(crate) error: String,
     pub(crate) moved: bool,
     pub(crate) log: String,
+    /// Arquivos na lista da pasta ao fim de uma rodada boa (`None` = não deu
+    /// para ler).
+    pub(crate) itens: Option<u64>,
 }
 
 /// Lê o estado de uma tarefa no rclone. `None` = não deu para ler agora; tenta
@@ -550,12 +553,28 @@ pub(crate) async fn ler_tarefa(state: &AppState, job_id: u64, geracao: u64) -> O
                         .await;
                 }
             }
+            let success = status
+                .get("success")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let lista = status
+                .pointer("/output/listing1")
+                .and_then(Value::as_str)
+                .filter(|_| finished && success)
+                .map(std::path::PathBuf::from);
+            let itens = match lista {
+                // Ler o arquivo é E/S que bloqueia.
+                Some(lista) => tokio::task::spawn_blocking(move || {
+                    crate::exclusoes::contar_itens_da_lista(&lista)
+                })
+                .await
+                .ok()
+                .flatten(),
+                None => None,
+            };
             Some(Resultado {
                 finished,
-                success: status
-                    .get("success")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
+                success,
                 error: status
                     .get("error")
                     .and_then(Value::as_str)
@@ -563,6 +582,7 @@ pub(crate) async fn ler_tarefa(state: &AppState, job_id: u64, geracao: u64) -> O
                     .to_string(),
                 moved: moved_anything(log),
                 log: log.to_string(),
+                itens,
             })
         }
         Err(erro) => {
@@ -575,6 +595,7 @@ pub(crate) async fn ler_tarefa(state: &AppState, job_id: u64, geracao: u64) -> O
                     error: "a tarefa não está mais no motor de sincronização".to_string(),
                     moved: true,
                     log: String::new(),
+                    itens: None,
                 });
             }
             // Falha de transporte (timeout, daemon ocupado): estado desconhecido.
@@ -602,6 +623,7 @@ pub(crate) async fn ler_tarefa(state: &AppState, job_id: u64, geracao: u64) -> O
                 .to_string(),
                 moved: true,
                 log: String::new(),
+                itens: None,
             })
         }
     }
@@ -675,6 +697,7 @@ async fn concluir_rodada(
         error,
         moved,
         log,
+        itens,
         ..
     } = resultado;
     // "bisync aborted" sozinho não diz a causa: junta o motivo do log.
@@ -684,7 +707,7 @@ async fn concluir_rodada(
     // Rodada de configuração antiga: nada dela (atividade, aviso, nova
     // tentativa) pode recair sobre a pasta editada.
     let Some((caminhos, conta)) =
-        atualizar_perfil(state, record, success, &raw_error, &error).await
+        atualizar_perfil(state, record, success, &raw_error, &error, itens).await
     else {
         return;
     };
@@ -783,6 +806,7 @@ async fn atualizar_perfil(
     success: bool,
     raw_error: &str,
     error: &str,
+    itens: Option<u64>,
 ) -> Option<((String, String), String)> {
     let mut profiles = state.profiles.lock().await;
     // Pasta removida durante a rodada: não há onde gravar, e atividade, aviso
@@ -792,7 +816,7 @@ async fn atualizar_perfil(
         .find(|item| item.id == record.profile_id)?;
     let caminhos = (profile.remote(), profile.local_path.clone());
     let conta = profile.account.clone();
-    if !aplicar_resultado(profile, record, success, raw_error, error) {
+    if !aplicar_resultado(profile, record, success, raw_error, error, itens) {
         return None;
     }
     if let Err(erro) = state.save_profiles(&profiles) {
@@ -811,6 +835,7 @@ pub(crate) fn aplicar_resultado(
     success: bool,
     raw_error: &str,
     error: &str,
+    itens: Option<u64>,
 ) -> bool {
     if (profile.remote(), profile.local_path.clone()) != record.alvo {
         return false;
@@ -822,6 +847,12 @@ pub(crate) fn aplicar_resultado(
             profile.last_error_code = None;
             profile.resync_needed = false;
             profile.deletes_blocked = false;
+            // Com outras regras, a contagem anterior já não descreve a pasta.
+            // Sem leitura nova, fica a anterior.
+            if profile.filters_applied.as_ref() != Some(&record.filtros) {
+                profile.itens_na_ultima_rodada = None;
+            }
+            profile.itens_na_ultima_rodada = itens.or(profile.itens_na_ultima_rodada);
             profile.filters_applied = Some(record.filtros.clone());
         } else {
             profile.last_error = Some(if error.is_empty() {
@@ -1131,6 +1162,7 @@ mod tests {
             sync_interval_min: None,
             filters_applied: None,
             deletes_blocked: false,
+            itens_na_ultima_rodada: None,
         }
     }
 
@@ -1159,7 +1191,8 @@ mod tests {
             &registro(("conta:A", "/tmp/pasta")),
             true,
             "",
-            ""
+            "",
+            None
         ));
         assert!(p.resync_needed);
         assert_eq!(p.filters_applied, None);
@@ -1174,7 +1207,8 @@ mod tests {
             &registro(("conta:A", "/tmp/pasta")),
             false,
             "boom",
-            "boom"
+            "boom",
+            None
         ));
         assert_eq!(p.last_error, None);
     }
@@ -1188,13 +1222,13 @@ mod tests {
         r.resync = false;
         // O texto bruto cita uma trava, mas o pedido de --resync manda.
         let bruto = "prior lock file found. Bisync aborted. Must run --resync to recover.";
-        assert!(aplicar_resultado(&mut p, &r, false, bruto, "falhou"));
+        assert!(aplicar_resultado(&mut p, &r, false, bruto, "falhou", None));
         assert!(p.resync_needed);
         assert_eq!(p.last_error_code.as_deref(), Some("ressincronizar"));
         assert!(p.espera_ressincronizar());
         // A rodada confirmada que dá certo destrava a pasta.
         r.resync = true;
-        assert!(aplicar_resultado(&mut p, &r, true, "", ""));
+        assert!(aplicar_resultado(&mut p, &r, true, "", "", None));
         assert!(!p.espera_ressincronizar());
         assert_eq!(p.last_error_code, None);
     }
@@ -1211,7 +1245,8 @@ mod tests {
             &r,
             false,
             "all files were changed",
-            "falhou"
+            "falhou",
+            None
         ));
         assert!(p.deletes_blocked);
         assert!(!p.resync_needed);
@@ -1227,10 +1262,27 @@ mod tests {
             &r,
             false,
             "dial tcp: i/o timeout",
-            "sem rede"
+            "sem rede",
+            None
         ));
         assert!(p.resync_needed);
         assert!(!p.espera_ressincronizar());
+    }
+
+    #[test]
+    fn contagem_so_muda_com_rodada_boa_e_leitura() {
+        let mut p = perfil("Docs");
+        let mut r = registro(("conta:Docs", "/tmp/pasta"));
+        assert!(aplicar_resultado(&mut p, &r, true, "", "", Some(900)));
+        assert_eq!(p.itens_na_ultima_rodada, Some(900));
+        // Sem leitura ou com falha, a anterior vale.
+        assert!(aplicar_resultado(&mut p, &r, true, "", "", None));
+        assert!(aplicar_resultado(&mut p, &r, false, "x", "x", Some(5)));
+        assert_eq!(p.itens_na_ultima_rodada, Some(900));
+        // Regras novas sem leitura: a contagem antiga não serve mais.
+        r.filtros = "- y/**".to_string();
+        assert!(aplicar_resultado(&mut p, &r, true, "", "", None));
+        assert_eq!(p.itens_na_ultima_rodada, None);
     }
 
     #[test]
@@ -1241,7 +1293,8 @@ mod tests {
             &registro(("conta:B", "/tmp/pasta")),
             true,
             "",
-            ""
+            "",
+            None
         ));
         assert!(!p.resync_needed);
         assert!(p.last_sync.is_some());
@@ -1270,8 +1323,15 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let state = crate::state::AppState::load(dir.clone());
         // `profile_id` ausente da lista: nada a gravar, nada a anunciar.
-        let resultado =
-            atualizar_perfil(&state, &registro(("conta:B", "/tmp/pasta")), true, "", "").await;
+        let resultado = atualizar_perfil(
+            &state,
+            &registro(("conta:B", "/tmp/pasta")),
+            true,
+            "",
+            "",
+            None,
+        )
+        .await;
         assert!(resultado.is_none());
         assert!(!dir.join("profiles.json").exists());
         let _ = std::fs::remove_dir_all(&dir);

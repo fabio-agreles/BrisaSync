@@ -46,14 +46,19 @@ pub struct Profile {
     /// em que os filtros não chegavam ao rclone, ou seja, nenhuma regra.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filters_applied: Option<String>,
-    /// O bisync parou com "too many deletes": a rodada apagaria mais da metade
-    /// dos arquivos de um lado. A pasta espera o usuário escolher entre
+    /// O bisync parou com "too many deletes": a rodada apagaria arquivos demais
+    /// de um lado (ver `Settings::max_exclusoes`). A pasta espera o usuário escolher entre
     /// confirmar as exclusões (`force`) e restaurar os arquivos (`--resync`);
     /// o agendador não a roda sozinho enquanto isso. Vale também para "all
     /// files were changed" (`last_error_code` = `todos_mudaram`), a outra trava
     /// do bisync que só cede com `force`.
     #[serde(default)]
     pub deletes_blocked: bool,
+    /// Arquivos que a pasta tinha ao fim da última rodada boa: converte o
+    /// `Settings::max_exclusoes` em porcentagem. `None` = desconhecido, e vale
+    /// a metade.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub itens_na_ultima_rodada: Option<u64>,
 }
 
 impl Profile {
@@ -320,6 +325,10 @@ pub struct Settings {
     /// padrão; desligado, o GitHub só é consultado pelo botão Verificar.
     #[serde(default = "default_true")]
     pub check_updates: bool,
+    /// Quantos arquivos uma rodada pode apagar de um lado antes de parar e
+    /// perguntar; 0 = só quando passar da metade, que vale sempre.
+    #[serde(default = "default_max_exclusoes")]
+    pub max_exclusoes: u64,
 }
 
 fn default_conflict_policy() -> String {
@@ -332,6 +341,10 @@ fn default_theme() -> String {
 
 fn default_language() -> String {
     "pt".to_string()
+}
+
+fn default_max_exclusoes() -> u64 {
+    500
 }
 
 fn default_interval() -> u64 {
@@ -364,6 +377,7 @@ impl Default for Settings {
             close_quits: false,
             conflict_policy: default_conflict_policy(),
             check_updates: true,
+            max_exclusoes: default_max_exclusoes(),
         }
     }
 }

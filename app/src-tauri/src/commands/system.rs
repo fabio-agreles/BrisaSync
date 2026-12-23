@@ -115,6 +115,14 @@ fn validar_limites(atual: &Settings, novo: &Settings) -> AppResult<()> {
             )));
         }
     }
+    if atual.max_exclusoes != novo.max_exclusoes
+        && ![0, 100, 500, 1000].contains(&novo.max_exclusoes)
+    {
+        return Err(AppError::new(crate::idioma::texto(
+            "limite de exclusões inválido: escolha uma das opções",
+            "invalid deletion limit: pick one of the options",
+        )));
+    }
     Ok(())
 }
 
@@ -1365,6 +1373,23 @@ mod testes_limites {
         assert!(reiniciar_por_proxy(true, 0));
         assert!(!reiniciar_por_proxy(true, 1));
         assert!(!reiniciar_por_proxy(false, 0));
+    }
+
+    #[test]
+    fn limite_de_exclusoes_so_aceita_as_opcoes_da_tela() {
+        let atual = Settings::default();
+        let com = |max_exclusoes| Settings {
+            max_exclusoes,
+            ..Settings::default()
+        };
+        for valor in [0, 100, 500, 1000] {
+            assert!(validar_limites(&atual, &com(valor)).is_ok(), "{valor}");
+        }
+        for valor in [1, 999, u64::MAX] {
+            assert!(validar_limites(&atual, &com(valor)).is_err(), "{valor}");
+        }
+        // Um valor já gravado não impede de salvar os outros ajustes.
+        assert!(validar_limites(&com(7), &com(7)).is_ok());
     }
 
     #[test]

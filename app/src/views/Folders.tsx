@@ -446,7 +446,7 @@ export function Folders({
         >
           <p style={{ fontSize: "var(--fs-md)", color: "var(--text-soft)" }}>
             {t(
-              "A última sincronização de {pasta} apagaria mais da metade dos arquivos de um dos lados, e o BrisaSync parou por segurança.",
+              "A última sincronização de {pasta} apagaria muitos arquivos de uma vez em um dos lados, e o BrisaSync parou por segurança.",
               { pasta: blocked.remotePath || blocked.account },
             )}
           </p>

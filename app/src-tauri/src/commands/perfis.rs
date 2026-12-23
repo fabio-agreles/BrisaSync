@@ -183,6 +183,7 @@ pub async fn create_profile(
         sync_interval_min: None,
         filters_applied: None,
         deletes_blocked: false,
+        itens_na_ultima_rodada: None,
     };
 
     {
@@ -267,6 +268,7 @@ pub(crate) fn aplicar_edicao(stored: &mut Profile, profile: Profile, remote_norm
     if paths_changed {
         stored.resync_needed = true;
         stored.deletes_blocked = false;
+        stored.itens_na_ultima_rodada = None;
         stored.last_error = None;
         stored.last_error_code = None;
         if local_mudou {
@@ -436,6 +438,7 @@ mod testes_caminhos {
             sync_interval_min: None,
             filters_applied: None,
             deletes_blocked: false,
+            itens_na_ultima_rodada: None,
         }
     }
 
@@ -490,6 +493,33 @@ mod testes_caminhos {
         assert!(caminhos_mudaram(&guardado, &outro, "Fotos"));
         let local = perfil("Docs", "/home/b");
         assert!(caminhos_mudaram(&guardado, &local, "Docs"));
+    }
+
+    #[test]
+    fn contagem_de_itens_vale_so_para_a_mesma_configuracao() {
+        let mut guardado = perfil("Docs", "/tmp/a");
+        guardado.itens_na_ultima_rodada = Some(900);
+        let mut novo = perfil("Docs", "/tmp/a");
+        novo.sync_interval_min = Some(15);
+        assert!(!aplicar_edicao(&mut guardado, novo, "Docs"));
+        assert_eq!(guardado.itens_na_ultima_rodada, Some(900));
+
+        type Mudanca = fn(&mut Profile);
+        let mudancas: [Mudanca; 4] = [
+            |p| p.account = "outra".into(),
+            |p| p.remote_path = "Fotos".into(),
+            |p| p.local_path = "/tmp/b".into(),
+            |p| p.excluded_folders = vec!["x".into()],
+        ];
+        for mudar in mudancas {
+            guardado = perfil("Docs", "/tmp/a");
+            guardado.itens_na_ultima_rodada = Some(900);
+            let mut novo = guardado.clone();
+            mudar(&mut novo);
+            let remoto = novo.remote_path.clone();
+            assert!(aplicar_edicao(&mut guardado, novo, &remoto));
+            assert_eq!(guardado.itens_na_ultima_rodada, None);
+        }
     }
 
     #[test]

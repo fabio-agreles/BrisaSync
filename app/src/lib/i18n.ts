@@ -503,8 +503,8 @@ const EN: Record<string, string> = {
     "In the last sync of {pasta}, all files on one side showed up as changed at once, so BrisaSync stopped to be safe. This usually comes from a clock or daylight saving time change, or from the folder being copied over again.",
   "Se as alterações são suas, confirme e elas serão copiadas para o outro lado, junto com as exclusões que houver, sem o limite de segurança de exclusões. Se não tem certeza, ressincronize: em cada arquivo fica a versão mais nova, e a outra é guardada na lixeira.":
     "If the changes are yours, confirm and they will be copied to the other side, along with any deletions, without the deletion safety limit. If you are not sure, resync: each file keeps its newest version, and the other one is kept in the trash.",
-  "A última sincronização de {pasta} apagaria mais da metade dos arquivos de um dos lados, e o BrisaSync parou por segurança.":
-    "The last sync of {pasta} would delete more than half of the files on one side, so BrisaSync stopped to be safe.",
+  "A última sincronização de {pasta} apagaria muitos arquivos de uma vez em um dos lados, e o BrisaSync parou por segurança.":
+    "The last sync of {pasta} would delete many files at once on one side, so BrisaSync stopped to be safe.",
   "Se foi você que apagou, confirme e as exclusões serão aplicadas no outro lado. Se não foi, restaure: os arquivos que sumiram voltam a partir do lado que ainda os tem.":
     "If you deleted them, confirm and the deletions will be applied to the other side. If you didn't, restore: the missing files come back from the side that still has them.",
   "A pasta local": "The local folder",
@@ -695,6 +695,14 @@ const EN: Record<string, string> = {
   "15 minutos": "15 minutes",
   "30 minutos": "30 minutes",
   "1 hora": "1 hour",
+  "Perguntar antes de apagar muitos arquivos": "Ask before deleting many files",
+  "A sincronização para e pede confirmação quando vai apagar mais que cerca desta quantidade, ou mais da metade da pasta. A quantidade passa a valer depois que a pasta sincroniza uma vez.":
+    "The sync stops and asks for confirmation when it is about to delete more than roughly this many files, or more than half of the folder. The number takes effect once the folder has synced one time.",
+  "Limite de exclusões de uma vez": "Limit of deletions at once",
+  "100 arquivos": "100 files",
+  "500 arquivos": "500 files",
+  "1000 arquivos": "1000 files",
+  "Só pela metade": "Only past half",
   "Tentar de novo sozinho": "Retry on its own",
   "Repete a sincronização até 3 vezes (15 s, 60 s, 180 s) quando a falha parece ser de rede ou de limite do provedor.":
     "Repeats the sync up to 3 times (15 s, 60 s, 180 s) when the failure looks like a network or provider limit problem.",

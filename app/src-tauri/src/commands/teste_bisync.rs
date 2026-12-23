@@ -1376,6 +1376,7 @@ fn perfil_real(id: &str, conta: &str, local: &Path) -> crate::models::Profile {
         sync_interval_min: None,
         filters_applied: None,
         deletes_blocked: false,
+        itens_na_ultima_rodada: None,
     }
 }
 
@@ -1893,6 +1894,95 @@ async fn lixeira_da_nuvem_mede_e_esvazia_sem_tocar_na_pasta_em_rodada() {
             .expect("esvaziar lixeira inexistente"),
         Default::default()
     );
+
+    state.rclone.stop().await;
+    let _ = fs::remove_dir_all(&raiz);
+}
+
+/// Uma rodada pelo caminho do app, do pedido à gravação na pasta. Devolve o
+/// erro que o rclone deu (vazio = sucesso).
+async fn rodada_do_app(state: &crate::state::AppState, id: &str, confirmar: bool) -> String {
+    super::start_profile_inner(state, id, false, confirmar, true)
+        .await
+        .expect("rodada");
+    for _ in 0..600 {
+        for (job, record) in state.pending_jobs().await {
+            let Some(r) = crate::monitor::ler_tarefa(state, job, record.geracao).await else {
+                continue;
+            };
+            if !r.finished {
+                continue;
+            }
+            let mut pastas = state.profiles.lock().await;
+            assert!(crate::monitor::aplicar_resultado(
+                &mut pastas[0],
+                &record,
+                r.success,
+                &r.error,
+                &r.error,
+                r.itens,
+            ));
+            state.mark_job_done(job, record.geracao).await;
+            return r.error;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("a rodada não terminou");
+}
+
+/// Numa pasta grande, o limite por quantidade barra bem antes da metade, e
+/// nada some do outro lado até a confirmação.
+#[tokio::test]
+async fn limite_por_quantidade_barra_antes_da_metade() {
+    if !achar_rclone() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "rclone não encontrado no CI"
+        );
+        eprintln!("rclone não encontrado: teste pulado");
+        return;
+    }
+    let raiz = pasta_temporaria("quantidade");
+    let (base, local) = (raiz.join("base"), raiz.join("local"));
+    let nuvem = base.join("nuvem");
+    for i in 0..1000 {
+        escrever(&nuvem, &format!("a{i}.txt"), "x");
+    }
+    fs::create_dir_all(&local).unwrap();
+    let conta = conta_de_teste("quantidade", &base);
+    let state = crate::state::AppState::load(raiz.join("dados"));
+    let _limpeza = LimpezaDoCache::preparar(&state, &raiz).await;
+    state.settings.lock().await.max_exclusoes = 100;
+    let mut perfil = perfil_real("p-qtd", &conta, &local);
+    perfil.resync_needed = true;
+    perfil.last_sync = None;
+    state.profiles.lock().await.push(perfil);
+    let itens = || async { state.profiles.lock().await[0].itens_na_ultima_rodada };
+    let apagar = |faixa: std::ops::Range<u32>| {
+        for i in faixa {
+            fs::remove_file(local.join(format!("a{i}.txt"))).unwrap();
+        }
+    };
+
+    assert_eq!(rodada_do_app(&state, "p-qtd", false).await, "");
+    assert_eq!(itens().await, Some(1000));
+
+    apagar(0..90);
+    assert_eq!(rodada_do_app(&state, "p-qtd", false).await, "");
+    assert_eq!(itens().await, Some(910));
+
+    apagar(90..240);
+    assert_eq!(
+        rodada_do_app(&state, "p-qtd", false).await,
+        "too many deletes"
+    );
+    assert_eq!(walk(&nuvem).len(), 910, "nada pode sumir da nuvem");
+    assert_eq!(itens().await, Some(910));
+    assert!(state.profiles.lock().await[0].deletes_blocked);
+
+    assert_eq!(rodada_do_app(&state, "p-qtd", true).await, "");
+    assert_eq!(walk(&nuvem).len(), 760);
+    assert_eq!(itens().await, Some(760));
 
     state.rclone.stop().await;
     let _ = fs::remove_dir_all(&raiz);

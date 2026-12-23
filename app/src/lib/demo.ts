@@ -208,6 +208,7 @@ class DemoBackend {
     closeQuits: false,
     conflictPolicy: "ask",
     checkUpdates: true,
+    maxExclusoes: 500,
   };
 
   private paused = false;
