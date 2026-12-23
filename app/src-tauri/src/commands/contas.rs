@@ -785,7 +785,7 @@ pub async fn account_usage(
             }
         }
         state.rclone.ensure().await?;
-        usages.push(consultar_cota(&state, &account).await);
+        usages.push(consultar_cota(&state, &account, true).await);
     }
 
     Ok(usages)
@@ -802,8 +802,8 @@ async fn cota_guardada_valida(state: &AppState, account: &str) -> Option<Account
 
 /// Consulta a cota no provedor e guarda o resultado. Na falha, devolve o último
 /// número lido (marcado como desatualizado) ou só o erro.
-async fn consultar_cota(state: &AppState, account: &Account) -> AccountUsage {
-    match ler_cota(state, &account.name).await {
+async fn consultar_cota(state: &AppState, account: &Account, pode_religar: bool) -> AccountUsage {
+    match ler_cota(state, &account.name, pode_religar).await {
         Ok((total, used, free)) => {
             let usage = AccountUsage {
                 account: account.name.clone(),
@@ -857,11 +857,11 @@ async fn consultar_cota(state: &AppState, account: &Account) -> AccountUsage {
 }
 
 /// Cota para o aviso do monitor: a guardada, se recente; senão, uma consulta.
-/// Quem chama garante que o motor já está ligado.
+/// Nunca liga o motor: parado (atualização, troca de proxy), vira erro na leitura.
 pub(crate) async fn cota_para_aviso(state: &AppState, account: &Account) -> AccountUsage {
     match cota_guardada_valida(state, &account.name).await {
         Some(guardada) => guardada,
-        None => consultar_cota(state, account).await,
+        None => consultar_cota(state, account, false).await,
     }
 }
 
@@ -869,9 +869,12 @@ pub(crate) async fn cota_para_aviso(state: &AppState, account: &Account) -> Acco
 ///
 /// A primeira tentativa pode falhar porque o daemon acabou de subir ou porque o
 /// provedor respondeu 403/limite — em ambos os casos repetir resolve.
+/// `pode_religar` deixa a segunda chance subir o motor que caiu no meio; o que
+/// roda em segundo plano passa `false`.
 pub(super) async fn ler_cota(
     state: &AppState,
     account: &str,
+    pode_religar: bool,
 ) -> AppResult<(Option<u64>, Option<u64>, Option<u64>)> {
     let parametros = json!({ "fs": format!("{account}:") });
     let mut ultimo = None;
@@ -896,7 +899,9 @@ pub(super) async fn ler_cota(
                 ultimo = Some(error);
                 if tentativa == 0 {
                     // Daemon caído no meio do caminho: sobe de novo antes de repetir.
-                    let _ = state.rclone.ensure().await;
+                    if pode_religar {
+                        let _ = state.rclone.ensure().await;
+                    }
                     sleep(Duration::from_millis(700)).await;
                 }
             }

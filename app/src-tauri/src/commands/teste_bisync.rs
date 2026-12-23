@@ -2067,3 +2067,33 @@ async fn espera_na_fila_respeita_pausa_e_pasta_desativada() {
     );
     let _ = fs::remove_dir_all(&raiz);
 }
+
+/// A conferência de cota do monitor roda em segundo plano: se o motor parou
+/// (atualização, troca de proxy), ela não pode religá-lo.
+#[tokio::test]
+async fn cota_para_aviso_nao_religa_o_motor_parado() {
+    if !achar_rclone() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "rclone não encontrado no CI"
+        );
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("brisasync-cota-parado-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("pasta temporária");
+    let state = crate::state::AppState::load(dir.clone());
+    let conta = crate::models::Account {
+        name: "parada".to_string(),
+        provider: "drive".to_string(),
+        label: "Google Drive".to_string(),
+        client_origem: "rclone".to_string(),
+    };
+
+    let leitura = crate::commands::cota_para_aviso(&state, &conta).await;
+    let religou = state.rclone.is_running().await;
+    state.rclone.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert!(leitura.error.is_some());
+    assert!(!religou, "a conferência religou o motor");
+}

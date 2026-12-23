@@ -27,6 +27,15 @@ describe("Visão geral: nuvem quase cheia", () => {
     expect(container.querySelector(".progress")).toHaveClass(nivel);
   });
 
+  it.each([
+    [917, "91% usado"],
+    [896, "89% usado"],
+  ])("arredonda para baixo, como a notificação (%i de 1000)", (used, texto) => {
+    const lido = { ...item("normal", used), total: 1000 };
+    render(<CotaDaConta item={lido} onRefresh={vi.fn()} />);
+    expect(screen.getByText(texto)).toBeInTheDocument();
+  });
+
   it("com folga não mostra aviso", () => {
     const { container } = render(<CotaDaConta item={item("normal", 50)} onRefresh={vi.fn()} />);
     expect(screen.queryByText(/cheia/)).not.toBeInTheDocument();

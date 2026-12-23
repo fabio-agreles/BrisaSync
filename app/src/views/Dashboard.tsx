@@ -601,8 +601,9 @@ function fracao(percent: number): CSSProperties {
 
 export function CotaDaConta({ item, onRefresh }: { item: AccountUsage; onRefresh: () => void }) {
   const t = useT();
+  // Para baixo, como na notificação; multiplica antes para não perder 1% na divisão.
   const percent =
-    item.total && item.used ? Math.min(100, Math.round((item.used / item.total) * 100)) : 0;
+    item.total && item.used ? Math.min(100, Math.floor((item.used * 100) / item.total)) : 0;
   const temNumeros = item.total !== null && item.used !== null;
   // Cota ilimitada (Nextcloud, Workspace): o provedor informa o usado, mas não o total.
   const soUsado = item.total === null && item.used !== null;

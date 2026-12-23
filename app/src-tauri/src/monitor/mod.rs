@@ -196,6 +196,17 @@ async fn manutencao_diaria(app: &AppHandle, state: &AppState) {
     }
 }
 
+/// Espera mínima para repetir uma conferência que não leu conta nenhuma.
+const ESPERA_SEM_CONFERENCIA_MS: u64 = 15 * 60 * 1000;
+
+/// A conferência não leu conta nenhuma: ela volta a vencer depois da espera
+/// mínima, em vez de só no próximo intervalo de 6 h.
+fn devolver_vaga(trava: &std::sync::Mutex<Option<u64>>, agora_ms: u64) {
+    if let Ok(mut ultima) = trava.lock() {
+        *ultima = Some(agora_ms.saturating_sub(cota::INTERVALO_MS - ESPERA_SEM_CONFERENCIA_MS));
+    }
+}
+
 static ULTIMA_CONFERENCIA_DE_COTA: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
 
 /// A cada 6 h, avisa das contas com a nuvem quase cheia. Só com o motor já
@@ -207,29 +218,36 @@ async fn conferir_cotas_periodicamente(app: &AppHandle, state: &AppState) {
         return;
     }
     let app = app.clone();
-    tauri::async_runtime::spawn(async move { conferir_cotas(&app).await });
+    tauri::async_runtime::spawn(async move {
+        if !conferir_cotas(&app).await {
+            devolver_vaga(&ULTIMA_CONFERENCIA_DE_COTA, now_ms());
+        }
+    });
 }
 
-async fn conferir_cotas(app: &AppHandle) {
+/// `false` quando nenhuma conta foi lida (lista indisponível, manutenção, rede).
+async fn conferir_cotas(app: &AppHandle) -> bool {
     let state = app.state::<AppState>();
     let contas = match crate::commands::list_accounts_inner(&state).await {
         Ok(contas) => contas,
         Err(erro) => {
             eprintln!("cota: não foi possível listar as contas: {erro}");
-            return;
+            return false;
         }
     };
     let nomes: Vec<&str> = contas.iter().map(|conta| conta.name.as_str()).collect();
     state.manter_niveis_de_cota(&nomes).await;
+    let mut conferiu = false;
     for conta in &contas {
         // A consulta não pode religar um motor parado de propósito.
         if state.saindo.load(Ordering::SeqCst)
             || state.em_manutencao.load(Ordering::SeqCst)
             || !state.rclone.is_running().await
         {
-            return;
+            break;
         }
         let leitura = crate::commands::cota_para_aviso(&state, conta).await;
+        conferiu |= leitura.error.is_none();
         let Some((nivel, pct)) = state.anotar_cota(&leitura).await else {
             continue;
         };
@@ -254,6 +272,7 @@ async fn conferir_cotas(app: &AppHandle) {
         }
         let _ = app.emit("sync://changed", serde_json::json!({ "concluidas": 0 }));
     }
+    conferiu
 }
 
 fn detalhe_da_cota(conta: &str, nivel: Nivel, pct: u64) -> String {
@@ -1266,6 +1285,21 @@ mod tests {
         assert!(ha_erro_visivel(std::slice::from_ref(&p)));
         p.enabled = false;
         assert!(!ha_erro_visivel(&[p]));
+    }
+
+    #[test]
+    fn conferencia_sem_resultado_devolve_a_vaga_com_espera_minima() {
+        use super::{devolver_vaga, reservar_a_cada};
+        let intervalo = crate::cota::INTERVALO_MS;
+        let espera = 15 * 60 * 1000;
+        let trava = std::sync::Mutex::new(None);
+        let inicio = 10 * intervalo;
+        assert!(reservar_a_cada(&trava, inicio, intervalo));
+
+        devolver_vaga(&trava, inicio);
+
+        assert!(!reservar_a_cada(&trava, inicio + espera - 1, intervalo));
+        assert!(reservar_a_cada(&trava, inicio + espera, intervalo));
     }
 
     #[test]
