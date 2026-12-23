@@ -598,3 +598,48 @@ async fn previa_depois_da_atualizacao_usa_a_base_da_rodada() {
     assert!(walk(&p.raiz.join("dados/lixeira")).is_empty());
     p.encerrar().await;
 }
+
+/// Queda, prévia aberta e só então a restauração: olhar a prévia não pode gastar a
+/// cópia, nem mudar o que a rodada vai fazer.
+#[tokio::test]
+async fn previa_antes_de_restaurar_nao_apaga_o_restaurado() {
+    let Some(mut p) =
+        PastaDaFila::preparar_na_conta("previarest", 1000, conta_com_nome_proprio).await
+    else {
+        return;
+    };
+    p.state.settings.lock().await.max_exclusoes = 0;
+    for n in 0..300 {
+        fs::remove_file(p.nuvem.join(format!("a{n}.txt"))).unwrap();
+    }
+    super::start_profile_with(&p.state, "p", false, false, true)
+        .await
+        .expect("rodada");
+    let lixeira = p.raiz.join("dados/lixeira");
+    for _ in 0..2000 {
+        if walk(&lixeira).len() == 300 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    reabrir(&mut p).await;
+    for _ in 0..2 {
+        super::previa::prever(&p.state, "p").await.expect("prévia");
+        assert!(tem_copia(&p));
+    }
+    for item in walk(&lixeira) {
+        let id = item.strip_prefix(&lixeira).unwrap().to_string_lossy();
+        let destino = p.local.to_string_lossy().into_owned();
+        super::files::restaurar_item(&p.state, id.into_owned(), destino)
+            .await
+            .expect("restaurar");
+    }
+    let previa = super::previa::prever(&p.state, "p").await.expect("prévia");
+    assert_eq!(previa.apagar_aqui.quantos, 0);
+    assert_eq!(previa.enviar.quantos, 300);
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    assert_eq!(nomes(&p.local).len(), 1000);
+    assert_eq!(nomes(&p.local), nomes(&p.nuvem));
+    assert!(!tem_copia(&p));
+    p.encerrar().await;
+}
