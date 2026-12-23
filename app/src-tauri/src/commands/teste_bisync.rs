@@ -2655,3 +2655,24 @@ async fn desligar_o_automatico_tira_da_fila_so_as_automaticas() {
     drop(vez);
     p.encerrar().await;
 }
+
+/// Pasta só na fila não está sincronizando: a lixeira dela é esvaziada.
+#[tokio::test]
+async fn esvaziar_a_lixeira_nao_pula_pasta_so_na_fila() {
+    let raiz = pasta_temporaria("lixeirafila");
+    let state = crate::state::AppState::load(raiz.join("dados"));
+    for id in ["espera", "prepara", "roda"] {
+        escrever(&state.dir.join("lixeira").join(id), "velho.txt", "x");
+    }
+    let _lugar = state.entrar_na_fila("espera");
+    assert!(state.begin_start("prepara").await);
+    state.jobs.lock().await.insert(1, registro_falso("roda"));
+    let erro = super::files::esvaziar_lixeira_local(&state)
+        .await
+        .unwrap_err();
+    assert_eq!(erro.code.as_deref(), Some("pasta_sincronizando"));
+    let ficou = |id: &str| state.dir.join("lixeira").join(id).exists();
+    assert!(!ficou("espera"));
+    assert!(ficou("prepara") && ficou("roda"));
+    let _ = fs::remove_dir_all(&raiz);
+}

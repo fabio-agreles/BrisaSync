@@ -310,3 +310,39 @@ describe("Folders: subpastas acessíveis", () => {
     expect(screen.getByRole("button", { name: "Abrir Fotos" })).toBeInTheDocument();
   });
 });
+
+describe("Folders: selo na fila", () => {
+  const pasta = (id: string, remotePath: string): Profile => ({
+    ...base,
+    id,
+    remotePath,
+    lastError: null,
+    lastSync: 1,
+  });
+  const dica = (rodando: string[]) => {
+    const { unmount } = render(
+      <Folders
+        profiles={[pasta("p1", "Documentos"), pasta("p2", "Fotos"), pasta("p3", "")]}
+        accounts={[]}
+        onAddFolder={() => {}}
+        onUpdate={async () => true}
+        onDelete={() => {}}
+        onSync={() => {}}
+        runningProfiles={rodando}
+        queuedProfiles={["p1"]}
+        notify={() => {}}
+      />,
+    );
+    const texto = screen.getByText("na fila").getAttribute("title");
+    unmount();
+    return texto;
+  };
+
+  it("a dica diz qual pasta está na frente", () => {
+    expect(dica(["p2"])).toBe("Começa quando a outra pasta terminar: Fotos.");
+    // Raiz da conta: vale o nome da conta. Mais de uma: todas.
+    expect(dica(["p2", "p3"])).toBe("Sincronizando agora: Fotos, pessoal.");
+    // Sem saber qual (entre uma rodada e outra), o texto de sempre.
+    expect(dica([])).toBe("Começa quando a outra pasta terminar.");
+  });
+});

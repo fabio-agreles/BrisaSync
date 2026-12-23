@@ -509,6 +509,8 @@ const EN: Record<string, string> = {
   "sincronizando": "syncing",
   "na fila": "queued",
   "Começa quando a outra pasta terminar.": "Starts when the other folder finishes.",
+  "Começa quando a outra pasta terminar: {pasta}.": "Starts when the other folder finishes: {pasta}.",
+  "Sincronizando agora: {pastas}.": "Syncing now: {pastas}.",
   "Na fila: começa quando a outra pasta terminar.": "Queued: starts when the other folder finishes.",
   "em dia · {tempo}": "up to date · {tempo}",
   "Abrir pasta local": "Open local folder",

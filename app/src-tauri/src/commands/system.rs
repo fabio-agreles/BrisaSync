@@ -1171,6 +1171,13 @@ async fn parar_tudo_para_atualizar(
     Ok(anterior)
 }
 
+/// A atualização não foi adiante, com a pausa anterior já devolvida: as rodadas
+/// que ela parou ou tirou da fila voltam agora, em vez de no próximo intervalo.
+/// Não faz nada se o app estava pausado ou está fechando.
+fn retomar_o_que_parou(app: &AppHandle, state: &AppState) {
+    super::disparar_retomada(app, state);
+}
+
 /// Endereço do proxy de Ajustes como `Url` para o updater; sem esquema vale
 /// `http://`, como no resto do app. Vazio ou ilegível = sem proxy próprio.
 fn url_do_proxy(proxy: &str) -> Option<tauri::Url> {
@@ -1274,9 +1281,12 @@ pub async fn install_update(
                 // Para as rodadas antes de baixar e instalar: o instalador
                 // substitui o app, e um bisync no meio deixaria trava e listas
                 // pela metade.
-                let anterior = parar_tudo_para_atualizar(&state, false).await?;
+                let anterior = parar_tudo_para_atualizar(&state, false)
+                    .await
+                    .inspect_err(|_| retomar_o_que_parou(&app, &state))?;
                 let falha = |anterior: &PausaAnterior, erro| {
                     anterior.restaurar(&state);
+                    retomar_o_que_parou(&app, &state);
                     AppError::new(crate::idioma::escolhe(
                         format!("falha ao instalar atualização: {erro}"),
                         format!("failed to install the update: {erro}"),
@@ -1376,11 +1386,14 @@ pub async fn install_update(
     #[cfg(target_os = "windows")]
     {
         // O instalador fecha o app: as rodadas param antes, não no meio.
-        let anterior = parar_tudo_para_atualizar(&state, false).await?;
+        let anterior = parar_tudo_para_atualizar(&state, false)
+            .await
+            .inspect_err(|_| retomar_o_que_parou(&app, &state))?;
         // O rclone.exe preso na pasta de instalação impediria o NSIS de sobrescrevê-lo.
         state.rclone.stop_gracioso(Duration::from_secs(5)).await;
         std::process::Command::new(&dest).spawn().map_err(|erro| {
             anterior.restaurar(&state);
+            retomar_o_que_parou(&app, &state);
             AppError::new(crate::idioma::escolhe(
                 format!("não foi possível abrir o instalador: {erro}"),
                 format!("could not open the installer: {erro}"),

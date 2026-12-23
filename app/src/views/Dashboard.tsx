@@ -4,7 +4,7 @@ import { MenuAcoes } from "../components/MenuAcoes";
 import { Modal } from "../components/Modal";
 import { resumoTexto } from "../lib/files";
 import { clock, formatBytes, formatEta, formatSpeed, relativeTime } from "../lib/format";
-import { estadoDaPasta, estadoGeral, textoDePastasComErro } from "../lib/estadoDaPasta";
+import { dicaDaFila, estadoDaPasta, estadoGeral, textoDePastasComErro } from "../lib/estadoDaPasta";
 import { useT } from "../lib/i18n";
 import type { Account, AccountUsage, ActivityEntry, Profile, Snapshot } from "../lib/types";
 
@@ -509,6 +509,7 @@ export function Dashboard({
                           snapshot.runningProfiles,
                           snapshot.queuedProfiles,
                         )}
+                        dicaNaFila={dicaDaFila(profiles, snapshot.runningProfiles, t)}
                       />
                       <button
                         className="tiny-btn"
@@ -651,14 +652,20 @@ export function CotaDaConta({ item, onRefresh }: { item: AccountUsage; onRefresh
   );
 }
 
-function SeloDaPasta({ estado }: { estado: ReturnType<typeof estadoDaPasta> }) {
+function SeloDaPasta({
+  estado,
+  dicaNaFila,
+}: {
+  estado: ReturnType<typeof estadoDaPasta>;
+  dicaNaFila: string;
+}) {
   const t = useT();
   switch (estado) {
     case "sincronizando":
       return <span className="badge info">{t("sincronizando")}</span>;
     case "naFila":
       return (
-        <span className="badge muted" title={t("Começa quando a outra pasta terminar.")}>
+        <span className="badge muted" title={dicaNaFila}>
           {t("na fila")}
         </span>
       );

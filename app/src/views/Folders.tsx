@@ -6,6 +6,7 @@ import { api, errorMessage } from "../lib/bridge";
 import { joinPath, relativeTime } from "../lib/format";
 import {
   barradaPorTodasAsMudancas,
+  dicaDaFila,
   esperaRessincronizar,
   estadoDaPasta,
 } from "../lib/estadoDaPasta";
@@ -183,7 +184,7 @@ export function Folders({
                 {estadoDaPasta(profile, runningProfiles) === "sincronizando" ? (
                   <span className="badge info">{t("sincronizando")}</span>
                 ) : estadoDaPasta(profile, runningProfiles, queuedProfiles) === "naFila" ? (
-                  <span className="badge muted" title={t("Começa quando a outra pasta terminar.")}>
+                  <span className="badge muted" title={dicaDaFila(profiles, runningProfiles, t)}>
                     {t("na fila")}
                   </span>
                 ) : profile.lastError ? (

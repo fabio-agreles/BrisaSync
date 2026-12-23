@@ -39,6 +39,22 @@ export function estadoDaPasta(
   return "emDia";
 }
 
+/** A dica do selo "na fila": qual pasta está sincronizando na frente. */
+export function dicaDaFila(
+  profiles: readonly Profile[],
+  emAndamento: readonly string[] | undefined,
+  tr: (texto: string, valores?: Record<string, string | number>) => string,
+): string {
+  const nomes = profiles
+    .filter((profile) => emAndamento?.includes(profile.id))
+    .map((profile) => profile.remotePath || profile.account);
+  if (nomes.length === 0) return tr("Começa quando a outra pasta terminar.");
+  if (nomes.length === 1) {
+    return tr("Começa quando a outra pasta terminar: {pasta}.", { pasta: nomes[0] });
+  }
+  return tr("Sincronizando agora: {pastas}.", { pastas: nomes.join(", ") });
+}
+
 /**
  * Uma rodada falhou e o rclone exigiu `--resync`: a pasta espera o usuário
  * confirmar, porque o resync junta os dois lados e traria de volta o que foi

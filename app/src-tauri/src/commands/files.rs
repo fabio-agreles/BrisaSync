@@ -2270,8 +2270,13 @@ fn erro_esvaziar_lixeira(erro: &std::io::Error) -> AppError {
 
 #[tauri::command]
 pub async fn empty_trash(state: State<'_, AppState>) -> AppResult<()> {
+    esvaziar_lixeira_local(&state).await
+}
+
+pub(super) async fn esvaziar_lixeira_local(state: &AppState) -> AppResult<()> {
     let _guarda = state.lixeira_trava.lock().await;
-    let ocupadas = state.pastas_em_andamento().await;
+    // Quem só espera a vez na fila ainda não usa a lixeira.
+    let ocupadas = state.pastas_rodando().await;
     let dir = state.dir.clone();
     let pulou = em_segundo_plano(move || {
         let resultado = esvaziar_lixeira_em(&dir.join("lixeira"), &ocupadas);
