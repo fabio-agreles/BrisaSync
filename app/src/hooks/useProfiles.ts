@@ -34,8 +34,11 @@ export function useProfiles(
           "ok",
         );
       } catch (cause) {
-        // Pasta já sincronizando: nada falhou, só não há o que iniciar.
-        notify(errorMessage(cause), errorCode(cause) === "pasta_sincronizando" ? "info" : "error");
+        // Pasta já sincronizando, ou outra na vez de uma confirmação: nada
+        // falhou, só não dá para iniciar agora.
+        const codigo = errorCode(cause);
+        const soEsperar = codigo === "pasta_sincronizando" || codigo === "confirmar_depois";
+        notify(errorMessage(cause), soEsperar ? "info" : "error");
       }
     },
     [notify, setSnapshot],

@@ -1447,7 +1447,7 @@ async fn rodada_real_comeca_registrada_e_com_o_grupo_da_rodada() {
         .lock()
         .await
         .push(perfil_real("p-fluxo", &conta, &local));
-    super::start_profile_inner(&state, "p-fluxo", false, false, false)
+    super::start_profile_with(&state, "p-fluxo", false, false, false)
         .await
         .expect("rodada");
 
@@ -1641,7 +1641,7 @@ async fn rodada_concluida_nao_deixa_estatisticas_no_daemon() {
         .lock()
         .await
         .push(perfil_real("p-stats", &conta, &local));
-    super::start_profile_inner(&state, "p-stats", false, false, false)
+    super::start_profile_with(&state, "p-stats", false, false, false)
         .await
         .expect("rodada");
     let ids = state.running_job_ids().await;
@@ -1902,7 +1902,7 @@ async fn lixeira_da_nuvem_mede_e_esvazia_sem_tocar_na_pasta_em_rodada() {
 /// Uma rodada pelo caminho do app, do pedido à gravação na pasta. Devolve o
 /// erro que o rclone deu (vazio = sucesso).
 async fn rodada_do_app(state: &crate::state::AppState, id: &str, confirmar: bool) -> String {
-    super::start_profile_inner(state, id, false, confirmar, true)
+    super::start_profile_with(state, id, false, confirmar, true)
         .await
         .expect("rodada");
     for _ in 0..600 {
@@ -2245,4 +2245,358 @@ async fn cota_para_aviso_nao_religa_o_motor_parado() {
 
     assert!(leitura.error.is_some());
     assert!(!religou, "a conferência religou o motor");
+}
+
+/// Registro de uma tarefa que não existe no daemon: ocupa a vez no teste.
+fn registro_falso(id: &str) -> crate::state::JobRecord {
+    crate::state::JobRecord {
+        profile_id: id.into(),
+        profile_name: id.into(),
+        started_at: 0,
+        resync: false,
+        done: false,
+        misses: 0,
+        manual: false,
+        filtros: String::new(),
+        escritas_locais: None,
+        alvo: (String::new(), String::new()),
+        parada_pedida: false,
+        geracao: 0,
+    }
+}
+
+async fn esperar_entrar_na_fila(state: &crate::state::AppState, id: &str) {
+    for _ in 0..500 {
+        if state.esperando_na_fila(id) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("{id} não entrou na fila");
+}
+
+/// Pasta `p` real, já sincronizada, com `n` arquivos (`a0.txt`…) dos dois lados.
+struct PastaDaFila {
+    raiz: PathBuf,
+    nuvem: PathBuf,
+    local: PathBuf,
+    state: crate::state::AppState,
+    _limpeza: LimpezaDoCache,
+}
+
+impl PastaDaFila {
+    /// `None` = sem rclone nesta máquina: o teste é pulado.
+    async fn preparar(nome: &str, n: usize) -> Option<Self> {
+        if !achar_rclone() {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "rclone não encontrado no CI"
+            );
+            eprintln!("rclone não encontrado: teste pulado");
+            return None;
+        }
+        let raiz = pasta_temporaria(nome);
+        let (base, local) = (raiz.join("base"), raiz.join("local"));
+        let nuvem = base.join("nuvem");
+        for i in 0..n {
+            escrever(&nuvem, &format!("a{i}.txt"), "x");
+        }
+        fs::create_dir_all(&local).unwrap();
+        let conta = conta_de_teste(nome, &base);
+        let state = crate::state::AppState::load(raiz.join("dados"));
+        let limpeza = LimpezaDoCache::preparar(&state, &raiz).await;
+        state.settings.lock().await.max_exclusoes = 100;
+        let mut perfil = perfil_real("p", &conta, &local);
+        perfil.resync_needed = true;
+        perfil.last_sync = None;
+        state.profiles.lock().await.push(perfil);
+        assert_eq!(rodada_do_app(&state, "p", false).await, "");
+        Some(Self {
+            raiz,
+            nuvem,
+            local,
+            state,
+            _limpeza: limpeza,
+        })
+    }
+
+    fn apagar_do_computador(&self, faixa: std::ops::Range<usize>) {
+        for i in faixa {
+            fs::remove_file(self.local.join(format!("a{i}.txt"))).unwrap();
+        }
+    }
+
+    fn na_nuvem(&self) -> usize {
+        walk(&self.nuvem).len()
+    }
+
+    async fn bloqueada(&self) -> bool {
+        self.state.profiles.lock().await[0].deletes_blocked
+    }
+
+    async fn encerrar(self) {
+        self.state.rclone.stop().await;
+        let _ = fs::remove_dir_all(&self.raiz);
+    }
+}
+
+/// Confirmar vale para o que o usuário viu, não para o que sumir enquanto outra
+/// pasta sincroniza: em vez de esperar a vez, é recusada na hora.
+#[tokio::test]
+async fn confirmacao_de_exclusoes_nao_espera_na_fila() {
+    let Some(p) = PastaDaFila::preparar("confirma", 1000).await else {
+        return;
+    };
+    p.apagar_do_computador(0..150);
+    assert_eq!(
+        rodada_do_app(&p.state, "p", false).await,
+        "too many deletes"
+    );
+
+    // Outra pasta rodando, e depois outra só com a vez (ainda preparando).
+    p.state
+        .jobs
+        .lock()
+        .await
+        .insert(999_999, registro_falso("outra"));
+    let recusa =
+        |r: crate::error::AppResult<_>| r.map(|_: crate::models::Snapshot| ()).unwrap_err();
+    let confirmar = || {
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            super::start_profile_confirmando_exclusoes(&p.state, "p"),
+        )
+    };
+    let erro = recusa(confirmar().await.expect("a confirmação ficou esperando"));
+    assert_eq!(erro.code.as_deref(), Some("confirmar_depois"));
+    p.state.jobs.lock().await.remove(&999_999);
+    let vez = p.state.vez_da_rodada.lock().await;
+    let erro = recusa(confirmar().await.expect("a confirmação ficou esperando"));
+    assert_eq!(erro.code.as_deref(), Some("confirmar_depois"));
+    drop(vez);
+
+    // Nada mudou: continua barrada, livre, e com o erro à vista.
+    assert!(p.bloqueada().await);
+    assert!(p.state.profiles.lock().await[0].last_error.is_some());
+    assert!(p.state.pastas_em_andamento().await.is_empty());
+    assert_eq!(p.na_nuvem(), 1000);
+    assert!(!super::sincronia::falha_manual_conta(&erro, false));
+
+    // Com a vez livre, confirma como antes.
+    assert_eq!(rodada_do_app(&p.state, "p", true).await, "");
+    assert_eq!(p.na_nuvem(), 850);
+    p.encerrar().await;
+}
+
+/// Outra pasta tomou a vez enquanto a confirmada se preparava: também recusa,
+/// em vez de passar a esperar.
+#[tokio::test]
+async fn confirmacao_recusa_se_perder_a_vez_no_preparo() {
+    let Some(p) = PastaDaFila::preparar("confirmaperde", 300).await else {
+        return;
+    };
+    let tomar = async {
+        while p.state.pastas_em_andamento().await.is_empty() {
+            tokio::task::yield_now().await;
+        }
+        let vez = p
+            .state
+            .vez_da_rodada
+            .try_lock()
+            .expect("o preparo prende a vez");
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        drop(vez);
+    };
+    let (r, ()) = tokio::join!(
+        super::start_profile_confirmando_exclusoes(&p.state, "p"),
+        tomar
+    );
+    assert_eq!(r.unwrap_err().code.as_deref(), Some("confirmar_depois"));
+    assert!(p.state.pending_jobs().await.is_empty());
+    assert!(p.state.pastas_em_andamento().await.is_empty());
+    p.encerrar().await;
+}
+
+/// A conferência dos lados pode levar minutos: feita fora da vez, não impede a
+/// rodada das outras pastas.
+#[tokio::test]
+async fn preparo_nao_prende_a_vez() {
+    let Some(p) = PastaDaFila::preparar("preparolivre", 300).await else {
+        return;
+    };
+    let olhar = async {
+        while p.state.pastas_em_andamento().await.is_empty() {
+            tokio::task::yield_now().await;
+        }
+        p.state.vez_da_rodada.try_lock().is_ok()
+    };
+    let (r, livre) = tokio::join!(super::start_profile_auto(&p.state, "p"), olhar);
+    r.expect("rodada");
+    assert!(livre, "a preparação segurou a vez");
+    p.encerrar().await;
+}
+
+/// Quem espera percebe a pausa e a desativação mesmo com a vez nas mãos de
+/// outra pasta.
+#[tokio::test]
+async fn espera_confere_pausa_e_pasta_com_a_vez_ocupada() {
+    let Some(p) = PastaDaFila::preparar("vezocupada", 5).await else {
+        return;
+    };
+    let vez = p.state.vez_da_rodada.lock().await;
+    for (pausar, codigo) in [
+        (true, super::sincronia::PAUSADA),
+        (false, super::sincronia::PASTA_ALTERADA),
+    ] {
+        let mudar = async {
+            esperar_entrar_na_fila(&p.state, "p").await;
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            assert!(p.state.esperando_na_fila("p"));
+            if pausar {
+                p.state
+                    .paused
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            } else {
+                p.state.profiles.lock().await[0].enabled = false;
+            }
+        };
+        let pedido = tokio::time::timeout(
+            Duration::from_secs(4),
+            super::start_profile_auto(&p.state, "p"),
+        );
+        let (r, ()) = tokio::join!(pedido, mudar);
+        let erro = r.expect("continuou na fila").unwrap_err();
+        assert_eq!(erro.code.as_deref(), Some(codigo));
+        assert!(p.state.pastas_em_andamento().await.is_empty());
+        p.state
+            .paused
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+    drop(vez);
+    p.encerrar().await;
+}
+
+/// A conferência envelhece na fila: se a pasta local esvaziou enquanto outra
+/// rodava, ela é refeita e a rodada não começa.
+#[tokio::test]
+async fn espera_longa_refaz_a_conferencia_dos_lados() {
+    let Some(p) = PastaDaFila::preparar("esperalonga", 5).await else {
+        return;
+    };
+    let vez = p.state.vez_da_rodada.lock().await;
+    let esvaziar = async {
+        esperar_entrar_na_fila(&p.state, "p").await;
+        // Já conferida, esperando a vez.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        p.apagar_do_computador(0..5);
+        // Passa da validade do preparo (curta nos testes).
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        drop(vez);
+    };
+    let (r, ()) = tokio::join!(super::start_profile_auto(&p.state, "p"), esvaziar);
+    let erro = r.map(|_| ()).unwrap_err();
+    assert!(erro.code.is_none(), "{erro:?}");
+    assert!(p.state.pending_jobs().await.is_empty());
+    assert!(p.state.pastas_em_andamento().await.is_empty());
+    assert_eq!(p.na_nuvem(), 5);
+    p.encerrar().await;
+}
+
+/// O que mudou nos Ajustes ou na pasta durante a espera vale na rodada: o
+/// preparo antigo é descartado.
+#[tokio::test]
+async fn mudanca_durante_a_espera_refaz_o_preparo() {
+    let Some(p) = PastaDaFila::preparar("mudanaespera", 5).await else {
+        return;
+    };
+    let vez = p.state.vez_da_rodada.lock().await;
+    let mudar = async {
+        esperar_entrar_na_fila(&p.state, "p").await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        p.state
+            .settings
+            .lock()
+            .await
+            .ignore_rules
+            .push("*.iso".into());
+        p.state.profiles.lock().await[0].excluded_folders = vec!["Fora".into()];
+        drop(vez);
+    };
+    let (r, ()) = tokio::join!(super::start_profile_auto(&p.state, "p"), mudar);
+    r.expect("rodada");
+    let (_, registro) = p.state.pending_jobs().await[0].clone();
+    assert!(registro.filtros.contains("- *.iso"), "{}", registro.filtros);
+    assert!(
+        registro.filtros.contains("- /Fora/**"),
+        "{}",
+        registro.filtros
+    );
+    p.encerrar().await;
+}
+
+/// A pasta que espera a confirmação de ressincronizar responde na hora, sem
+/// entrar na fila para falhar em silêncio depois.
+#[tokio::test]
+async fn ressincronizar_pendente_responde_sem_esperar_a_fila() {
+    let raiz = pasta_temporaria("pendente");
+    let state = crate::state::AppState::load(raiz.join("dados"));
+    let mut perfil = perfil_real("p", "conta", &raiz);
+    perfil.resync_needed = true;
+    perfil.last_error_code = Some(crate::models::CODIGO_RESSINCRONIZAR.into());
+    assert!(perfil.espera_ressincronizar());
+    state.profiles.lock().await.push(perfil);
+    state.jobs.lock().await.insert(1, registro_falso("outra"));
+    let r = tokio::time::timeout(
+        Duration::from_millis(250),
+        super::start_profile(&state, "p", false),
+    )
+    .await
+    .expect("ficou na fila");
+    assert_eq!(
+        r.unwrap_err().code.as_deref(),
+        Some(super::sincronia::RESSINCRONIZAR_PENDENTE)
+    );
+    assert_eq!(state.pastas_em_andamento().await, vec!["outra"]);
+    let _ = fs::remove_dir_all(&raiz);
+}
+
+/// Desligar a sincronização automática tira da fila as rodadas automáticas; a
+/// pedida à mão continua, e a automática pedida já com ela desligada (depois de
+/// um envio, por exemplo) também.
+#[tokio::test]
+async fn desligar_o_automatico_tira_da_fila_so_as_automaticas() {
+    let Some(p) = PastaDaFila::preparar("semauto", 5).await else {
+        return;
+    };
+    let vez = p.state.vez_da_rodada.lock().await;
+    for (manual, ligada_no_pedido, sai) in [
+        (false, true, true),
+        (true, true, false),
+        (false, false, false),
+    ] {
+        p.state.settings.lock().await.auto_sync = ligada_no_pedido;
+        let desligar = async {
+            esperar_entrar_na_fila(&p.state, "p").await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            p.state.settings.lock().await.auto_sync = false;
+        };
+        let pedido = tokio::time::timeout(
+            Duration::from_secs(2),
+            super::start_profile_with(&p.state, "p", false, false, manual),
+        );
+        let (r, ()) = tokio::join!(pedido, desligar);
+        match r {
+            Ok(r) => {
+                assert!(sai, "manual={manual} ligada={ligada_no_pedido}");
+                let erro = r.unwrap_err();
+                assert_eq!(erro.code.as_deref(), Some("automatico_desligado"));
+                // Nem erro na pasta, nem aviso.
+                assert!(!super::falha_de_retomada(&erro, false));
+            }
+            Err(_) => assert!(!sai, "a rodada automática continuou na fila"),
+        }
+        assert!(p.state.pastas_em_andamento().await.is_empty());
+    }
+    drop(vez);
+    p.encerrar().await;
 }

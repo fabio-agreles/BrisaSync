@@ -1108,8 +1108,8 @@ async fn supervise<W: Watcher + ?Sized>(
             avisar_falha_de_watch(state, &falha).await;
         }
     }
-    // Em preparação (listagem, conferência dos lados) conta como ocupada: a
-    // preparação de uma pasta roda à parte e não segura as outras.
+    // Em preparação (listagem, conferência dos lados) ou na fila conta como
+    // ocupada. A preparação roda à parte, antes da vez, e não segura as outras.
     let ocupadas: HashSet<String> = state.pastas_em_andamento().await.into_iter().collect();
 
     let interval = Duration::from_secs(settings.sync_interval_min.max(1) * 60);
@@ -1224,12 +1224,21 @@ async fn iniciar_automatica(
 
 /// Falha de preparação que devolve as marcas e vira erro na pasta. Pausa
 /// (inclusive manutenção), pasta alterada e pasta já ocupada não: quem as
-/// causou dispara a pasta de novo.
+/// causou dispara a pasta de novo. Automático desligado também não: religado,
+/// o intervalo pede a rodada.
 fn deve_restaurar(error: &crate::error::AppError) -> bool {
-    use crate::commands::{PASTA_ALTERADA, PASTA_SINCRONIZANDO, PAUSADA, RESSINCRONIZAR_PENDENTE};
+    use crate::commands::{
+        AUTOMATICO_DESLIGADO, PASTA_ALTERADA, PASTA_SINCRONIZANDO, PAUSADA, RESSINCRONIZAR_PENDENTE,
+    };
     !matches!(
         error.code.as_deref(),
-        Some(PAUSADA | PASTA_ALTERADA | PASTA_SINCRONIZANDO | RESSINCRONIZAR_PENDENTE)
+        Some(
+            PAUSADA
+                | PASTA_ALTERADA
+                | PASTA_SINCRONIZANDO
+                | RESSINCRONIZAR_PENDENTE
+                | AUTOMATICO_DESLIGADO
+        )
     )
 }
 
@@ -2030,10 +2039,14 @@ mod tests {
 
     #[test]
     fn deve_restaurar_so_falha_antes_do_registro() {
-        use crate::commands::{PASTA_ALTERADA, PASTA_SINCRONIZANDO, PAUSADA};
+        use crate::commands::{AUTOMATICO_DESLIGADO, PASTA_ALTERADA, PASTA_SINCRONIZANDO, PAUSADA};
         use crate::error::AppError;
         assert!(!deve_restaurar(&AppError::com_codigo(PAUSADA, "x")));
         assert!(!deve_restaurar(&AppError::com_codigo(PASTA_ALTERADA, "x")));
+        assert!(!deve_restaurar(&AppError::com_codigo(
+            AUTOMATICO_DESLIGADO,
+            "x"
+        )));
         assert!(!deve_restaurar(&AppError::com_codigo(
             PASTA_SINCRONIZANDO,
             "x"

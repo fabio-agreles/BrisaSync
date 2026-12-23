@@ -557,6 +557,23 @@ describe("pasta já sincronizando (pasta_sincronizando)", () => {
     expect(notify).toHaveBeenCalledWith(ocupada.message, "info");
   });
 
+  it("confirmar exclusões com outra pasta na vez avisa como info, com o texto do app", async () => {
+    const notify = vi.fn();
+    const setSnapshot = vi.fn();
+    const { result } = renderHook(() => useProfiles(notify, setSnapshot));
+    const depois = {
+      code: "confirmar_depois",
+      message: "Outra pasta está sincronizando. Confirme quando ela terminar.",
+    };
+    api.startSync.mockRejectedValueOnce(depois);
+    await act(async () => {
+      await result.current.syncProfile("p1", false, true);
+    });
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith(depois.message, "info");
+    expect(setSnapshot).not.toHaveBeenCalled();
+  });
+
   it("syncAll só com pastas ocupadas avisa como info; com alguma iniciada, diz que iniciou", async () => {
     const notify = vi.fn();
     const perfis = [perfil("p1"), perfil("p2")];

@@ -139,7 +139,8 @@ pub struct AppState {
     /// bisync num único destino por processo: duas rodadas juntas trocavam os
     /// logs, e o "No changes found" de uma pasta parada escondia da atividade
     /// o que a outra enviou. Quem a segura espera as tarefas pendentes
-    /// acabarem e só a solta com a própria rodada já registrada.
+    /// acabarem e só a solta com a própria rodada já registrada. A conferência
+    /// demorada dos dois lados é feita antes de tomá-la.
     /// Ordem: antes de `admissao`; nunca tomá-la segurando outra trava.
     pub vez_da_rodada: Mutex<()>,
     /// Pastas que esperam `vez_da_rodada` (ver `entrar_na_fila`).
@@ -617,7 +618,7 @@ impl AppState {
     /// para mostrar "sincronizando" na própria pasta, em vez do selo guardado
     /// no perfil — que, numa pasta nova, ainda diz "precisa ressincronizar"
     /// justamente porque a primeira rodada é a ressincronização.
-    async fn pastas_rodando(&self) -> Vec<String> {
+    pub async fn pastas_rodando(&self) -> Vec<String> {
         let mut pastas: Vec<String> = self.starting.lock().await.iter().cloned().collect();
         pastas.extend(
             self.jobs
