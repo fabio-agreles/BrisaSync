@@ -380,6 +380,81 @@ fn recomecar_do_zero(guarda: &Path, registro: &mut Registro) -> std::io::Result<
     trocar_copia(guarda, registro, Vec::new())
 }
 
+/// Tira `nome` da cópia pendente, nos dois lados.
+fn esquecer_em(guarda: &Path, nome: &str) -> std::io::Result<()> {
+    let _trava = trava();
+    let Some(mut registro) = ler_registro(guarda)? else {
+        return Ok(());
+    };
+    let mut sessoes = Vec::new();
+    let (mut mudou, mut esvaziou) = (false, false);
+    for (indice, sessao) in registro.sessoes.iter().enumerate() {
+        let mut par = ler_par(&par_da_copia(guarda, &registro, indice))?;
+        if let Some(mut listas) = interpretar(&par) {
+            // Os dois sempre, sem parar no primeiro.
+            let tirou = listas.each_mut().map(|lado| lado.tirar(nome));
+            if tirou.contains(&true) {
+                mudou = true;
+                esvaziou |= listas.iter().any(Lista::vazia);
+                par = [listas[0].bytes(), listas[1].bytes()];
+            }
+        }
+        sessoes.push((sessao.clone(), par));
+    }
+    match (mudou, esvaziou) {
+        (false, _) => Ok(()),
+        (true, true) => recomecar_do_zero(guarda, &mut registro),
+        (true, false) => trocar_copia(guarda, &mut registro, sessoes),
+    }
+}
+
+/// O app pôs `alvo` de volta numa das pastas `ids` (já reservadas). Se ela tem
+/// uma rodada interrompida, a lista de antes ainda pode ter o arquivo com a mesma
+/// data, e a próxima rodada o leria como apagado na nuvem. Sem ele na lista, é um
+/// arquivo novo. Uma falha aqui não desfaz a restauração.
+pub(super) async fn esquecer_caminho(state: &AppState, ids: &[String], alvo: &Path) {
+    let pastas: Vec<(PathBuf, PathBuf)> = state
+        .profiles
+        .lock()
+        .await
+        .iter()
+        .filter(|profile| ids.contains(&profile.id))
+        .map(|profile| {
+            let guarda = pasta_da_guarda(&state.dir, &profile.id);
+            (guarda, PathBuf::from(&profile.local_path))
+        })
+        .collect();
+    let alvo = alvo.to_path_buf();
+    let feito = fora_do_executor(move || {
+        for (guarda, pasta) in pastas {
+            let feito = match nome_na_lista(&pasta, &alvo) {
+                Some(nome) => esquecer_em(&guarda, &nome),
+                None => continue,
+            };
+            if let Err(erro) = feito {
+                eprintln!("listas: o arquivo restaurado continua na cópia: {erro}");
+            }
+        }
+    });
+    if let Err(erro) = feito.await {
+        eprintln!("listas: o arquivo restaurado continua na cópia: {erro}");
+    }
+}
+
+/// `alvo` relativo à pasta, com `/`, como nas listas. A pasta e o destino podem
+/// ter sido escritos por caminhos diferentes (link, `..`).
+fn nome_na_lista(pasta: &Path, alvo: &Path) -> Option<String> {
+    let pasta = pasta.canonicalize().ok()?;
+    let alvo = alvo.parent()?.canonicalize().ok()?.join(alvo.file_name()?);
+    let partes: Option<Vec<&str>> = alvo
+        .strip_prefix(&pasta)
+        .ok()?
+        .components()
+        .map(|parte| parte.as_os_str().to_str())
+        .collect();
+    partes.map(|partes| partes.join("/"))
+}
+
 /// Copia as listas vigentes da pasta, já com a vez e logo antes de disparar a
 /// rodada. Devolve o início da rodada, que vai no `JobRecord::started_at`. Sem
 /// cópia não há rodada: ela poderia ser parada no meio.
@@ -974,6 +1049,32 @@ mod tests {
             repor_em(&p.guarda, &p.dir, &p.registro()).unwrap();
             assert_eq!(p.ler(SESSAO, ""), dois(texto));
         }
+    }
+
+    #[test]
+    fn restaurado_sai_dos_dois_lados_da_copia() {
+        let p = Pastas::novas("restaurado");
+        let casa = p.raiz.join("casa");
+        std::fs::create_dir_all(casa.join("sub")).unwrap();
+        let nome = nome_na_lista(&casa.join("sub/.."), &casa.join("sub/foi")).unwrap();
+        assert_eq!(nome, "sub/foi");
+        assert_eq!(nome_na_lista(&casa.join("sub"), &casa.join("foi")), None);
+
+        esquecer_em(&p.guarda, &nome).unwrap(); // sem cópia pendente
+        p.escrever(SESSAO, "", &linhas_de(&["foi", "sub/foi"]));
+        p.guardar(false, 1);
+        esquecer_em(&p.guarda, &nome).unwrap();
+        repor_em(&p.guarda, &p.dir, &p.registro()).unwrap();
+        assert_eq!(p.ler(SESSAO, ""), dois(&linhas_de(&["foi"])));
+        // O último da lista: não dá para comparar com nada.
+        esquecer_em(&p.guarda, "foi").unwrap();
+        assert!(p.registro().ressincroniza && p.registro().sessoes.is_empty());
+
+        p.escrever(SESSAO, "", "lixo");
+        p.guardar(false, 1);
+        esquecer_em(&p.guarda, &nome).unwrap();
+        repor_em(&p.guarda, &p.dir, &p.registro()).unwrap();
+        assert_eq!(p.ler(SESSAO, ""), dois("lixo"));
     }
 
     #[test]

@@ -2185,6 +2185,15 @@ pub async fn restore_trash_item(
     id: String,
     destination_dir: String,
 ) -> AppResult<String> {
+    restaurar_item(&state, id, destination_dir).await
+}
+
+/// `restore_trash_item` sem o Tauri.
+pub(super) async fn restaurar_item(
+    state: &AppState,
+    id: String,
+    destination_dir: String,
+) -> AppResult<String> {
     let guarda = state.lixeira_trava.lock().await;
     let lixeira = state.dir.join("lixeira");
     let item = id.clone();
@@ -2192,16 +2201,21 @@ pub async fn restore_trash_item(
     // a rodada podia ver o arquivo pela metade.
     let cobertos =
         perfis_que_cobrem_local(&state.profiles.lock().await, Path::new(&destination_dir));
-    reservar_pastas(&state, &cobertos).await?;
+    reservar_pastas(state, &cobertos).await?;
     let resultado = em_segundo_plano(move || {
         restaurar_da_lixeira(&lixeira, &item, Path::new(&destination_dir))
     })
     .await;
-    liberar_pastas(&state, &cobertos).await;
+    // Com a pasta ainda reservada: a próxima rodada não pode partir de uma lista
+    // que tem o arquivo, ou o apagaria de novo.
+    if let Ok(alvo) = &resultado {
+        super::listas::esquecer_caminho(state, &cobertos, alvo).await;
+    }
+    liberar_pastas(state, &cobertos).await;
     let target = resultado?;
     // O arquivo já voltou; um índice que não deu para gravar só deixa uma
     // entrada velha, que a próxima listagem limpa.
-    let _ = atualizar_indice(&state, &guarda, move |indice| {
+    let _ = atualizar_indice(state, &guarda, move |indice| {
         indice.remove(&id);
     })
     .await;

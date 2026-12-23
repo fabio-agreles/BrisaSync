@@ -47,6 +47,24 @@ async fn terminar_sem_ler(p: &PastaDaFila) {
     panic!("a rodada não terminou");
 }
 
+/// Restaura pelo app tudo o que está na lixeira da pasta.
+async fn restaurar_tudo(p: &PastaDaFila) -> Vec<String> {
+    let lixeira = p.raiz.join("dados/lixeira");
+    let mut restaurados = Vec::new();
+    for item in walk(&lixeira) {
+        let id = item.strip_prefix(&lixeira).unwrap().to_string_lossy();
+        super::super::files::restaurar_item(
+            &p.state,
+            id.into_owned(),
+            p.local.to_string_lossy().into_owned(),
+        )
+        .await
+        .expect("restaurar");
+        restaurados.push(item.file_name().unwrap().to_string_lossy().into_owned());
+    }
+    restaurados
+}
+
 /// Nomes na cópia pendente, por lado.
 fn na_copia(p: &PastaDaFila) -> [BTreeSet<String>; 2] {
     ["path1", "path2"].map(|lado| {
@@ -154,6 +172,45 @@ async fn fim_de_rodada_nao_desfaz_a_edicao_da_pasta() {
     parar(&p.state, false).await;
     assert!(p.state.profiles.lock().await[0].resync_needed);
     p.encerrar().await;
+}
+
+/// Apagados na nuvem, tirados daqui pela rodada e restaurados pelo app.
+#[tokio::test]
+async fn restaurado_da_lixeira_nao_e_apagado_de_novo() {
+    for caso in ["pausa depois do fim", "queda", "parada no meio"] {
+        let Some(mut p) = nova("depoislixeira", 1000).await else {
+            return;
+        };
+        for n in 0..300 {
+            fs::remove_file(p.nuvem.join(format!("a{n}.txt"))).unwrap();
+        }
+        comecar(&p.state).await;
+        let lixeira = p.raiz.join("dados/lixeira/p");
+        if caso == "parada no meio" {
+            for _ in 0..20_000 {
+                if walk(&lixeira).len() >= 60 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            parar(&p.state, true).await;
+        } else {
+            terminar_sem_ler(&p).await;
+            if caso == "queda" {
+                reabrir(&mut p).await;
+            } else {
+                parar(&p.state, true).await;
+            }
+        }
+        let restaurados = restaurar_tudo(&p).await;
+        assert!(restaurados.len() >= 60, "{caso}");
+        assert_eq!(rodada_do_app(&p.state, "p", false).await, "", "{caso}");
+        let (aqui, la) = (nomes(&p.local), nomes(&p.nuvem));
+        let sumiram = restaurados.iter().filter(|n| !aqui.contains(*n)).count();
+        assert_eq!(sumiram, 0, "{caso}: de {}", restaurados.len());
+        assert_eq!(aqui, la, "{caso}");
+        p.encerrar().await;
+    }
 }
 
 /// Parada no meio: o que entra na cópia está inteiro e igual dos dois lados, e

@@ -57,6 +57,16 @@ impl Lista {
         self.linhas.is_empty()
     }
 
+    /// Tira o arquivo da lista. `false` = não estava nela.
+    pub fn tirar(&mut self, nome: &str) -> bool {
+        let chave = self
+            .linhas
+            .keys()
+            .find(|chave| sem_aspas(chave).as_deref() == Some(nome))
+            .cloned();
+        chave.is_some_and(|chave| self.linhas.remove(&chave).is_some())
+    }
+
     fn tamanho(&self, nome: &str) -> Option<&str> {
         self.linhas.get(nome)?.split_whitespace().nth(1)
     }
@@ -160,6 +170,52 @@ impl Provas {
     }
 }
 
+/// O nome de verdade, desfazendo o `strconv.Quote` do Go. `None` = não deu.
+fn sem_aspas(nome: &str) -> Option<String> {
+    let dentro = nome.strip_prefix('"')?.strip_suffix('"')?;
+    if !dentro.contains('\\') {
+        return Some(dentro.to_string());
+    }
+    let mut bytes = Vec::with_capacity(dentro.len());
+    let mut letras = dentro.chars();
+    while let Some(letra) = letras.next() {
+        if letra != '\\' {
+            bytes.extend_from_slice(letra.encode_utf8(&mut [0; 4]).as_bytes());
+            continue;
+        }
+        let codigo = letras.next()?;
+        let digitos = match codigo {
+            'x' => 2,
+            'u' => 4,
+            'U' => 8,
+            _ => 0,
+        };
+        if digitos > 0 {
+            let hexa: String = letras.by_ref().take(digitos).collect();
+            let valor = u32::from_str_radix(&hexa, 16).ok()?;
+            if codigo == 'x' {
+                bytes.push(valor as u8);
+            } else {
+                let letra = char::from_u32(valor)?;
+                bytes.extend_from_slice(letra.encode_utf8(&mut [0; 4]).as_bytes());
+            }
+            continue;
+        }
+        bytes.push(match codigo {
+            'a' => 7,
+            'b' => 8,
+            't' => b'\t',
+            'n' => b'\n',
+            'v' => 11,
+            'f' => 12,
+            'r' => b'\r',
+            '\\' | '"' => codigo as u8,
+            _ => return None,
+        });
+    }
+    String::from_utf8(bytes).ok()
+}
+
 /// Tira as cores e nada mais: espaço no fim faz parte do nome.
 fn sem_cores(linha: &str) -> String {
     let mut limpa = String::with_capacity(linha.len());
@@ -250,6 +306,23 @@ mod tests {
         }
         assert!(Lista::ler(b"- 1 - - x \"a\"\n").is_none(), "sem cabecalho");
         assert!(Lista::ler(&[0; 9]).is_none());
+    }
+
+    #[test]
+    fn tirar_acha_o_nome_como_a_lista_o_escreve() {
+        for (na_lista, nome) in [
+            ("sub/a.txt", "sub/a.txt"),
+            (r#"asp\"as"#, "asp\"as"),
+            (r"barra\\inv", r"barra\inv"),
+            (r"nbsp\u00a0x", "nbsp\u{a0}x"),
+            (r"a\nb\x07", "a\nb\u{7}"),
+        ] {
+            let mut l = lista(&[(na_lista, "1"), ("outro", "1")]);
+            assert!(!l.tirar("a.txt"), "só o caminho inteiro");
+            assert!(l.tirar(nome), "{na_lista}");
+            assert!(!l.tirar(nome));
+            assert_eq!(l, lista(&[("outro", "1")]));
+        }
     }
 
     #[test]
