@@ -9,16 +9,23 @@
 //! anterior não terminou de forma confiável, seja por pausa, edição, saída,
 //! atualização ou queda: a próxima parte das listas guardadas.
 //!
-//! A lista antiga, sozinha, não sabe do que a rodada parada já fez, e o que a
-//! pessoa mexer nesses arquivos até a próxima seria desfeito: o apagado volta, o
-//! restaurado da lixeira sai de novo, o editado vira conflito. Por isso a cópia
-//! acompanha o que a tarefa parada provou (`linhas::Provas`), e nada além disso.
+//! **Invariante: a lista guardada só perde linhas.** Nenhuma entra e nenhuma é
+//! trocada depois da cópia. Uma linha a mais, de um arquivo que na verdade não foi
+//! copiado, faria a rodada seguinte apagar o original; uma a menos só o torna
+//! novo, e os dois lados são comparados de novo. O que a rodada parada copiou não
+//! tem prova confiável: a lista do rclone mente, e o log mistura as cópias da aba
+//! Arquivos, que podem ter o mesmo nome (`linhas::apagados_no_log`).
 //!
-//! **Risco que fica:** sem prova, vale a linha antiga, com os efeitos acima, mas
-//! só para os arquivos em que aquela rodada mexeu e a pessoa mexeu de novo antes
-//! da próxima. É o caso da queda do app ou do motor (não há log) e o das cópias
-//! de uma rodada que o rclone abortou sem gravar as listas novas. Nada é apagado
-//! sem passar por uma das lixeiras.
+//! Saem dos dois lados o que o log da tarefa parada confirma apagado e o que a
+//! pessoa restaura da lixeira do app: com a mesma data de antes, a linha antiga
+//! faria a rodada seguinte apagá-lo de novo.
+//!
+//! **Risco que fica**, só para os arquivos em que a rodada interrompida mexeu e a
+//! pessoa mexeu de novo antes da próxima: o que já tinha sido copiado e foi
+//! apagado volta, o renomeado fica também com o nome velho e o editado vira
+//! conflito. Depois de uma queda não há log, e um arquivo restaurado por fora do
+//! app, com a mesma data, sai de novo. Nada é apagado sem passar por uma das
+//! lixeiras.
 //!
 //! Até a 1.2.1 não havia cópia, e a última rodada pode ter sido parada (até para
 //! instalar a atualização). Por isso, enquanto nenhuma rodada desta versão em
@@ -26,7 +33,7 @@
 //! nas listas atuais como nas `-old`, que são as de antes da última rodada. Em
 //! troca, uma exclusão dos arquivos dessa última rodada pode voltar.
 
-use super::linhas::{Lista, Provas};
+use super::linhas::{apagados_no_log, Lista};
 use super::sincronia::*;
 use crate::{
     error::{AppError, AppResult},
@@ -34,8 +41,9 @@ use crate::{
     state::{write_bytes, write_text, AppState, RodadaPerdida},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::{
+    collections::HashSet,
     io::ErrorKind,
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
@@ -336,14 +344,9 @@ fn repor_em(guarda: &Path, dir: &Path, registro: &Registro) -> std::io::Result<(
     Ok(())
 }
 
-/// Ver `completar_guarda`. `provas` só vem de tarefa parada.
-fn completar_em(
-    guarda: &Path,
-    inicio: u64,
-    sucesso: bool,
-    listagem: &Path,
-    provas: Option<&Provas>,
-) -> std::io::Result<()> {
+/// O nome não é o que o app deriva: guarda as listas de antes da rodada com que
+/// a cópia deveria ter começado. Ver `completar_guarda`.
+fn completar_em(guarda: &Path, inicio: u64, sucesso: bool, listagem: &Path) -> std::io::Result<()> {
     let _trava = trava();
     let Some(mut registro) = ler_registro(guarda)? else {
         return Ok(());
@@ -355,89 +358,39 @@ fn completar_em(
     let (Some(sessao), Some(dir)) = (sessao, listagem.parent()) else {
         return Ok(());
     };
-    if registro.iniciada_em != inicio {
+    if registro.iniciada_em != inicio || registro.sessoes.iter().any(|nome| nome == sessao) {
         return Ok(());
     }
-    if !registro.sessoes.iter().any(|nome| nome == sessao) {
-        // O que foi copiado (se algo foi) é de outra sessão: não serve.
-        let par = if registro.ressincroniza {
-            None
-        } else {
-            par_de_antes(dir, sessao, inicio, sucesso)
-        };
-        let sessoes = match par {
-            Some(par) => vec![(sessao.to_string(), ler_par(&par)?)],
-            None if registro.sessoes.is_empty() => return Ok(()),
-            None => Vec::new(),
-        };
-        trocar_copia(guarda, &mut registro, sessoes)?;
-    }
-    match provas {
-        // Uma ressincronização não enfileira nada: não há o que provar.
-        Some(provas) if !registro.ressincroniza => {
-            aplicar_provas(guarda, &mut registro, dir, sessao, sucesso, provas)
-        }
-        _ => Ok(()),
-    }
+    // O que foi copiado (se algo foi) é de outra sessão: não serve.
+    let par = if registro.ressincroniza {
+        None
+    } else {
+        par_de_antes(dir, sessao, inicio, sucesso)
+    };
+    let sessoes = match par {
+        Some(par) => vec![(sessao.to_string(), ler_par(&par)?)],
+        None if registro.sessoes.is_empty() => return Ok(()),
+        None => Vec::new(),
+    };
+    trocar_copia(guarda, &mut registro, sessoes)
 }
 
-/// Atualiza na cópia só o que a tarefa parada provou que fez.
-fn aplicar_provas(
-    guarda: &Path,
-    registro: &mut Registro,
-    dir: &Path,
-    sessao: &str,
-    sucesso: bool,
-    provas: &Provas,
-) -> std::io::Result<()> {
-    let mut sessoes = Vec::new();
-    let mut mudou = false;
-    for (indice, nome) in registro.sessoes.iter().enumerate() {
-        let mut par = ler_par(&par_da_copia(guarda, registro, indice))?;
-        if nome == sessao {
-            // Abortada, a rodada só deixa as listagens de antes de copiar (`-new`).
-            let novas = sucesso
-                .then(|| ler_par(&LADOS.map(|lado| lista(dir, sessao, lado, ""))).ok())
-                .flatten()
-                .and_then(|novas| interpretar(&novas));
-            let depois = interpretar(&par).and_then(|antes| provas.aplicar(&antes, novas.as_ref()));
-            if let Some(depois) = depois {
-                if depois.iter().any(Lista::vazia) {
-                    return recomecar_do_zero(guarda, registro);
-                }
-                par = [depois[0].bytes(), depois[1].bytes()];
-                mudou = true;
-            }
-        }
-        sessoes.push((nome.clone(), par));
-    }
-    if mudou {
-        trocar_copia(guarda, registro, sessoes)?;
-    }
-    Ok(())
-}
-
-/// Não sobrou nada para comparar, e o rclone recusa lista vazia. Sem nada nela
-/// não há exclusão a aplicar: ressincronizar dá no mesmo.
-fn recomecar_do_zero(guarda: &Path, registro: &mut Registro) -> std::io::Result<()> {
-    registro.ressincroniza = true;
-    trocar_copia(guarda, registro, Vec::new())
-}
-
-/// Tira `nome` da cópia pendente, nos dois lados.
-fn esquecer_em(guarda: &Path, nome: &str) -> std::io::Result<()> {
+/// Tira `nomes` da cópia pendente, nos dois lados. Com `inicio`, só se a cópia é
+/// da rodada que começou ali.
+fn esquecer_em(guarda: &Path, inicio: Option<u64>, nomes: &HashSet<String>) -> std::io::Result<()> {
     let _trava = trava();
     let Some(mut registro) = ler_registro(guarda)? else {
         return Ok(());
     };
+    if inicio.is_some_and(|inicio| inicio != registro.iniciada_em) {
+        return Ok(());
+    }
     let mut sessoes = Vec::new();
     let (mut mudou, mut esvaziou) = (false, false);
     for (indice, sessao) in registro.sessoes.iter().enumerate() {
         let mut par = ler_par(&par_da_copia(guarda, &registro, indice))?;
         if let Some(mut listas) = interpretar(&par) {
-            // Os dois sempre, sem parar no primeiro.
-            let tirou = listas.each_mut().map(|lado| lado.tirar(nome));
-            if tirou.contains(&true) {
+            if Lista::tirar(&mut listas, nomes) {
                 mudou = true;
                 esvaziou |= listas.iter().any(Lista::vazia);
                 par = [listas[0].bytes(), listas[1].bytes()];
@@ -445,11 +398,16 @@ fn esquecer_em(guarda: &Path, nome: &str) -> std::io::Result<()> {
         }
         sessoes.push((sessao.clone(), par));
     }
-    match (mudou, esvaziou) {
-        (false, _) => Ok(()),
-        (true, true) => recomecar_do_zero(guarda, &mut registro),
-        (true, false) => trocar_copia(guarda, &mut registro, sessoes),
+    if !mudou {
+        return Ok(());
     }
+    if esvaziou {
+        // Não sobrou nada para comparar, e o rclone recusa lista vazia. Sem nada
+        // nela não há exclusão a aplicar: ressincronizar dá no mesmo.
+        registro.ressincroniza = true;
+        sessoes.clear();
+    }
+    trocar_copia(guarda, &mut registro, sessoes)
 }
 
 /// O app pôs `alvo` de volta numa das pastas `ids` (já reservadas). Se ela tem
@@ -472,7 +430,7 @@ pub(super) async fn esquecer_caminho(state: &AppState, ids: &[String], alvo: &Pa
     let feito = fora_do_executor(move || {
         for (guarda, pasta) in pastas {
             let feito = match nome_na_lista(&pasta, &alvo) {
-                Some(nome) => esquecer_em(&guarda, &nome),
+                Some(nome) => esquecer_em(&guarda, None, &[nome].into()),
                 None => continue,
             };
             if let Err(erro) = feito {
@@ -548,7 +506,8 @@ pub(super) fn esquecer_marca(dados: &Path, id: &str) {
     let _ = std::fs::remove_dir(guarda);
 }
 
-/// A cópia não serve mais. Se não der para apagá-la, a próxima rodada só parte de listas mais antigas.
+/// A cópia não serve mais. Se não der para apagá-la, a próxima rodada só parte de
+/// listas mais antigas.
 pub(crate) fn descartar_guarda(dados: &Path, id: &str) {
     let _trava = trava();
     if let Err(erro) = apagar_guarda(&pasta_da_guarda(dados, id)) {
@@ -556,17 +515,13 @@ pub(crate) fn descartar_guarda(dados: &Path, id: &str) {
     }
 }
 
-/// Prazo da contagem de transferências; sem ela, as cópias ficam sem prova.
-const PRAZO_DA_CONTAGEM: Duration = Duration::from_secs(1);
-
 /// A tarefa terminou, e o `status` dela diz o que a cópia não sabia. Precisa vir
-/// antes de a tarefa ser dada como concluída e de o grupo de estatísticas dela
-/// ser descartado.
+/// antes de a tarefa ser dada como concluída.
 ///
 /// * O nome verdadeiro das listas. Se não é o que o app deriva (contas `alias`,
 ///   por exemplo), a cópia de antes da rodada ficou sem elas: completa com as que
 ///   o rclone pôs de lado.
-/// * Se o app a parou, o que ela provou ter feito.
+/// * Se o app a parou, o que ela apagou, que sai da cópia.
 pub(crate) async fn completar_guarda(
     state: &AppState,
     (job_id, geracao): (u64, u64),
@@ -582,30 +537,14 @@ pub(crate) async fn completar_guarda(
     let sucesso = status["success"].as_bool() == Some(true);
     let log = status.pointer("/output/output").and_then(Value::as_str);
     let log = log.filter(|_| record.parada_pedida).map(str::to_string);
-    let transferidos = match (&log, status["group"].as_str()) {
-        (Some(_), Some(grupo)) => state
-            .rclone
-            .call_na_geracao(
-                geracao,
-                "core/stats",
-                json!({ "group": grupo }),
-                PRAZO_DA_CONTAGEM,
-            )
-            .await
-            .ok()
-            .and_then(|contagem| contagem["transfers"].as_u64()),
-        _ => None,
-    };
     let guarda = pasta_da_guarda(&state.dir, &record.profile_id);
     let feito = fora_do_executor(move || {
-        let provas = log.map(|log| Provas::do_log(&log, transferidos));
-        completar_em(
-            &guarda,
-            record.started_at,
-            sucesso,
-            &listagem,
-            provas.as_ref(),
-        )
+        completar_em(&guarda, record.started_at, sucesso, &listagem)?;
+        let apagados = log.map(|log| apagados_no_log(&log)).unwrap_or_default();
+        if apagados.is_empty() {
+            return Ok(());
+        }
+        esquecer_em(&guarda, Some(record.started_at), &apagados)
     });
     if let Ok(Err(erro)) = feito.await {
         // A cópia segue como estava.
@@ -614,7 +553,8 @@ pub(crate) async fn completar_guarda(
 }
 
 /// Se a rodada anterior da pasta não terminou de forma confiável, ou é de uma
-/// versão que não fazia a cópia, devolve as listas ao estado de antes dela. Só com a vez e com o motor ligado.
+/// versão que não fazia a cópia, devolve as listas ao estado de antes dela. Só com
+/// a vez e com o motor ligado.
 ///
 /// `false` = não há de onde partir e a pasta ficou marcada para ressincronizar:
 /// refaça o preparo. Quando a escolha é do usuário, o erro é o de pasta que
@@ -1089,9 +1029,9 @@ mod tests {
             }
             let listagem = lista(&p.dir, "outro..nome", "path1", "");
             // De outra rodada: não mexe.
-            completar_em(&p.guarda, 4999, sucesso, &listagem, None).unwrap();
+            completar_em(&p.guarda, 4999, sucesso, &listagem).unwrap();
             assert!(p.registro().sessoes.is_empty(), "{caso}");
-            completar_em(&p.guarda, 5000, sucesso, &listagem, None).unwrap();
+            completar_em(&p.guarda, 5000, sucesso, &listagem).unwrap();
             let registro = p.registro();
             assert_eq!(
                 registro.sessoes.len(),
@@ -1115,45 +1055,22 @@ mod tests {
         texto
     }
 
-    fn log_da_parada() -> Provas {
-        Provas::do_log(
-            "2026/12/23 16:44:13 INFO  : - Path2    Queue copy to Path1       - conta:nuvem/novo\n\
-             2026/12/23 16:44:13 INFO  : - Path2    Queue delete              - /casa/local/foi\n\
-             2026/12/23 16:44:13 INFO  : foi: Moved into backup dir\n\
-             2026/12/23 16:44:13 INFO  : novo: Copied (new)\n",
-            Some(1),
-        )
-    }
-
+    /// O que a rodada parada apagou sai; nada entra nem muda, digam o que disserem
+    /// as listas novas.
     #[test]
-    fn copia_acompanha_o_que_a_parada_provou() {
-        let p = Pastas::novas("provas");
-        let listagem = lista(&p.dir, SESSAO, "path1", "");
-        for (sucesso, esperado) in [(true, ["fica", "novo"].as_slice()), (false, &["fica"])] {
-            p.escrever(SESSAO, "", &linhas_de(&["fica", "foi"]));
-            p.guardar(false, 5000);
-            // A lista nova traz também o que não foi copiado.
-            p.escrever(SESSAO, "", &linhas_de(&["fica", "novo", "mentira"]));
-            let provas = log_da_parada();
-            for _ in 0..2 {
-                completar_em(&p.guarda, 5000, sucesso, &listagem, Some(&provas)).unwrap();
-            }
-            repor_em(&p.guarda, &p.dir, &p.registro()).unwrap();
-            assert_eq!(p.ler(SESSAO, ""), dois(&linhas_de(esperado)), "{sucesso}");
+    fn copia_so_perde_o_que_a_parada_apagou() {
+        let p = Pastas::novas("perde");
+        p.escrever(SESSAO, "", &linhas_de(&["fica", "foi"]));
+        p.guardar(false, 5000);
+        p.escrever(SESSAO, "", &linhas_de(&["fica", "novo", "mentira"]));
+        let foi = ["foi", "novo"].map(String::from).into();
+        esquecer_em(&p.guarda, Some(4999), &foi).unwrap();
+        assert_eq!(p.registro().versao, 1, "cópia de outra rodada: não mexe");
+        for _ in 0..2 {
+            esquecer_em(&p.guarda, Some(5000), &foi).unwrap();
         }
-    }
-
-    #[test]
-    fn copia_ilegivel_ou_de_ressincronizacao_fica_como_esta() {
-        let p = Pastas::novas("ilegiveis");
-        let listagem = lista(&p.dir, SESSAO, "path1", "");
-        for (texto, ressincroniza) in [("lixo", false), (&*linhas_de(&["fica", "foi"]), true)] {
-            p.escrever(SESSAO, "", texto);
-            p.guardar(ressincroniza, 5000);
-            completar_em(&p.guarda, 5000, true, &listagem, Some(&log_da_parada())).unwrap();
-            repor_em(&p.guarda, &p.dir, &p.registro()).unwrap();
-            assert_eq!(p.ler(SESSAO, ""), dois(texto));
-        }
+        repor_em(&p.guarda, &p.dir, &p.registro()).unwrap();
+        assert_eq!(p.ler(SESSAO, ""), dois(&linhas_de(&["fica"])));
     }
 
     #[test]
@@ -1165,32 +1082,21 @@ mod tests {
         assert_eq!(nome, "sub/foi");
         assert_eq!(nome_na_lista(&casa.join("sub"), &casa.join("foi")), None);
 
-        esquecer_em(&p.guarda, &nome).unwrap(); // sem cópia pendente
+        esquecer_em(&p.guarda, None, &[nome.clone()].into()).unwrap(); // sem cópia pendente
         p.escrever(SESSAO, "", &linhas_de(&["foi", "sub/foi"]));
         p.guardar(false, 1);
-        esquecer_em(&p.guarda, &nome).unwrap();
+        esquecer_em(&p.guarda, None, &[nome.clone()].into()).unwrap();
         repor_em(&p.guarda, &p.dir, &p.registro()).unwrap();
         assert_eq!(p.ler(SESSAO, ""), dois(&linhas_de(&["foi"])));
         // O último da lista: não dá para comparar com nada.
-        esquecer_em(&p.guarda, "foi").unwrap();
+        esquecer_em(&p.guarda, None, &["foi".to_string()].into()).unwrap();
         assert!(p.registro().ressincroniza && p.registro().sessoes.is_empty());
 
         p.escrever(SESSAO, "", "lixo");
         p.guardar(false, 1);
-        esquecer_em(&p.guarda, &nome).unwrap();
+        esquecer_em(&p.guarda, None, &[nome.clone()].into()).unwrap();
         repor_em(&p.guarda, &p.dir, &p.registro()).unwrap();
         assert_eq!(p.ler(SESSAO, ""), dois("lixo"));
-    }
-
-    #[test]
-    fn copia_que_ficaria_vazia_pede_ressincronizacao() {
-        let p = Pastas::novas("esvaziada");
-        p.escrever(SESSAO, "", &linhas_de(&["foi"]));
-        p.guardar(false, 5000);
-        let listagem = lista(&p.dir, SESSAO, "path1", "");
-        completar_em(&p.guarda, 5000, false, &listagem, Some(&log_da_parada())).unwrap();
-        let registro = p.registro();
-        assert!(registro.ressincroniza && registro.sessoes.is_empty());
     }
 
     /// Cair entre os arquivos novos e o registro deixa a cópia velha valendo.
@@ -1217,23 +1123,9 @@ mod tests {
         let p = Pastas::novas("trocada");
         p.escrever(SESSAO, "", "velha");
         p.guardar(false, 5000);
-        completar_em(
-            &p.guarda,
-            5000,
-            true,
-            &lista(&p.dir, SESSAO, "path1", ""),
-            None,
-        )
-        .unwrap();
+        completar_em(&p.guarda, 5000, true, &lista(&p.dir, SESSAO, "path1", "")).unwrap();
         assert_eq!(p.registro().sessoes, [SESSAO]);
-        completar_em(
-            &p.guarda,
-            5000,
-            true,
-            &lista(&p.dir, "x", "path1", ""),
-            None,
-        )
-        .unwrap();
+        completar_em(&p.guarda, 5000, true, &lista(&p.dir, "x", "path1", "")).unwrap();
         assert!(p.registro().sessoes.is_empty());
     }
 

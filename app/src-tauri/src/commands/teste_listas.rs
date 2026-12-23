@@ -184,7 +184,7 @@ async fn parada_na_listagem_sem_o_nome_espera_a_pessoa() {
     let antes = nomes(&p.local);
     match super::start_profile_with(&p.state, "p", false, false, true).await {
         Err(erro) => assert_eq!(erro.code.as_deref(), Some(super::RESSINCRONIZAR_PENDENTE)),
-        // A parada pode ter pegado a rodada já adiante, com prova.
+        // A parada pode ter pegado a rodada já adiante, com uma reserva dela.
         Ok(_) => parar(&p.state, true).await,
     }
     assert_eq!(nomes(&p.local), antes);
@@ -399,13 +399,12 @@ async fn limite_de_exclusoes_le_a_lista_restaurada() {
     let Some(p) = parada_no_meio("paralimite", conta_com_nome_proprio).await else {
         return;
     };
-    // Os 1000 de antes, mais e menos o que a parada provou.
+    // Os 1000 de antes, menos o que a parada apagou.
     let na_copia = walk(&guarda(&p))
         .into_iter()
         .find(|c| c.to_string_lossy().ends_with(".path1.lst"))
         .and_then(|c| crate::exclusoes::contar_itens_da_lista(&c));
-    let na_nuvem = p.na_nuvem() as u64;
-    assert!(na_copia.is_some_and(|itens| (999..=na_nuvem.max(1000)).contains(&itens)));
+    assert!(matches!(na_copia, Some(999 | 1000)));
     let pasta = p.state.profiles.lock().await[0].clone();
     assert!(super::listas::retomar_listas(&p.state, &pasta, false)
         .await

@@ -65,22 +65,20 @@ async fn restaurar_tudo(p: &PastaDaFila) -> Vec<String> {
     restaurados
 }
 
-/// Nomes na cópia pendente, por lado.
-fn na_copia(p: &PastaDaFila) -> [BTreeSet<String>; 2] {
-    ["path1", "path2"].map(|lado| {
-        walk(&guarda(p))
-            .into_iter()
-            .filter(|c| c.to_string_lossy().ends_with(&format!(".{lado}.lst")))
-            .flat_map(|c| {
-                fs::read_to_string(c)
-                    .unwrap()
-                    .lines()
-                    .filter(|linha| !linha.starts_with('#'))
-                    .map(|linha| linha.split('"').nth(1).unwrap().to_string())
-                    .collect::<Vec<_>>()
-            })
-            .collect()
-    })
+/// Linhas das listas cujo caminho termina em `fim`, sob `dir`, sem repetir.
+fn linhas(dir: &Path, marca: &str, fim: &str) -> BTreeSet<String> {
+    walk(dir)
+        .into_iter()
+        .filter(|c| {
+            let caminho = c.to_string_lossy();
+            caminho.contains(marca) && caminho.ends_with(fim)
+        })
+        .flat_map(|c| {
+            let texto = fs::read_to_string(c).unwrap();
+            let linhas = texto.lines().filter(|linha| !linha.starts_with('#'));
+            linhas.map(str::to_string).collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 /// Pausada depois de terminar e antes de o monitor ler: ninguém a interrompeu.
@@ -213,49 +211,55 @@ async fn restaurado_da_lixeira_nao_e_apagado_de_novo() {
     }
 }
 
-/// Parada no meio: o que entra na cópia está inteiro e igual dos dois lados, e
-/// apagar esses arquivos depois vale.
+/// O invariante de `listas.rs`: depois de qualquer parada, cada linha da cópia já
+/// estava, igual, na lista de antes da rodada, e os dois lados têm os mesmos nomes.
 #[tokio::test]
-async fn copia_so_ganha_o_que_esta_provado() {
-    let Some(p) = nova("depoisprova", 1000).await else {
+async fn copia_so_perde_linhas() {
+    let Some(p) = nova("depoisperde", 1000).await else {
         return;
     };
-    let mut ganhos = 0;
-    for (i, quantos) in [100, 300, 500, 700, 850, 895].into_iter().enumerate() {
+    let raiz = p.raiz.file_name().unwrap().to_string_lossy().into_owned();
+    let dir = super::super::pasta_das_listas(&p.state).await.unwrap();
+    let paradas = [
+        Ms(0),
+        Copiados(20),
+        Ms(60),
+        Copiados(100),
+        Copiados(250),
+        Ms(120),
+        Copiados(400),
+        Copiados(550),
+        Copiados(700),
+        Copiados(800),
+        Copiados(870),
+        Copiados(899),
+    ];
+    for (i, momento) in paradas.into_iter().enumerate() {
+        assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
         for n in 0..NOVOS {
             escrever(&p.local, &format!("n{i}/novo{n}.txt"), "novo");
         }
-        comecar_e_parar(
-            &p,
-            Copiados(quantos),
-            &p.nuvem.join(format!("n{i}")),
-            i % 2 == 0,
-        )
-        .await;
-        let [nuvem, local] = na_copia(&p);
-        assert_eq!(nuvem, local);
-        let novos: Vec<_> = nuvem
-            .iter()
-            .filter(|nome| nome.starts_with(&format!("n{i}/")))
-            .collect();
-        ganhos += novos.len();
-        for nome in &novos {
-            assert_eq!(
-                fs::read_to_string(p.nuvem.join(nome)).unwrap(),
-                "novo",
-                "{nome}"
-            );
+        for n in 0..20 {
+            fs::remove_file(p.nuvem.join(format!("a{}.txt", i * 20 + n))).unwrap();
+            escrever(&p.local, &format!("a{}.txt", 500 + i * 20 + n), "editado");
         }
-        for nome in novos.iter().take(20) {
-            fs::remove_file(p.local.join(nome)).unwrap();
+        let antes = ["path1", "path2"].map(|l| linhas(&dir, &raiz, &format!(".{l}.lst")));
+        let destino = p.nuvem.join(format!("n{i}"));
+        comecar_e_parar(&p, momento, &destino, i % 2 == 0).await;
+        if !tem_copia(&p) {
+            continue; // acabou antes da parada
         }
-        let esperado = nomes(&p.local);
-        assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
-        assert_eq!(nomes(&p.local), esperado, "{quantos}");
-        assert_eq!(nomes(&p.nuvem), esperado, "{quantos}");
-        assert!(walk(&p.raiz.join("dados/lixeira")).is_empty());
+        let depois = ["path1", "path2"].map(|l| linhas(&guarda(&p), "", &format!(".{l}.lst")));
+        for (antes, depois) in antes.iter().zip(&depois) {
+            let novas: Vec<_> = depois.difference(antes).take(3).collect();
+            assert!(novas.is_empty(), "{momento:?}: {novas:?}");
+        }
+        let nomes = |linhas: &BTreeSet<String>| -> BTreeSet<String> {
+            let nome = |linha: &String| linha.split_once('"').unwrap().1.to_string();
+            linhas.iter().map(nome).collect()
+        };
+        assert_eq!(nomes(&depois[0]), nomes(&depois[1]), "{momento:?}");
     }
-    eprintln!("arquivos provados nas paradas: {ganhos}");
     p.encerrar().await;
 }
 

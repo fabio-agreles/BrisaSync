@@ -1,8 +1,8 @@
-//! As listas e o log de uma rodada do bisync, linha a linha: o que uma rodada
-//! parada provou que fez. Só texto; quem lê e grava é `listas.rs`.
+//! As listas e o log de uma rodada do bisync, linha a linha. Só texto; quem lê e
+//! grava é `listas.rs`. Daqui uma lista só sai com menos linhas: não há como pôr
+//! ou trocar uma.
 //!
-//! Conferido no rclone 1.75.2: `Copied` só sai com o arquivo inteiro no destino,
-//! também numa transferência interrompida, e `Moved into backup dir`, só com ele
+//! Conferido no rclone 1.75.2: `Moved into backup dir` só sai no log com o arquivo
 //! já fora do lugar.
 
 use std::collections::{BTreeMap, HashSet};
@@ -76,117 +76,45 @@ impl Lista {
         anteriores
     }
 
-    /// Tira o arquivo da lista. `false` = não estava nela.
-    pub fn tirar(&mut self, nome: &str) -> bool {
-        let chave = self
-            .linhas
-            .keys()
-            .find(|chave| sem_aspas(chave).as_deref() == Some(nome))
-            .cloned();
-        chave.is_some_and(|chave| self.linhas.remove(&chave).is_some())
-    }
-
-    fn tamanho(&self, nome: &str) -> Option<&str> {
-        self.linhas.get(nome)?.split_whitespace().nth(1)
-    }
-
-    /// Um nome com quebra de linha poderia forjar uma linha inteira do log.
-    fn tem_quebra_de_linha(&self) -> bool {
-        self.linhas
-            .keys()
-            .any(|nome| nome.contains(r"\n") || nome.contains(r"\r"))
+    /// Tira das listas dos dois lados os arquivos de `nomes`. Sempre seguro: sem a
+    /// linha, o arquivo passa a ser novo para a próxima rodada, e nada é apagado.
+    /// `false` = nenhum estava nelas.
+    pub fn tirar(listas: &mut [Self; 2], nomes: &HashSet<String>) -> bool {
+        let mut tirou = false;
+        for lado in listas {
+            let antes = lado.linhas.len();
+            lado.linhas
+                .retain(|chave, _| !sem_aspas(chave).is_some_and(|nome| nomes.contains(&nome)));
+            tirou |= lado.linhas.len() < antes;
+        }
+        tirou
     }
 }
 
-/// O que o log da tarefa confirma, por nome relativo à pasta.
-#[derive(Debug, Default, PartialEq)]
-pub(super) struct Provas {
-    copiados: HashSet<String>,
-    apagados: HashSet<String>,
-}
-
-/// Fins exatos da linha de uma cópia concluída.
-const COPIADO: [&str; 5] = [
-    ": Copied (new)",
-    ": Copied (replaced existing)",
-    ": Copied (server-side copy)",
-    ": Multi-thread Copied (new)",
-    ": Multi-thread Copied (replaced existing)",
-];
 /// O app sempre manda guardar o que é apagado: outra exclusão não é da rodada.
 const APAGADO: &str = ": Moved into backup dir";
 
-impl Provas {
-    /// `transferidos`: quantas transferências o rclone contou para o grupo desta
-    /// tarefa. O log é um só por processo e traz também as cópias da aba
-    /// Arquivos, que podem ter o mesmo nome relativo: se as contas não fecham,
-    /// nenhuma cópia é aceita.
-    pub fn do_log(log: &str, transferidos: Option<u64>) -> Self {
-        let mut linhas_de_copia = 0;
-        let (mut copiados, mut repetidos) = (HashSet::new(), HashSet::new());
-        let mut apagados = HashSet::new();
-        let (mut a_copiar, mut a_apagar) = (HashSet::new(), HashSet::new());
-        for crua in log.lines() {
-            let linha = sem_cores(crua);
-            let Some(mensagem) = mensagem(&linha) else {
-                continue;
-            };
-            if let Some((copia, caminho)) = enfileirado(mensagem) {
-                let fila = if copia { &mut a_copiar } else { &mut a_apagar };
-                fila.extend(finais_do_caminho(caminho).map(str::to_string));
-                continue;
-            }
-            linhas_de_copia += u64::from(mensagem.contains("Copied ("));
-            if let Some(nome) = COPIADO.iter().find_map(|fim| mensagem.strip_suffix(fim)) {
-                if !copiados.insert(nome.to_string()) {
-                    repetidos.insert(nome.to_string());
-                }
-            } else if let Some(nome) = mensagem.strip_suffix(APAGADO) {
-                apagados.insert(nome.to_string());
-            }
+/// Os arquivos, por nome relativo à pasta, que o log da tarefa confirma que ela
+/// apagou: estavam na fila de exclusão e já saíram do lugar.
+///
+/// As cópias que o log mostra não servem de prova. O log é um só por processo e
+/// traz também as da aba Arquivos, que podem ter o mesmo nome relativo, e a
+/// contagem do rclone não as separa (cada conflito também conta).
+pub(super) fn apagados_no_log(log: &str) -> HashSet<String> {
+    let (mut apagados, mut na_fila) = (HashSet::new(), HashSet::new());
+    for crua in log.lines() {
+        let linha = sem_cores(crua);
+        let Some(mensagem) = mensagem(&linha) else {
+            continue;
+        };
+        if let Some(caminho) = exclusao_na_fila(mensagem) {
+            na_fila.extend(finais_do_caminho(caminho).map(str::to_string));
+        } else if let Some(nome) = mensagem.strip_suffix(APAGADO) {
+            apagados.insert(nome.to_string());
         }
-        if transferidos != Some(linhas_de_copia) {
-            copiados.clear();
-        }
-        copiados.retain(|nome| a_copiar.contains(nome) && !repetidos.contains(nome));
-        apagados.retain(|nome| a_apagar.contains(nome));
-        // As duas coisas com o mesmo nome: não dá para saber qual ficou.
-        let ambos: Vec<String> = copiados.intersection(&apagados).cloned().collect();
-        for nome in ambos {
-            copiados.remove(&nome);
-            apagados.remove(&nome);
-        }
-        Self { copiados, apagados }
     }
-
-    /// Leva as provas às listas de antes da rodada, sempre nos dois lados. Uma
-    /// cópia só entra se também está em `novas`, as listas que o rclone gravou ao
-    /// terminar (`None` = abortou sem gravá-las). Nome com caractere que a lista
-    /// escreve de outro jeito não casa, e a linha antiga fica. `None` = nada muda.
-    pub fn aplicar(&self, antes: &[Lista; 2], novas: Option<&[Lista; 2]>) -> Option<[Lista; 2]> {
-        let suspeita = |listas: &[Lista; 2]| listas.iter().any(Lista::tem_quebra_de_linha);
-        if suspeita(antes) || novas.is_some_and(suspeita) {
-            return None;
-        }
-        let mut depois = antes.clone();
-        for nome in self.apagados.iter().map(|nome| format!("\"{nome}\"")) {
-            for lado in &mut depois {
-                lado.linhas.remove(&nome);
-            }
-        }
-        if let Some(novas) = novas {
-            for nome in self.copiados.iter().map(|nome| format!("\"{nome}\"")) {
-                let tamanhos = [novas[0].tamanho(&nome), novas[1].tamanho(&nome)];
-                if tamanhos[0].is_none() || tamanhos[0] != tamanhos[1] {
-                    continue;
-                }
-                for (lado, nova) in depois.iter_mut().zip(novas) {
-                    lado.linhas.insert(nome.clone(), nova.linhas[&nome].clone());
-                }
-            }
-        }
-        (depois != *antes).then_some(depois)
-    }
+    apagados.retain(|nome| na_fila.contains(nome));
+    apagados
 }
 
 /// O nome de verdade, desfazendo o `strconv.Quote` do Go. `None` = não deu.
@@ -262,22 +190,19 @@ fn mensagem(linha: &str) -> Option<&str> {
     resto.strip_prefix(" INFO  : ").filter(|_| e_data)
 }
 
-/// `- Path2    Queue copy to Path1       - /pasta/a.txt` → (é cópia, caminho).
-fn enfileirado(mensagem: &str) -> Option<(bool, &str)> {
-    let resto = mensagem
+/// `- Path2    Queue delete              - /pasta/a.txt` → `/pasta/a.txt`.
+fn exclusao_na_fila(mensagem: &str) -> Option<&str> {
+    mensagem
         .strip_prefix("- Path1 ")
         .or_else(|| mensagem.strip_prefix("- Path2 "))?
-        .trim_start();
-    let (copia, resto) = ["Queue copy to Path1 ", "Queue copy to Path2 "]
-        .iter()
-        .find_map(|acao| resto.strip_prefix(acao))
-        .map(|resto| (true, resto))
-        .or_else(|| Some((false, resto.strip_prefix("Queue delete ")?)))?;
-    Some((copia, resto.trim_start().strip_prefix("- ")?))
+        .trim_start()
+        .strip_prefix("Queue delete ")?
+        .trim_start()
+        .strip_prefix("- ")
 }
 
 /// `/casa/sub/a.txt` → `casa/sub/a.txt`, `sub/a.txt`, `a.txt`. A linha de fila
-/// traz o caminho inteiro; a da cópia, só o relativo.
+/// traz o caminho inteiro; a da exclusão feita, só o relativo.
 fn finais_do_caminho(caminho: &str) -> impl Iterator<Item = &str> {
     caminho
         .char_indices()
@@ -310,8 +235,6 @@ mod tests {
             .collect()
     }
 
-    const FILA: &str =
-        "- \u{1b}[34mPath2\u{1b}[0m    \u{1b}[35mQueue copy to\u{1b}[0m Path1       - ";
     const FILA_APAGA: &str = "- Path2    Queue delete              - ";
 
     #[test]
@@ -338,6 +261,10 @@ mod tests {
         assert!(Lista::em_comum(anteriores, &atuais)[0].vazia());
     }
 
+    fn conjunto(nomes: &[&str]) -> HashSet<String> {
+        nomes.iter().map(|nome| nome.to_string()).collect()
+    }
+
     #[test]
     fn tirar_acha_o_nome_como_a_lista_o_escreve() {
         for (na_lista, nome) in [
@@ -347,118 +274,36 @@ mod tests {
             (r"nbsp\u00a0x", "nbsp\u{a0}x"),
             (r"a\nb\x07", "a\nb\u{7}"),
         ] {
-            let mut l = lista(&[(na_lista, "1"), ("outro", "1")]);
-            assert!(!l.tirar("a.txt"), "só o caminho inteiro");
-            assert!(l.tirar(nome), "{na_lista}");
-            assert!(!l.tirar(nome));
-            assert_eq!(l, lista(&[("outro", "1")]));
+            let mut l = duas(&[(na_lista, "1"), ("outro", "1")]);
+            assert!(!Lista::tirar(&mut l, &conjunto(&["a.txt", "asp"])));
+            assert!(Lista::tirar(&mut l, &conjunto(&[nome])), "{na_lista}");
+            assert!(!Lista::tirar(&mut l, &conjunto(&[nome])));
+            assert_eq!(l, duas(&[("outro", "1")]));
         }
     }
 
     #[test]
-    fn copia_precisa_do_log_e_das_duas_listas() {
-        let texto = log(&[
-            &format!("{FILA}/nuvem/novo"),
-            &format!("{FILA}/nuvem/faltou"),
-            &format!("{FILA}/nuvem/velho"),
-            &format!("{FILA}/nuvem/um-lado"),
-            &format!("{FILA}/nuvem/difere"),
-            "novo: Copied (new)",
-            "velho: Copied (replaced existing)",
-            "um-lado: Copied (new)",
-            "difere: Copied (new)",
-        ]);
-        let provas = Provas::do_log(&texto, Some(4));
-        let antes = duas(&[("velho", "1"), ("quieto", "1")]);
-        let mut novas = duas(&[
-            ("novo", "3"),
-            ("faltou", "3"),
-            ("velho", "9"),
-            ("um-lado", "3"),
-            ("difere", "3"),
-        ]);
-        novas[1].linhas.remove("\"um-lado\"");
-        novas[1] = {
-            let mut l = novas[1].clone();
-            l.linhas
-                .insert("\"difere\"".into(), "- 4 - - x \"difere\"".into());
-            l
-        };
-        let esperado = duas(&[("velho", "9"), ("quieto", "1"), ("novo", "3")]);
-        let depois = provas.aplicar(&antes, Some(&novas)).unwrap();
-        assert_eq!(depois[0].linhas, esperado[0].linhas);
-        assert_eq!(depois[1].linhas, esperado[1].linhas);
-        // Sem as listas novas, só o log: nada entra.
-        assert_eq!(provas.aplicar(&antes, None), None);
+    fn tirar_vale_para_quem_esta_num_lado_so() {
+        let mut l = [lista(&[("a", "1"), ("b", "1")]), lista(&[("b", "1")])];
+        assert!(Lista::tirar(&mut l, &conjunto(&["a"])));
+        assert_eq!(l, duas(&[("b", "1")]));
     }
 
     #[test]
-    fn copia_alheia_no_log_invalida_as_copias() {
-        let texto = log(&[
-            &format!("{FILA}/nuvem/foto.jpg"),
-            "foto.jpg: Copied (new)", // de um envio para outra pasta
-        ]);
-        let antes = duas(&[("x", "1")]);
-        let novas = duas(&[("x", "1"), ("foto.jpg", "3")]);
-        for contadas in [Some(0), Some(2), None] {
-            let provas = Provas::do_log(&texto, contadas);
-            assert_eq!(provas.aplicar(&antes, Some(&novas)), None, "{contadas:?}");
-        }
-        // O mesmo nome duas vezes: um deles não é da rodada.
-        let texto = texto + &log(&["foto.jpg: Copied (new)"]);
-        assert_eq!(Provas::do_log(&texto, Some(2)).copiados.len(), 0);
-    }
-
-    #[test]
-    fn apagado_sai_dos_dois_lados_so_com_a_fila_e_o_fim() {
+    fn apagado_so_com_a_fila_e_o_fim() {
         let texto = log(&[
             &format!("{FILA_APAGA}/casa/sub/foi"),
             &format!("{FILA_APAGA}/casa/faltou"),
+            "- Path2    Queue copy to Path1       - conta:nuvem/novo",
             "sub/foi: Moved (server-side)",
             "sub/foi: Moved into backup dir",
             "faltou: Moved (server-side)",
             "editado: Moved into backup dir",
+            "novo: Copied (new)",
         ]);
-        let antes = duas(&[("sub/foi", "1"), ("faltou", "1"), ("editado", "1")]);
-        let depois = Provas::do_log(&texto, None).aplicar(&antes, None).unwrap();
-        assert_eq!(depois, duas(&[("faltou", "1"), ("editado", "1")]));
-    }
-
-    #[test]
-    fn nomes_que_imitam_o_log_ou_tem_escape_nao_provam() {
-        // O arquivo se chama "a: Copied (new)", e só foi enfileirado.
-        let texto = log(&[
-            &format!("{FILA}/nuvem/a: Copied (new)"),
-            &format!("{FILA}/nuvem/a"),
-            "- Path2    File is new               - b: Copied (new)",
-        ]);
-        assert_eq!(Provas::do_log(&texto, Some(1)).copiados.len(), 0);
-        // Copiado de verdade, com o nome inteiro.
-        let texto = log(&[
-            &format!("{FILA}/nuvem/a: Copied (new)"),
-            "a: Copied (new): Copied (new)",
-        ]);
-        let provas = Provas::do_log(&texto, Some(1));
-        assert!(provas.copiados.contains("a: Copied (new)"));
-
-        // Aspas: na lista e na fila vêm escapadas, no log não.
-        let texto = log(&[
-            "- Path2    Queue copy to Path1       - \"/nuvem/asp\\\"as\"",
-            "asp\"as: Copied (new)",
-        ]);
-        let novas = duas(&[("asp\\\"as", "1"), ("x", "1")]);
-        let provas = Provas::do_log(&texto, Some(1));
-        assert_eq!(provas.aplicar(&duas(&[("x", "1")]), Some(&novas)), None);
-
-        // Quebra de linha num nome: o log inteiro deixa de valer.
-        let texto = log(&[&format!("{FILA}/nuvem/a"), "a: Copied (new)"]);
-        let provas = Provas::do_log(&texto, Some(1));
-        let novas = duas(&[("a", "1"), ("b\\nc", "1")]);
-        assert_eq!(provas.aplicar(&duas(&[("x", "1")]), Some(&novas)), None);
+        assert_eq!(apagados_no_log(&texto), conjunto(&["sub/foi"]));
         // Sem a data no começo não é linha do rclone.
-        assert_eq!(
-            Provas::do_log("a: Copied (new)", Some(1)),
-            Provas::default()
-        );
+        let sem_data = format!("INFO  : {FILA_APAGA}/x\nINFO  : x: Moved into backup dir");
+        assert!(apagados_no_log(&sem_data).is_empty());
     }
 }
