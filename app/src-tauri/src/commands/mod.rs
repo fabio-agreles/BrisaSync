@@ -591,6 +591,69 @@ mod tests {
         assert!(texto.lines().all(|linha| linha.chars().count() < 260));
     }
 
+    /// O endereço do login (com `state` e desafio PKCE) só vai à janela. O que
+    /// sobra de um login que falhou, e que poderia ir para a atividade ou para
+    /// o último erro, é a mensagem: ela e o relatório não podem contê-lo.
+    #[tokio::test]
+    async fn endereco_do_login_nao_chega_ao_relatorio_nem_a_atividade() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let endereco =
+            "https://endereco-marcado.invalid/?state=estado-marcado&code_challenge=desafio-marcado";
+        let ouvinte = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let porta = ouvinte.local_addr().unwrap().port();
+        let navegador = tokio::spawn(async move {
+            let mut fluxo = tokio::net::TcpStream::connect(("127.0.0.1", porta))
+                .await
+                .unwrap();
+            fluxo
+                .write_all(b"GET /?error=access_denied&state=estado-marcado HTTP/1.1\r\n\r\n")
+                .await
+                .unwrap();
+            let mut resposta = String::new();
+            let _ = fluxo.read_to_string(&mut resposta).await;
+        });
+        let erro = crate::login_google::esperar_no_navegador(
+            ouvinte,
+            "estado-marcado",
+            endereco,
+            Err(std::io::ErrorKind::NotFound.into()),
+            &|_, _| {},
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        navegador.await.unwrap();
+
+        let entrada = ActivityEntry {
+            id: "1".to_string(),
+            kind: "error".to_string(),
+            title: "Falha".to_string(),
+            detail: erro.clone(),
+            at: 1_700_000_000_000,
+            profile: None,
+            files: Vec::new(),
+            files_omitted: Default::default(),
+        };
+        let texto = montar_relatorio(&ContextoRelatorio {
+            versao_app: "1.0.0",
+            sistema: "linux",
+            rclone: None,
+            contas: &[],
+            profiles: &[],
+            settings: &Settings::default(),
+            atividade: &[entrada],
+            recuperacao: &[],
+            home: None,
+        });
+        for marca in ["endereco-marcado", "estado-marcado", "desafio-marcado"] {
+            assert!(!erro.contains(marca), "{erro}");
+            assert!(!texto.contains(marca), "{texto}");
+        }
+    }
+
     #[test]
     fn relatorio_nao_leva_token_de_erro() {
         let perfil = Profile {

@@ -406,26 +406,34 @@ const EN: Record<string, string> = {
     "To come back later, just connect again (the browser opens for authorization).",
 
   // ---- conectar conta / adicionar pasta ---------------------------------
-  "“Acesso bloqueado” ou “app em teste”":
-    "“Access blocked” or “app is being tested”",
-  "No Console do Google, em Público (Audience), adicione esta conta aos usuários de teste ou clique em Publicar app (Publish app).":
-    "In the Google Console, under Audience, add this account to the test users or click Publish app.",
-  "“App não verificado”":
-    "“App not verified”",
-  "Clique em Avançado e depois em Acessar. O app é o seu próprio projeto.":
-    "Click Advanced and then Go to the app. The app is your own project.",
+  "“Erro 403: access_denied” (app em teste)":
+    "“Error 403: access_denied” (app being tested)",
+  "No Console do Google, em Público (Audience), quem administra o projeto precisa adicionar esta conta aos usuários de teste ou clicar em Publicar app (Publish app).":
+    "In the Google Console, under Audience, whoever manages the project must add this account to the test users or click Publish app.",
+  "“Erro 400: redirect_uri_mismatch”":
+    "“Error 400: redirect_uri_mismatch”",
+  "“Erro 403: org_internal”":
+    "“Error 403: org_internal”",
+  "O projeto é Interno: entre com uma conta da organização ou mude o público para Externo, em Público (Audience).":
+    "The project is Internal: sign in with an account from the organization or change the audience to External, under Audience.",
+  "“Erro 400: admin_policy_enforced”":
+    "“Error 400: admin_policy_enforced”",
+  "É uma conta de empresa ou escola: o administrador precisa liberar o acesso.":
+    "This is a work or school account: the administrator has to allow access.",
+  "Aviso de que o Google não verificou o app":
+    "Warning that Google hasn’t verified the app",
+  "Clique em Avançado e depois em Acessar. Faça isso só se o projeto for seu ou de alguém em quem você confia.":
+    "Click Advanced and then Go to the app. Do this only if the project is yours or belongs to someone you trust.",
+  "Autorize de novo e escolha a mesma conta Google que criou o projeto.":
+    "Authorize again and choose the same Google account that created the project.",
+  "Procure o código do erro na página do Google.":
+    "Look for the error code on the Google page.",
+  "Cancelar a espera e voltar a autorizar":
+    "Stop waiting and go back to authorizing",
   "Entrei com uma conta diferente da que criou o projeto pessoal":
     "I signed in with an account other than the one that created the personal project",
-  "Comece de novo e escolha a mesma conta Google que criou o projeto.":
-    "Start again and choose the same Google account that created the project.",
-  "“redirect_uri_mismatch”":
-    "“Error: redirect_uri_mismatch”",
   "O cliente OAuth precisa ser do tipo App para computador (Desktop app). Crie um desse tipo e importe o JSON dele.":
     "The OAuth client must be a Desktop app. Create one of that type and import its JSON.",
-  "“Acesso restrito pela organização”":
-    "“Access restricted by your organization”",
-  "Em contas de empresa ou escola, quem libera o acesso é o administrador. Peça a liberação a ele ou use uma conta pessoal.":
-    "For work or school accounts, access is granted by the administrator. Ask them to allow it, or use a personal account.",
   "Nada apareceu":
     "Nothing showed up",
   "Durante a espera, clique em Copiar link e cole no navegador deste computador. Se a espera já terminou, autorize de novo para gerar outro link.":

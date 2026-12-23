@@ -121,14 +121,17 @@ export function DriveSetupWizard({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [endereco, setEndereco] = useState<EnderecoDoLogin | null>(null);
   const [copiou, setCopiou] = useState<boolean | null>(null);
-  /** Muda a cada tentativa: a resposta de uma espera abandonada é ignorada. */
-  const tentativa = useRef(0);
+  /**
+   * A espera em curso (`null` sem nenhuma). O que chegar de outra — sucesso,
+   * recusa ou endereço — é de uma espera abandonada e é ignorado.
+   */
+  const tentativa = useRef<symbol | null>(null);
 
   useEffect(
     () =>
       subscribe("oauth://endereco", (payload) => {
         const recebido = payload as EnderecoDoLogin;
-        if (recebido.provedor === "drive") setEndereco(recebido);
+        if (tentativa.current && recebido.provedor === "drive") setEndereco(recebido);
       }),
     [],
   );
@@ -149,7 +152,7 @@ export function DriveSetupWizard({
   }, [busy]);
 
   const desistirDaEspera = () => {
-    tentativa.current += 1;
+    tentativa.current = null;
     void api.cancelAuthorization().catch(() => undefined);
     setEndereco(null);
     setBusy(false);
@@ -185,16 +188,20 @@ export function DriveSetupWizard({
   };
 
   const autorizar = async () => {
-    const minha = ++tentativa.current;
+    const minha = Symbol();
+    tentativa.current = minha;
     setErroAuth(null);
     setEndereco(null);
     setCopiou(null);
     setBusy(true);
     try {
       await onConnect("drive", name, { clientId: clientId.trim(), clientSecret: clientSecret.trim() });
-      onClose();
+      // A conta criada depois de abandonada a espera não fecha o assistente
+      // em cima do que a pessoa está lendo (o app avisa que conectou).
+      if (minha === tentativa.current) onClose();
     } catch (cause) {
       if (minha !== tentativa.current) return;
+      tentativa.current = null;
       setErroAuth(errorMessage(cause));
       setEndereco(null);
       setBusy(false);
@@ -280,7 +287,8 @@ export function DriveSetupWizard({
     if (destino === "cliente") {
       return modo === "avancado" ? abrirGuia(titulosGuia.length - 1) : () => irPara("credenciais");
     }
-    return modo === "personal" ? () => irPara("credenciais") : null;
+    // Depois de um erro a tela de autorizar já está aberta: não há para onde ir.
+    return modo === "personal" && busy ? () => irPara("autorizar") : null;
   };
 
   // ── Passo 1: Escolha do modo ─────────────────────────────────────────────
@@ -860,6 +868,7 @@ export function DriveSetupWizard({
       {(busy || erroAuth) && (
         <details className="drive-manual">
           <summary>{t("O que apareceu na página do Google?")}</summary>
+          <p>{t("Procure o código do erro na página do Google.")}</p>
           <ul className="drive-passos">
             {AJUDA_DO_GOOGLE.map((caso) => {
               const ir = caso.passo ? irAoDestino(caso.passo) : null;
@@ -879,8 +888,20 @@ export function DriveSetupWizard({
                           ir();
                         }}
                       >
-                        {busy ? t("Cancelar a espera e ir para esse passo") : t("Ir para esse passo")}
+                        {!busy
+                          ? t("Ir para esse passo")
+                          : caso.passo === "autorizar"
+                            ? t("Cancelar a espera e voltar a autorizar")
+                            : t("Cancelar a espera e ir para esse passo")}
                       </button>
+                    </>
+                  )}
+                  {!ir && caso.linkPublico && (
+                    <>
+                      <br />
+                      <LinkExterno href={noProjeto(URL_CONSOLE.publico, projectId)}>
+                        {t("Abrir Público (Audience)")}
+                      </LinkExterno>
                     </>
                   )}
                 </li>

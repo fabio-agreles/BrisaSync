@@ -61,7 +61,7 @@ pub(crate) async fn autorizar(
 
 /// Entrega o endereço à tela e espera o retorno. Navegador que não abre não
 /// derruba o login: a pessoa pode copiar o link e abrir por conta própria.
-async fn esperar_no_navegador(
+pub(crate) async fn esperar_no_navegador(
     ouvinte: TcpListener,
     estado: &str,
     endereco: &str,
@@ -503,6 +503,8 @@ mod testes {
         abertura: std::io::Result<crate::commands::Abertura>,
         aguardar: usize,
     ) -> (String, Vec<(String, bool)>) {
+        // O sinal de Cancelar é global: outro teste não pode ligá-lo no meio.
+        let _trava = TRAVA.lock().unwrap_or_else(|erro| erro.into_inner());
         let ouvinte = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let porta = ouvinte.local_addr().unwrap().port();
         let avisos = std::sync::Arc::new(Mutex::new(Vec::new()));
