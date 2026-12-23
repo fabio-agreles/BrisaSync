@@ -1289,13 +1289,18 @@ pub(super) async fn start_profile_inner(
         conflict_resolve,
         confirmar_exclusoes && !resync,
     );
-    // Também por quantidade. Num resync (nada é apagado) a contagem anterior é
-    // de outra configuração ou não serve: fica a metade.
+    // Também por quantidade, sobre a lista que o rclone vai usar como base; a
+    // contagem salva na pasta é só a reserva de quando ela não se deixa ler.
+    // Num resync nada é apagado: fica a metade.
     let limite = state.settings.lock().await.max_exclusoes;
-    params["maxDelete"] = json!(crate::exclusoes::porcentagem(
-        limite,
-        profile.itens_na_ultima_rodada.filter(|_| !resync),
-    ));
+    let itens = if resync {
+        None
+    } else {
+        itens_da_lista_vigente(state, &remote, &profile.local_path)
+            .await
+            .or(profile.itens_na_ultima_rodada)
+    };
+    params["maxDelete"] = json!(crate::exclusoes::porcentagem(limite, itens));
 
     // Admissão: da última conferência até registrar a tarefa, ninguém grava
     // a pasta nem coleta as tarefas para pausar (ver `AppState::admissao`).
@@ -2110,6 +2115,30 @@ async fn aplicar_bwlimit(state: &AppState, bandwidth: &Option<String>) {
     {
         eprintln!("não foi possível aplicar o limite de banda ({rate}): {erro}");
     }
+}
+
+/// Arquivos na lista atual do bisync para este par (`<sessão>.path1.lst`, no
+/// cache do rclone). `None` = não há lista ou não deu para ler.
+async fn itens_da_lista_vigente(state: &AppState, remoto: &str, local: &str) -> Option<u64> {
+    let caminhos = state
+        .rclone
+        .call("config/paths", json!({}), Duration::from_secs(15))
+        .await
+        .ok()?;
+    let dir = Path::new(caminhos.get("cache")?.as_str()?).join("bisync");
+    let sessoes = nomes_possiveis_da_sessao(remoto, local);
+    // Com os dois nomes presentes, vale a lista maior (limite mais apertado).
+    tokio::task::spawn_blocking(move || {
+        sessoes
+            .iter()
+            .filter_map(|sessao| {
+                crate::exclusoes::contar_itens_da_lista(&dir.join(format!("{sessao}.path1.lst")))
+            })
+            .max()
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// Trava de execução interrompida (app fechado no meio de um bisync) faria a

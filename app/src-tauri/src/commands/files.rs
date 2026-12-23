@@ -1614,9 +1614,11 @@ async fn resolver_com_a_pasta_reservada(
     // falhar, a rodada normal ainda propaga a resolução — ou para na trava,
     // e aí quem decide é o usuário, pelo botão "Confirmar exclusões". A trava
     // também pode disparar com o espelho em dia: o bisync conta as exclusões
-    // de cada lado mesmo quando os dois mudaram igual, e numa pasta de poucos
-    // arquivos as duas cópias passam dos 50%. Mesmo assim a resolução já está
-    // nos dois lados, e confirmar só acerta as listagens.
+    // de cada lado mesmo quando os dois mudaram igual, e cada resolução remove
+    // até duas cópias. Elas podem passar da metade de uma pasta de poucos
+    // arquivos ou, muitas resolvidas antes da rodada, do limite por quantidade
+    // (`exclusoes::porcentagem`). Mesmo assim a resolução já está nos dois
+    // lados, e confirmar só acerta as listagens.
     if let Some(pasta_rel) = pasta_relativa(raiz, folder) {
         if let Err(erro) = espelhar_na_nuvem(state, remote, &pasta_rel, &passos).await {
             state

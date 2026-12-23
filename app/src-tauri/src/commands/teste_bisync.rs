@@ -1988,6 +1988,65 @@ async fn limite_por_quantidade_barra_antes_da_metade() {
     let _ = fs::remove_dir_all(&raiz);
 }
 
+/// Conta que, como o Drive e o OneDrive, dá o próprio nome às listas do bisync
+/// (o `alias` de `conta_de_teste` usa o caminho real por baixo).
+fn conta_com_nome_proprio(nome: &str, base: &Path) -> String {
+    let conta = conta_de_teste(nome, base);
+    let prefixo = format!("RCLONE_CONFIG_{}", conta.to_uppercase());
+    std::env::set_var(format!("{prefixo}_TYPE"), "chunker");
+    conta
+}
+
+/// O limite sai da lista que o rclone vai usar como base, não do número salvo:
+/// sem contagem (pasta vinda da 1.2.1) ou com uma velha, já vale na rodada.
+#[tokio::test]
+async fn limite_vale_com_contagem_salva_ausente_ou_velha() {
+    if !achar_rclone() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "rclone não encontrado no CI"
+        );
+        eprintln!("rclone não encontrado: teste pulado");
+        return;
+    }
+    let raiz = pasta_temporaria("vigente");
+    let (base, local) = (raiz.join("base"), raiz.join("local"));
+    let nuvem = base.join("nuvem");
+    for i in 0..1000 {
+        escrever(&nuvem, &format!("a{i}.txt"), "x");
+    }
+    fs::create_dir_all(&local).unwrap();
+    let conta = conta_com_nome_proprio("vigente", &base);
+    let state = crate::state::AppState::load(raiz.join("dados"));
+    let _limpeza = LimpezaDoCache::preparar(&state, &raiz).await;
+    state.settings.lock().await.max_exclusoes = 100;
+    let mut perfil = perfil_real("p-vig", &conta, &local);
+    perfil.resync_needed = true;
+    perfil.last_sync = None;
+    state.profiles.lock().await.push(perfil);
+
+    assert_eq!(rodada_do_app(&state, "p-vig", false).await, "");
+    for i in 0..200 {
+        fs::remove_file(local.join(format!("a{i}.txt"))).unwrap();
+    }
+    // 20% da lista: passaria nos 50% que valeriam sem contagem (ou com a
+    // velha, de 100 arquivos).
+    for salva in [None, Some(100)] {
+        state.profiles.lock().await[0].itens_na_ultima_rodada = salva;
+        assert_eq!(
+            rodada_do_app(&state, "p-vig", false).await,
+            "too many deletes",
+            "{salva:?}"
+        );
+        assert_eq!(walk(&nuvem).len(), 1000, "nada pode sumir da nuvem");
+    }
+    assert_eq!(rodada_do_app(&state, "p-vig", true).await, "");
+    assert_eq!(walk(&nuvem).len(), 800);
+
+    state.rclone.stop().await;
+    let _ = fs::remove_dir_all(&raiz);
+}
+
 /// Conclui, como o monitor, as tarefas já terminadas: `(pasta, moveu, nomes)`.
 async fn colher_rodadas(state: &crate::state::AppState) -> Vec<(String, bool, usize)> {
     let mut colhidas = Vec::new();

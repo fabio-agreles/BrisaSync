@@ -720,8 +720,8 @@ const EN: Record<string, string> = {
   "30 minutos": "30 minutes",
   "1 hora": "1 hour",
   "Perguntar antes de apagar muitos arquivos": "Ask before deleting many files",
-  "A sincronização para e pede confirmação quando vai apagar mais que cerca desta quantidade, ou mais da metade da pasta. A quantidade passa a valer depois que a pasta sincroniza uma vez.":
-    "The sync stops and asks for confirmation when it is about to delete more than roughly this many files, or more than half of the folder. The number takes effect once the folder has synced one time.",
+  "A sincronização para e pede confirmação quando vai apagar mais arquivos que isto, ou mais da metade da pasta. A pergunta pode vir um pouco antes desse número. Em pastas muito grandes, o mínimo para perguntar é 1% dos arquivos.":
+    "The sync stops and asks for confirmation when it is about to delete more files than this, or more than half of the folder. The question may come a little before that number. In very large folders, the minimum for asking is 1% of the files.",
   "Limite de exclusões de uma vez": "Limit of deletions at once",
   "100 arquivos": "100 files",
   "500 arquivos": "500 files",

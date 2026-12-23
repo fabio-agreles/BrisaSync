@@ -145,7 +145,7 @@ export function AbaSincronizacao({
               <div className="row-title">{t("Perguntar antes de apagar muitos arquivos")}</div>
               <div className="row-desc">
                 {t(
-                  "A sincronização para e pede confirmação quando vai apagar mais que cerca desta quantidade, ou mais da metade da pasta. A quantidade passa a valer depois que a pasta sincroniza uma vez.",
+                  "A sincronização para e pede confirmação quando vai apagar mais arquivos que isto, ou mais da metade da pasta. A pergunta pode vir um pouco antes desse número. Em pastas muito grandes, o mínimo para perguntar é 1% dos arquivos.",
                 )}
               </div>
             </div>

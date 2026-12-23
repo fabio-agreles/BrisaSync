@@ -1,7 +1,7 @@
 //! Limite de exclusões de uma rodada também por quantidade de arquivos.
 //!
 //! O rclone só aceita uma porcentagem inteira (`maxDelete`): a quantidade
-//! escolhida vira porcentagem dos itens que a pasta tinha na última rodada.
+//! escolhida vira porcentagem dos itens da lista que ele vai usar como base.
 
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -11,12 +11,15 @@ use std::path::Path;
 pub(crate) const METADE: u8 = 50;
 
 /// `maxDelete` de uma rodada. `limite` é a quantidade escolhida (0 = só a
-/// metade) e `itens`, o total da última rodada (`None` = desconhecido).
+/// metade) e `itens`, o total de antes da rodada (`None` = desconhecido).
+/// Arredonda para baixo, para perguntar antes e não depois; só o mínimo de 1%
+/// deixa passar mais que o limite, em pastas muito grandes.
 pub(crate) fn porcentagem(limite: u64, itens: Option<u64>) -> u8 {
     match itens {
         Some(itens) if limite > 0 && itens > 0 => limite
             .saturating_mul(100)
-            .div_ceil(itens)
+            .checked_div(itens)
+            .unwrap_or_default()
             .clamp(1, u64::from(METADE)) as u8,
         _ => METADE,
     }
@@ -45,12 +48,13 @@ mod tests {
         for (limite, itens, esperado) in [
             (500, None, 50),
             (500, Some(600), 50),
-            (500, Some(12_000), 5),
+            (500, Some(12_000), 4),
             (100, Some(12_000), 1),
             (500, Some(1_000_000), 1),
             (0, Some(12_000), 50),
             (500, Some(0), 50),
             (100, Some(1000), 10),
+            (100, Some(9999), 1),
             (u64::MAX, Some(10), 50),
         ] {
             assert_eq!(porcentagem(limite, itens), esperado, "{limite} {itens:?}");

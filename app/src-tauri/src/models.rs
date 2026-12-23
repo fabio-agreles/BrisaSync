@@ -54,9 +54,9 @@ pub struct Profile {
     /// do bisync que só cede com `force`.
     #[serde(default)]
     pub deletes_blocked: bool,
-    /// Arquivos que a pasta tinha ao fim da última rodada boa: converte o
-    /// `Settings::max_exclusoes` em porcentagem. `None` = desconhecido, e vale
-    /// a metade.
+    /// Arquivos que a pasta tinha ao fim da última rodada boa. Reserva para
+    /// converter o `Settings::max_exclusoes` em porcentagem quando a lista do
+    /// bisync não se deixa ler; `None` = desconhecido.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub itens_na_ultima_rodada: Option<u64>,
 }
