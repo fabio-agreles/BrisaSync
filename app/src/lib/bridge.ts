@@ -10,6 +10,7 @@ import type {
   FolderSize,
   NewProfile,
   OAuthInfo,
+  Previa,
   Profile,
   RemoteEntry,
   Settings,
@@ -37,6 +38,10 @@ export type Backend = {
   deleteAccount(account: string): Promise<void>;
   /** `force` confirma exclusões que a trava de segurança do bisync barrou. */
   startSync(id: string, resync?: boolean, force?: boolean): Promise<Snapshot>;
+  /** O que a próxima sincronização da pasta faria, sem alterar nada. */
+  previewSync(id: string): Promise<Previa>;
+  /** Cancela a prévia da pasta; responde com a pasta já livre. */
+  cancelPreview(id: string): Promise<void>;
   setPaused(paused: boolean, durationMin?: number): Promise<Snapshot>;
   stopAll(): Promise<Snapshot>;
   syncStatus(): Promise<Snapshot>;
@@ -110,6 +115,8 @@ const desktop: Backend = {
   deleteProfile: (id) => invoke("delete_profile", { id }),
   deleteAccount: (account) => invoke("delete_account", { account }),
   startSync: (id, resync, force) => invoke("start_sync", { id, resync, force }),
+  previewSync: (id) => invoke("preview_sync", { id }),
+  cancelPreview: (id) => invoke("cancel_preview", { id }),
   setPaused: (paused, durationMin) => invoke("set_paused", { paused, durationMin }),
   stopAll: () => invoke("stop_all"),
   syncStatus: () => invoke("sync_status"),
@@ -169,6 +176,8 @@ const demo: Backend = {
   deleteProfile: (id) => demoBackend.deleteProfile(id),
   deleteAccount: (account) => demoBackend.deleteAccount(account),
   startSync: (id, resync, force) => demoBackend.startSync(id, resync, force),
+  previewSync: (id) => demoBackend.previewSync(id),
+  cancelPreview: (id) => demoBackend.cancelPreview(id),
   setPaused: (paused, durationMin) => demoBackend.setPaused(paused, durationMin),
   stopAll: () => demoBackend.stopAll(),
   syncStatus: () => demoBackend.syncStatus(),

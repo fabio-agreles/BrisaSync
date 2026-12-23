@@ -2,7 +2,9 @@ import type {
   Account,
   ActivityEntry,
   Conflict,
+  GrupoDaPrevia,
   NewProfile,
+  Previa,
   Profile,
   RemoteEntry,
   Settings,
@@ -333,6 +335,44 @@ class DemoBackend {
       id,
     );
     return this.snapshot();
+  }
+
+  private previasCanceladas = new Set<string>();
+
+  async previewSync(id: string): Promise<Previa> {
+    this.previasCanceladas.delete(id);
+    for (let passo = 0; passo < 9; passo += 1) {
+      await delay(100);
+      if (this.previasCanceladas.delete(id)) {
+        throw { code: "previa_cancelada", message: "a prévia foi cancelada" };
+      }
+    }
+    const grupo = (bytes: number | null = 0, ...nomes: string[]): GrupoDaPrevia => ({
+      quantos: nomes.length,
+      bytes,
+      nomes,
+    });
+    const ressincroniza = this.profiles.find((item) => item.id === id)?.resyncNeeded ?? false;
+    return {
+      enviar: grupo(3.1 * MB, "Orçamento 2026.ods", "briefing/escopo.md"),
+      baixar: grupo(
+        18.4 * MB,
+        "Fotos/serra-do-rio.jpg",
+        "briefing/reunião-12.md",
+        "Relatório anual 2026.pdf",
+      ),
+      apagarAqui: ressincroniza ? grupo() : grupo(12 * 1024, "rascunho-antigo.txt"),
+      apagarNaNuvem: grupo(),
+      conflitos: ressincroniza ? grupo() : grupo(null, "Relatório final.docx"),
+      barrada: null,
+      ressincroniza,
+      feitaEm: now(),
+    };
+  }
+
+  async cancelPreview(id: string) {
+    this.previasCanceladas.add(id);
+    await delay(100);
   }
 
   async setPaused(paused: boolean, durationMin?: number) {

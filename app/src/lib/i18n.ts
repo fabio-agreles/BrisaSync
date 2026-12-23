@@ -1214,6 +1214,41 @@ const EN: Record<string, string> = {
   "Habilitar a Google Drive API": "Enable the Google Drive API",
   "As novas contas do Google Drive usam o projeto escolhido no assistente de conexão, e cada conta já conectada continua com o projeto com que foi autorizada. Estes campos não mudam as contas existentes.":
     "New Google Drive accounts use the project chosen in the connection wizard, and each connected account keeps the project it was authorized with. These fields don't change existing accounts.",
+  "Adicionar e ver antes": "Add and preview",
+  "“Adicionar e ver antes” mostra o que seria copiado, sem mexer em nenhum arquivo.":
+    "“Add and preview” shows what would be copied, without touching any file.",
+  "Ver o que vai mudar": "See what will change",
+  "O que vai mudar em {pasta}": "What will change in {pasta}",
+  "Na fila.": "Queued.",
+  "Comparando os dois lados. Nenhum arquivo é alterado.":
+    "Comparing both sides. No file is changed.",
+  "Não foi possível fazer a prévia": "Could not make the preview",
+  "Prévia feita às {hora}. Nenhum arquivo foi alterado. O que mudar até a sincronização pode mudar esta lista.":
+    "Preview made at {hora}. No file was changed. Anything that changes before the sync may change this list.",
+  "Os dois lados serão juntados: o que falta em um é copiado do outro, e nada será apagado. Se um arquivo for diferente, fica a versão mais nova e a outra vai para a lixeira.":
+    "Both sides will be merged: what is missing on one is copied from the other, and nothing will be deleted. If a file differs, the newest version stays and the other goes to the trash.",
+  "São muitas exclusões de uma vez. A sincronização vai parar antes de mudar qualquer coisa e pedir a sua confirmação.":
+    "That is many deletions at once. The sync will stop before changing anything and ask for your confirmation.",
+  "Todos os arquivos de um dos lados mudaram de uma vez. A sincronização vai parar antes de mudar qualquer coisa e pedir a sua confirmação.":
+    "All files on one side changed at once. The sync will stop before changing anything and ask for your confirmation.",
+  "Para decidir, feche e toque no aviso da pasta.":
+    "To decide, close this and tap the folder's notice.",
+  "Nada a mudar: os dois lados estão iguais.": "Nothing to change: both sides are the same.",
+  "{n} arquivo vai para a nuvem": "{n} file goes to the cloud",
+  "{n} arquivos vão para a nuvem": "{n} files go to the cloud",
+  "{n} arquivo vem para este computador": "{n} file comes to this computer",
+  "{n} arquivos vêm para este computador": "{n} files come to this computer",
+  "{n} arquivo será apagado deste computador": "{n} file will be deleted from this computer",
+  "{n} arquivos serão apagados deste computador": "{n} files will be deleted from this computer",
+  "{n} arquivo será apagado da nuvem": "{n} file will be deleted from the cloud",
+  "{n} arquivos serão apagados da nuvem": "{n} files will be deleted from the cloud",
+  "{n} arquivo mudou nos dois lados: as duas versões ficam":
+    "{n} file changed on both sides: both versions are kept",
+  "{n} arquivos mudaram nos dois lados: as duas versões ficam":
+    "{n} files changed on both sides: both versions are kept",
+  "e mais {n}": "and {n} more",
+  "Deixar desativada": "Leave it off",
+  "Remover pasta": "Remove folder",
 };
 
 export type ChaveDeTraducao = keyof typeof EN;

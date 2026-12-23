@@ -104,11 +104,18 @@ export function useProfiles(
   );
 
   const addFolder = useCallback(
-    async (input: { account: string; remotePath: string; localPath: string }) => {
-      const profile = await api.createProfile({ ...input, enabled: true });
+    // `verAntes`: a pasta nasce desativada, para a prévia vir antes de qualquer
+    // sincronização.
+    async (
+      input: { account: string; remotePath: string; localPath: string },
+      verAntes = false,
+    ): Promise<Profile> => {
+      const profile = await api.createProfile({ ...input, enabled: !verAntes });
       setProfiles((items) => [...items, profile]);
+      if (verAntes) return profile;
       notify(tr("Pasta adicionada. Sincronizando pela primeira vez…"), "ok");
       void syncProfile(profile.id, true);
+      return profile;
     },
     [notify, syncProfile],
   );

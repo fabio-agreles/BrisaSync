@@ -123,6 +123,29 @@ export type Settings = {
   maxExclusoes: number;
 };
 
+/** Um tipo de mudança na prévia: todos contados, só os primeiros com nome. */
+export type GrupoDaPrevia = {
+  quantos: number;
+  /** Soma aproximada; `null` quando o tamanho de algum não é conhecido. */
+  bytes: number | null;
+  nomes: string[];
+};
+
+/** O que a próxima sincronização de uma pasta faria (nada foi alterado). */
+export type Previa = {
+  enviar: GrupoDaPrevia;
+  baixar: GrupoDaPrevia;
+  apagarAqui: GrupoDaPrevia;
+  apagarNaNuvem: GrupoDaPrevia;
+  /** Mudaram dos dois lados: as duas versões ficam. */
+  conflitos: GrupoDaPrevia;
+  /** Trava de segurança em que a sincronização pararia. */
+  barrada: "exclusoes" | "todos_mudaram" | null;
+  /** A sincronização junta os dois lados e não apaga nada. */
+  ressincroniza: boolean;
+  feitaEm: number;
+};
+
 export type FolderSize = {
   count: number;
   bytes: number;

@@ -1902,6 +1902,33 @@ a {
   border-radius: var(--radius-code);
 }
 
+/* Prévia da sincronização: um bloco por tipo de mudança, com os nomes dentro. */
+.previa-grupo {
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+
+.previa-grupo summary {
+  cursor: pointer;
+  font-weight: 550;
+}
+
+.previa-grupo summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-code);
+}
+
+.previa-grupo ul {
+  max-height: 180px;
+  margin: 8px 0 0;
+  padding-left: 18px;
+  overflow-y: auto;
+  font-size: var(--fs-sm);
+  color: var(--text-soft);
+  overflow-wrap: anywhere;
+}
+
 .conflict-path {
   margin-top: 4px;
   font-size: var(--fs-sm);

@@ -1,0 +1,239 @@
+import { useEffect, useRef, useState } from "react";
+import { Icon } from "./Icons";
+import { Modal } from "./Modal";
+import { api, errorCode, errorMessage } from "../lib/bridge";
+import { causaDoErro } from "../lib/erros";
+import { dicaDaFila, esperaRessincronizar } from "../lib/estadoDaPasta";
+import { clock, formatBytes } from "../lib/format";
+import { useT } from "../lib/i18n";
+import type { GrupoDaPrevia, Previa, Profile } from "../lib/types";
+
+/// O que a próxima sincronização da pasta faria. A prévia não altera nada;
+/// fechar a janela no meio a cancela.
+export function PreviaModal({
+  profile,
+  nova = false,
+  profiles,
+  runningProfiles,
+  onClose,
+  onSync,
+  onDelete,
+}: {
+  profile: Profile;
+  /** Acabou de ser adicionada, desativada: a janela pergunta o que fazer com ela. */
+  nova?: boolean;
+  profiles: Profile[];
+  /** Pastas com rodada em andamento, de `snapshot.runningProfiles`. */
+  runningProfiles?: string[];
+  onClose: () => void;
+  onSync: () => Promise<void>;
+  onDelete: () => Promise<void>;
+}) {
+  const t = useT();
+  const id = profile.id;
+  const [previa, setPrevia] = useState<Previa | null>(null);
+  const [erro, setErro] = useState<string | null>(null);
+  const [tentativa, setTentativa] = useState(0);
+  const [ocupado, setOcupado] = useState(false);
+  const emCurso = useRef(false);
+
+  useEffect(() => {
+    let vivo = true;
+    setPrevia(null);
+    setErro(null);
+    // No próximo tique: o modo estrito do React monta, desmonta e monta de novo,
+    // e a segunda prévia encontraria a pasta ocupada pela primeira.
+    const inicio = setTimeout(() => {
+      emCurso.current = true;
+      api
+        .previewSync(id)
+        .then((resultado) => {
+          if (vivo) setPrevia(resultado);
+        })
+        .catch((cause) => {
+          if (!vivo) return;
+          const texto = errorMessage(cause);
+          const causa = causaDoErro(texto, errorCode(cause));
+          setErro(causa ? `${t(causa.titulo)}. ${t(causa.acao)}` : texto);
+        })
+        .finally(() => {
+          if (vivo) emCurso.current = false;
+        });
+    }, 0);
+    return () => {
+      vivo = false;
+      clearTimeout(inicio);
+      if (!emCurso.current) return;
+      emCurso.current = false;
+      void api.cancelPreview(id).catch(() => undefined);
+    };
+    // `t` muda só com o idioma, que não refaz a prévia.
+  }, [id, tentativa]);
+
+  // Sincronizar e remover esperam a prévia soltar a pasta.
+  const encerrarCom = async (acao: () => Promise<void>) => {
+    setOcupado(true);
+    if (emCurso.current) {
+      emCurso.current = false;
+      await api.cancelPreview(id).catch(() => undefined);
+    }
+    onClose();
+    await acao();
+  };
+
+  const carregando = previa === null && erro === null;
+  const naFrente = (runningProfiles ?? []).filter((outra) => outra !== id);
+  // Nestas a sincronização comum é recusada: a escolha é feita no aviso da pasta.
+  const esperaEscolha = profile.deletesBlocked === true || esperaRessincronizar(profile);
+  const podeSincronizar = nova || (previa !== null && profile.enabled && !esperaEscolha);
+
+  return (
+    <Modal
+      wide
+      title={t("O que vai mudar em {pasta}", { pasta: profile.remotePath || profile.account })}
+      onClose={onClose}
+      footer={
+        <>
+          {nova ? (
+            <button
+              className="btn ghost"
+              onClick={() => void encerrarCom(onDelete)}
+              disabled={ocupado}
+            >
+              {t("Remover pasta")}
+            </button>
+          ) : null}
+          <button className="btn ghost" onClick={onClose} disabled={ocupado}>
+            {nova ? t("Deixar desativada") : carregando ? t("Cancelar") : t("Fechar")}
+          </button>
+          {erro !== null ? (
+            <button className="btn" onClick={() => setTentativa((n) => n + 1)} disabled={ocupado}>
+              {t("Tentar de novo")}
+            </button>
+          ) : null}
+          {podeSincronizar ? (
+            <button
+              className="btn primary"
+              onClick={() => void encerrarCom(onSync)}
+              disabled={ocupado}
+            >
+              <Icon name="refresh" size={15} />
+              {t("Sincronizar agora")}
+            </button>
+          ) : null}
+        </>
+      }
+    >
+      <div aria-live="polite">
+        {carregando ? (
+          <p className="muted">
+            <Icon name="refresh" size={15} className="spin" />{" "}
+            {naFrente.length > 0
+              ? `${t("Na fila.")} ${dicaDaFila(profiles, naFrente, t)}`
+              : t("Comparando os dois lados. Nenhum arquivo é alterado.")}
+          </p>
+        ) : null}
+        {erro !== null ? (
+          <div className="banner danger">
+            <Icon name="alert" size={16} />
+            <span>
+              {t("Não foi possível fazer a prévia")}: {erro}
+            </span>
+          </div>
+        ) : null}
+        {previa ? <Resultado previa={previa} esperaEscolha={esperaEscolha} /> : null}
+      </div>
+    </Modal>
+  );
+}
+
+function Resultado({ previa, esperaEscolha }: { previa: Previa; esperaEscolha: boolean }) {
+  const t = useT();
+  const n = (grupo: GrupoDaPrevia) => ({ n: grupo.quantos });
+  const { enviar, baixar, apagarAqui, apagarNaNuvem, conflitos } = previa;
+  // As exclusões primeiro: são as que mais importa conferir.
+  const grupos: [string, GrupoDaPrevia][] = [
+    [
+      apagarAqui.quantos === 1
+        ? t("{n} arquivo será apagado deste computador", n(apagarAqui))
+        : t("{n} arquivos serão apagados deste computador", n(apagarAqui)),
+      apagarAqui,
+    ],
+    [
+      apagarNaNuvem.quantos === 1
+        ? t("{n} arquivo será apagado da nuvem", n(apagarNaNuvem))
+        : t("{n} arquivos serão apagados da nuvem", n(apagarNaNuvem)),
+      apagarNaNuvem,
+    ],
+    [
+      conflitos.quantos === 1
+        ? t("{n} arquivo mudou nos dois lados: as duas versões ficam", n(conflitos))
+        : t("{n} arquivos mudaram nos dois lados: as duas versões ficam", n(conflitos)),
+      conflitos,
+    ],
+    [
+      enviar.quantos === 1
+        ? t("{n} arquivo vai para a nuvem", n(enviar))
+        : t("{n} arquivos vão para a nuvem", n(enviar)),
+      enviar,
+    ],
+    [
+      baixar.quantos === 1
+        ? t("{n} arquivo vem para este computador", n(baixar))
+        : t("{n} arquivos vêm para este computador", n(baixar)),
+      baixar,
+    ],
+  ];
+  const comMudanca = grupos.filter(([, grupo]) => grupo.quantos > 0);
+
+  return (
+    <>
+      <p className="muted" style={{ fontSize: "var(--fs-sm)", margin: "0 0 10px" }}>
+        {t(
+          "Prévia feita às {hora}. Nenhum arquivo foi alterado. O que mudar até a sincronização pode mudar esta lista.",
+          { hora: clock(previa.feitaEm) },
+        )}
+      </p>
+      {previa.ressincroniza ? (
+        <div className="banner info" style={{ marginBottom: 10 }}>
+          <Icon name="info" size={16} />
+          {t(
+            "Os dois lados serão juntados: o que falta em um é copiado do outro, e nada será apagado. Se um arquivo for diferente, fica a versão mais nova e a outra vai para a lixeira.",
+          )}
+        </div>
+      ) : null}
+      {previa.barrada ? (
+        <div className="banner danger" style={{ marginBottom: 10 }}>
+          <Icon name="alert" size={16} />
+          {previa.barrada === "todos_mudaram"
+            ? t(
+                "Todos os arquivos de um dos lados mudaram de uma vez. A sincronização vai parar antes de mudar qualquer coisa e pedir a sua confirmação.",
+              )
+            : t(
+                "São muitas exclusões de uma vez. A sincronização vai parar antes de mudar qualquer coisa e pedir a sua confirmação.",
+              )}
+        </div>
+      ) : null}
+      {comMudanca.map(([titulo, grupo]) => (
+        <details className="previa-grupo" key={titulo}>
+          <summary>
+            {titulo}
+            {grupo.bytes ? <span className="muted"> · {formatBytes(grupo.bytes)}</span> : null}
+          </summary>
+          <ul>
+            {grupo.nomes.map((nome) => (
+              <li key={nome}>{nome}</li>
+            ))}
+            {grupo.quantos > grupo.nomes.length ? (
+              <li>{t("e mais {n}", { n: grupo.quantos - grupo.nomes.length })}</li>
+            ) : null}
+          </ul>
+        </details>
+      ))}
+      {comMudanca.length === 0 && !previa.barrada ? (
+        <p>{t("Nada a mudar: os dois lados estão iguais.")}</p>
+      ) : null}
+      {esperaEscolha ? <p>{t("Para decidir, feche e toque no aviso da pasta.")}</p> : null}
+    </>
+  );
+}

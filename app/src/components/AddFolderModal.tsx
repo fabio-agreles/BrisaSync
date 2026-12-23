@@ -19,7 +19,11 @@ export function AddFolderModal({
   accounts: Account[];
   defaultAccount?: string;
   onClose: () => void;
-  onCreate: (input: { account: string; remotePath: string; localPath: string }) => Promise<void>;
+  /** `verAntes`: adiciona desativada e abre a prévia, em vez de sincronizar. */
+  onCreate: (
+    input: { account: string; remotePath: string; localPath: string },
+    verAntes: boolean,
+  ) => Promise<void>;
   notify: (message: string, kind?: ToastKind) => void;
 }) {
   const inicial = accounts.some((item) => item.name === defaultAccount)
@@ -91,7 +95,7 @@ export function AddFolderModal({
     }
   };
 
-  const submit = async () => {
+  const submit = async (verAntes: boolean) => {
     if (!account) {
       setError(t("Conecte uma conta primeiro."));
       return;
@@ -103,11 +107,14 @@ export function AddFolderModal({
     setBusy(true);
     setError(null);
     try {
-      await onCreate({
-        account,
-        remotePath: remotePath.trim().replace(/^\/+|\/+$/g, ""),
-        localPath: localPath.trim(),
-      });
+      await onCreate(
+        {
+          account,
+          remotePath: remotePath.trim().replace(/^\/+|\/+$/g, ""),
+          localPath: localPath.trim(),
+        },
+        verAntes,
+      );
       onClose();
     } catch (cause) {
       setError(errorMessage(cause));
@@ -124,7 +131,10 @@ export function AddFolderModal({
           <button className="btn ghost" onClick={onClose} disabled={busy}>
             {t("Cancelar")}
           </button>
-          <button className="btn primary" onClick={() => void submit()} disabled={busy}>
+          <button className="btn" onClick={() => void submit(true)} disabled={busy}>
+            {t("Adicionar e ver antes")}
+          </button>
+          <button className="btn primary" onClick={() => void submit(false)} disabled={busy}>
             {busy ? <Icon name="refresh" size={15} className="spin" /> : <Icon name="plus" size={15} />}
             {t("Adicionar")}
           </button>
@@ -263,6 +273,10 @@ export function AddFolderModal({
         </div>
         <span className="hint">{t("A pasta é criada se não existir.")}</span>
       </div>
+
+      <p className="muted" style={{ fontSize: "var(--fs-sm)" }}>
+        {t("“Adicionar e ver antes” mostra o que seria copiado, sem mexer em nenhum arquivo.")}
+      </p>
 
       {error ? (
         <div className="banner danger">

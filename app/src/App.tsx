@@ -3,6 +3,7 @@ import { isPermissionGranted, requestPermission } from "@tauri-apps/plugin-notif
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette";
 import { AddAccountModal } from "./components/AddAccountModal";
 import { AddFolderModal } from "./components/AddFolderModal";
+import { PreviaModal } from "./components/PreviaModal";
 import { Modal } from "./components/Modal";
 import { OnboardingModal } from "./components/OnboardingModal";
 import { Sidebar } from "./components/Sidebar";
@@ -100,6 +101,8 @@ export default function App() {
     nonce: number;
   } | null>(null);
   const [addFolderOpen, setAddFolderOpen] = useState(false);
+  // Pasta com a prévia aberta; `nova` = acabou de ser adicionada, desativada.
+  const [previa, setPrevia] = useState<{ id: string; nova: boolean } | null>(null);
   const [initialLoaded, setInitialLoaded] = useState(false);
   const [onboardingDismissed, setOnboardingDismissed] = useState(
     () => localStorage.getItem("brisasync.onboardingDismissed") === "1",
@@ -523,6 +526,8 @@ export default function App() {
     return () => window.removeEventListener("keydown", handler);
   }, []);
 
+  const pastaDaPrevia = profiles.find((profile) => profile.id === previa?.id);
+
   const paletteActions = useMemo<PaletteAction[]>(() => {
     const nav: PaletteAction[] = TELAS.map(({ id, label, icon, shortcut }) => ({
       id: `go-${id}`,
@@ -669,6 +674,7 @@ export default function App() {
               onUpdate={updateProfile}
               onDelete={(id) => void deleteProfile(id)}
               onSync={(id, resync, force) => void syncProfile(id, resync, force)}
+              onPreview={(id) => setPrevia({ id, nova: false })}
               onOpenAccounts={() => setView("dashboard")}
               repeticaoAutomatica={settings.autoRetry || settings.autoSync}
               runningProfiles={snapshot.runningProfiles}
@@ -757,8 +763,31 @@ export default function App() {
           accounts={accounts}
           defaultAccount={filesAccount}
           onClose={() => setAddFolderOpen(false)}
-          onCreate={addFolder}
+          onCreate={async (input, verAntes) => {
+            const nova = await addFolder(input, verAntes);
+            if (verAntes) setPrevia({ id: nova.id, nova: true });
+          }}
           notify={notify}
+        />
+      ) : null}
+
+      {previa && pastaDaPrevia ? (
+        <PreviaModal
+          key={previa.id}
+          profile={pastaDaPrevia}
+          nova={previa.nova}
+          profiles={profiles}
+          runningProfiles={snapshot.runningProfiles}
+          onClose={() => setPrevia(null)}
+          onSync={async () => {
+            if (!pastaDaPrevia.enabled) {
+              const ativou = await updateProfile({ id: pastaDaPrevia.id, enabled: true });
+              if (!ativou) return;
+            }
+            // A primeira sincronização é sempre a que junta os dois lados.
+            await syncProfile(pastaDaPrevia.id, previa.nova);
+          }}
+          onDelete={() => deleteProfile(pastaDaPrevia.id)}
         />
       ) : null}
 

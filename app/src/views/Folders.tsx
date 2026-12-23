@@ -29,6 +29,7 @@ export function Folders({
   onUpdate,
   onDelete,
   onSync,
+  onPreview,
   notify,
   runningProfiles,
   queuedProfiles,
@@ -42,6 +43,8 @@ export function Folders({
   onUpdate: (alteracao: Pick<Profile, "id"> & Partial<Profile>, mensagem?: string) => Promise<boolean>;
   onDelete: (id: string) => void;
   onSync: (id: string, resync?: boolean, force?: boolean) => void;
+  /** Abre a prévia da próxima sincronização da pasta. */
+  onPreview?: (id: string) => void;
   /** Pastas com rodada em andamento, de `snapshot.runningProfiles`. */
   runningProfiles?: string[];
   /** Pastas esperando a vez, de `snapshot.queuedProfiles`. */
@@ -62,6 +65,15 @@ export function Folders({
   const [ressincronizando, setRessincronizando] = useState<Profile | null>(null);
 
   const itensDoMenu = (profile: Profile): ItemDoMenu[] => [
+    ...(onPreview
+      ? [
+          {
+            rotulo: t("Ver o que vai mudar"),
+            icone: "search",
+            aoEscolher: () => onPreview(profile.id),
+          } satisfies ItemDoMenu,
+        ]
+      : []),
     {
       rotulo: t("Escolher subpastas"),
       icone: "filter",
