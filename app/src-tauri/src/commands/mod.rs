@@ -1,12 +1,14 @@
 mod contas;
 mod files;
 mod perfis;
+mod previa;
 mod sincronia;
 mod system;
 
 pub use contas::*;
 pub use files::*;
 pub use perfis::*;
+pub use previa::*;
 pub use sincronia::*;
 pub use system::*;
 
@@ -370,6 +372,9 @@ pub async fn engine_status(state: State<'_, AppState>) -> AppResult<EngineStatus
 
 #[cfg(test)]
 mod teste_bisync;
+
+#[cfg(test)]
+mod teste_previa;
 
 #[cfg(test)]
 mod tests {

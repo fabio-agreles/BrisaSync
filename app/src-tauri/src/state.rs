@@ -8,7 +8,10 @@ use serde::Serialize;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        Arc,
+    },
 };
 use tokio::sync::Mutex;
 
@@ -145,6 +148,30 @@ pub struct AppState {
     pub vez_da_rodada: Mutex<()>,
     /// Pastas que esperam `vez_da_rodada` (ver `entrar_na_fila`).
     na_fila: std::sync::Mutex<HashSet<String>>,
+    /// Prévias em curso (preparando, esperando a vez ou simulando), com o
+    /// pedido de parada de cada uma. Não são rodadas: ficam fora de `jobs`, e a
+    /// própria prévia para a tarefa dela no rclone (`commands::previa`).
+    previas: std::sync::Mutex<HashMap<String, Arc<AtomicBool>>>,
+}
+
+/// Prévia em curso de uma pasta; sair de escopo a encerra.
+pub struct PreviaEmCurso<'a> {
+    state: &'a AppState,
+    id: String,
+    parar: Arc<AtomicBool>,
+}
+
+impl Drop for PreviaEmCurso<'_> {
+    fn drop(&mut self) {
+        let mut previas = self.state.previas();
+        // Só a própria: outra prévia da pasta pode já ter começado.
+        if previas
+            .get(&self.id)
+            .is_some_and(|atual| Arc::ptr_eq(atual, &self.parar))
+        {
+            previas.remove(&self.id);
+        }
+    }
 }
 
 /// Lugar de uma pasta na fila das rodadas; sair de escopo a tira dela.
@@ -480,6 +507,7 @@ impl AppState {
             lixeira_nuvem: LixeiraNaNuvem::default(),
             vez_da_rodada: Mutex::new(()),
             na_fila: std::sync::Mutex::new(HashSet::new()),
+            previas: std::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -569,6 +597,45 @@ impl AppState {
         pastas
     }
 
+    fn previas(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<AtomicBool>>> {
+        self.previas.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Registra a prévia da pasta até a guarda sair de escopo.
+    pub fn comecar_previa(&self, profile_id: &str) -> PreviaEmCurso<'_> {
+        let parar = Arc::new(AtomicBool::new(false));
+        self.previas()
+            .insert(profile_id.to_string(), Arc::clone(&parar));
+        PreviaEmCurso {
+            state: self,
+            id: profile_id.to_string(),
+            parar,
+        }
+    }
+
+    /// Pede a parada das prévias (`None` = todas), sem esperar.
+    pub fn pedir_parada_das_previas(&self, profile_id: Option<&str>) {
+        for (id, parar) in self.previas().iter() {
+            if profile_id.is_none_or(|alvo| alvo == id) {
+                parar.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+
+    pub fn previa_deve_parar(&self, profile_id: &str) -> bool {
+        self.previas()
+            .get(profile_id)
+            .is_some_and(|parar| parar.load(Ordering::SeqCst))
+    }
+
+    /// Quantas prévias estão em curso (`None` = de qualquer pasta).
+    pub fn previas_em_curso(&self, profile_id: Option<&str>) -> usize {
+        self.previas()
+            .keys()
+            .filter(|id| profile_id.is_none_or(|alvo| alvo == *id))
+            .count()
+    }
+
     pub async fn end_start(&self, profile_id: &str) {
         self.starting.lock().await.remove(profile_id);
     }
@@ -643,13 +710,13 @@ impl AppState {
         pastas
     }
 
-    /// `pastas_rodando` sem as reservadas pelo Esvaziar da lixeira na
-    /// nuvem: para a tela e a bandeja, que não devem mostrar "sincronizando"
+    /// `pastas_rodando` sem as reservadas por uma prévia ou pelo Esvaziar da
+    /// lixeira na nuvem: para a tela e a bandeja, que não devem mostrar "sincronizando"
     /// por isso. A admissão e o autosync seguem com `pastas_em_andamento`.
     pub async fn pastas_sincronizando(&self) -> Vec<String> {
         let reservadas = self.lixeira_nuvem.reservadas();
         let mut pastas = self.pastas_rodando().await;
-        pastas.retain(|id| !reservadas.contains(id));
+        pastas.retain(|id| !reservadas.contains(id) && self.previas_em_curso(Some(id)) == 0);
         pastas
     }
 

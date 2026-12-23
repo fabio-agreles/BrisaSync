@@ -142,6 +142,8 @@ pub fn run() {
             commands::delete_profile,
             commands::delete_account,
             commands::start_sync,
+            commands::preview_sync,
+            commands::cancel_preview,
             commands::set_paused,
             commands::stop_all,
             commands::sync_status,

@@ -167,7 +167,9 @@ pub async fn save_settings(
     // próxima rodada com tudo parado reinicia (`start_profile_inner`).
     if reiniciar_por_proxy(
         state.rclone.set_proxy(&settings.proxy),
-        state.pending_jobs().await.len() + state.transferencias.load(Ordering::SeqCst),
+        state.pending_jobs().await.len()
+            + state.previas_em_curso(None)
+            + state.transferencias.load(Ordering::SeqCst),
     ) {
         state.rclone.stop().await;
     }

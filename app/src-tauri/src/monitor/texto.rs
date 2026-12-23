@@ -16,7 +16,7 @@ pub(super) struct ArquivosDaRodada {
 
 /// O rclone colore parte das mensagens com códigos ANSI; na interface isso
 /// aparecia como lixo (\u{1b}[31m) no meio do texto.
-pub(super) fn clean_error(text: &str) -> String {
+pub(crate) fn clean_error(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars();
     while let Some(character) = chars.next() {
@@ -49,12 +49,7 @@ pub(super) const LIMITE_DE_NOMES: usize = 80;
 
 pub(super) fn file_changes(log: &str, remote: &str, local: &str) -> ArquivosDaRodada {
     let mut rodada = ArquivosDaRodada::default();
-    let mut vistos: HashSet<(String, &'static str)> = HashSet::new();
-
-    let mut registrar = |name: String, action: &'static str| {
-        if name.is_empty() || !vistos.insert((name.clone(), action)) {
-            return;
-        }
+    cada_mudanca(log, remote, local, |name, action| {
         if rodada.files.len() < LIMITE_DE_NOMES {
             rodada.files.push(FileChange {
                 name,
@@ -63,7 +58,28 @@ pub(super) fn file_changes(log: &str, remote: &str, local: &str) -> ArquivosDaRo
         } else {
             *rodada.omitidos.entry(action.to_string()).or_insert(0) += 1;
         }
+    });
+    rodada
+}
+
+/// Chama `registrar` com o nome e a ação de cada mudança do log, sem repetir.
+/// Vale também para o log de uma simulação (`dryRun`), que tem as mesmas linhas
+/// de fila e, na ressincronização, `Skipped copy` no lugar de `Copied`.
+pub(crate) fn cada_mudanca(
+    log: &str,
+    remote: &str,
+    local: &str,
+    mut registrar: impl FnMut(String, &'static str),
+) {
+    let mut vistos: HashSet<(String, &'static str)> = HashSet::new();
+    let mut registrar = |name: String, action: &'static str| {
+        if !name.is_empty() && vistos.insert((name.clone(), action)) {
+            registrar(name, action);
+        }
     };
+    // O que a primeira metade da ressincronização copiou já ficou igual e não
+    // volta na segunda. A simulação, que não copia, listaria nas duas.
+    let mut copiados: HashSet<String> = HashSet::new();
     // Metade da ressincronização em que o log está (`None` fora dela).
     let mut copiando: Option<&'static str> = None;
 
@@ -74,7 +90,9 @@ pub(super) fn file_changes(log: &str, remote: &str, local: &str) -> ArquivosDaRo
             continue;
         }
         if let (Some(action), Some(nome)) = (copiando, arquivo_copiado(&line)) {
-            registrar(nome.to_string(), action);
+            if copiados.insert(nome.to_string()) {
+                registrar(nome.to_string(), action);
+            }
             continue;
         }
         let Some((descricao, caminho)) = linha_de_fila(&line) else {
@@ -102,12 +120,16 @@ pub(super) fn file_changes(log: &str, remote: &str, local: &str) -> ArquivosDaRo
 
         registrar(relativo(caminho, base), action);
     }
-    rodada
 }
 
-/// O texto de uma linha `INFO` do log, sem data e nível.
-fn mensagem_info(line: &str) -> Option<&str> {
-    line.split_once("INFO  : ").map(|(_, mensagem)| mensagem)
+/// O texto de uma linha `INFO` ou `NOTICE` do log, sem data e nível. A
+/// simulação escreve em `NOTICE` o que a rodada de verdade escreve em `INFO`.
+pub(crate) fn mensagem_da_linha(line: &str) -> Option<&str> {
+    ["INFO  : ", "NOTICE: "]
+        .iter()
+        .filter_map(|nivel| line.find(nivel).map(|inicio| (inicio, nivel.len())))
+        .min()
+        .map(|(inicio, tamanho)| &line[inicio + tamanho..])
 }
 
 /// A ressincronização não tem linhas de fila: copia direto, primeiro num
@@ -115,7 +137,7 @@ fn mensagem_info(line: &str) -> Option<&str> {
 /// (`- Path2    Resync is copying files to    - Path1`). `Some(Some(ação))` no
 /// cabeçalho, `Some(None)` no fim das cópias, `None` nas outras linhas.
 fn metade_da_ressincronizacao(line: &str) -> Option<Option<&'static str>> {
-    let mensagem = mensagem_info(line)?;
+    let mensagem = mensagem_da_linha(line)?;
     if mensagem == "Resync updating listings" {
         return Some(None);
     }
@@ -132,11 +154,15 @@ fn metade_da_ressincronizacao(line: &str) -> Option<Option<&'static str>> {
 
 /// `sub/a.mp3: Copied (new)` → `sub/a.mp3` (relativo à pasta sincronizada).
 fn arquivo_copiado(line: &str) -> Option<&str> {
-    let mensagem = mensagem_info(line)?;
-    [": Copied (", ": Multi-thread Copied ("]
+    let mensagem = mensagem_da_linha(line)?;
+    [": Copied (", ": Multi-thread Copied (", COPIA_SIMULADA]
         .iter()
         .find_map(|marca| mensagem.rfind(marca).map(|fim| &mensagem[..fim]))
 }
+
+/// Marca da cópia que uma simulação faria: `nome: Skipped copy as --dry-run is
+/// set (size 1.526Mi)`.
+pub(crate) const COPIA_SIMULADA: &str = ": Skipped copy as --dry-run is set (size ";
 
 /// Quantas mudanças a rodada teve, com as que passaram do limite de nomes.
 #[cfg(test)]

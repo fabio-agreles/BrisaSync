@@ -745,7 +745,7 @@ async fn log_da_tarefa(state: &AppState, job_id: u64, geracao: u64) -> Option<St
 
 /// A tarefa já terminou? Só conta o que prova o fim: o daemon dela não existe
 /// mais, ou o daemon dela diz `finished` / `job not found`.
-async fn tarefa_ja_terminou(state: &AppState, job_id: u64, geracao: u64) -> bool {
+pub(super) async fn tarefa_ja_terminou(state: &AppState, job_id: u64, geracao: u64) -> bool {
     // `is_running` só diz que *algum* processo filho do rclone está vivo; a
     // geração diz se é o mesmo daemon que recebeu a tarefa.
     if !state.rclone.is_running().await || geracao != state.rclone.geracao() {
@@ -828,12 +828,17 @@ pub(crate) async fn parar_tarefas_em(
     .await
 }
 
-/// Para as tarefas que o app disparou. Devolve quantas o rclone não confirmou.
+/// Para as tarefas que o app disparou, inclusive as prévias. Devolve quantas o
+/// rclone não confirmou.
 pub(super) async fn stop_running_jobs(state: &AppState) -> usize {
     // Só as tarefas que o app disparou: o `job/list` do rclone inclui as próprias
     // chamadas RC (inclusive esta), então parar tudo por ele derrubava o daemon.
     let tarefas = state.tarefas_ativas().await;
-    parar_tarefas(state, tarefas).await
+    let (falhas, previas) = tokio::join!(
+        parar_tarefas(state, tarefas),
+        super::previa::parar_previas(state, None)
+    );
+    falhas + previas
 }
 
 /// Para as tarefas de **uma** pasta, sem tocar nas das outras. Usada quando a
@@ -848,7 +853,11 @@ pub async fn stop_profile_jobs(state: &AppState, profile_id: &str) -> usize {
             .map(|(id, record)| (*id, record.geracao))
             .collect()
     };
-    parar_tarefas(state, tarefas).await
+    let (falhas, previas) = tokio::join!(
+        parar_tarefas(state, tarefas),
+        super::previa::parar_previas(state, Some(profile_id))
+    );
+    falhas + previas
 }
 
 /// Registra na atividade que algumas tarefas não confirmaram a parada.
@@ -889,10 +898,11 @@ pub(crate) fn erro_pausada() -> AppError {
 /// Código do erro de uma preparação abandonada porque a pasta mudou no meio.
 pub(crate) const PASTA_ALTERADA: &str = "pasta_alterada";
 
-/// A pasta continua ativa e com a mesma configuração que a rodada leu no
-/// início? Mudar só o intervalo não conta; conta, caminhos e excluídas sim.
+/// A pasta continua com a mesma configuração que a rodada leu no início, sem
+/// ter sido desativada desde então (uma prévia pode já ter começado com ela
+/// desativada)? Mudar só o intervalo não conta; conta, caminhos e excluídas sim.
 pub(crate) fn mesma_configuracao(antes: &Profile, agora: &Profile) -> bool {
-    agora.enabled
+    (agora.enabled || !antes.enabled)
         && antes.account == agora.account
         && antes.remote_path == agora.remote_path
         && antes.local_path == agora.local_path
@@ -956,7 +966,7 @@ fn desfecho_sem_id(
 /// que cria a tarefa; sem resposta, a rodada é procurada pelo grupo e, se a
 /// busca falhar, o daemon é reiniciado, então um prazo curto não deixa rodada
 /// escondida. Curto porque a admissão (pausa, ajustes, envios) espera.
-const PRAZO_DO_PEDIDO_DA_RODADA: Duration = Duration::from_secs(15);
+pub(super) const PRAZO_DO_PEDIDO_DA_RODADA: Duration = Duration::from_secs(15);
 /// Prazo de cada consulta da busca pelo grupo (`job/list`, `job/status`).
 const PRAZO_DA_CONSULTA_DO_GRUPO: Duration = Duration::from_secs(5);
 /// Teto da busca inteira (as duas tentativas e todas as consultas).
@@ -964,7 +974,7 @@ const PRAZO_DA_BUSCA_DO_GRUPO: Duration = Duration::from_secs(10);
 
 /// Procura, entre as tarefas do daemon que o app não registrou, a do `grupo`.
 /// `Ok(None)` = a rodada não começou; `Err` = não deu para saber.
-async fn procurar_rodada_do_grupo(
+pub(super) async fn procurar_rodada_do_grupo(
     state: &AppState,
     grupo: &str,
     geracao: u64,
@@ -1018,7 +1028,7 @@ async fn procurar_rodada_do_grupo(
 }
 
 /// Última conferência antes do `sync/bisync`, feita sob `AppState::admissao`.
-async fn conferir_admissao(
+pub(super) async fn conferir_admissao(
     state: &AppState,
     profile: &Profile,
     regras_da_preparacao: &[String],
@@ -1053,7 +1063,7 @@ async fn perfil_continua_igual(state: &AppState, profile: &Profile) -> bool {
         .is_some_and(|agora| mesma_configuracao(profile, agora))
 }
 
-fn erro_pasta_alterada() -> AppError {
+pub(super) fn erro_pasta_alterada() -> AppError {
     AppError::com_codigo(
         PASTA_ALTERADA,
         crate::idioma::texto(
@@ -1134,7 +1144,7 @@ pub(crate) const AUTOMATICO_DESLIGADO: &str = "automatico_desligado";
 /// agendador e as retentativas (`manual == false`) seguem em silêncio: o
 /// estado atual é o que elas queriam. Um clique do usuário recebe um erro, para
 /// a interface não dizer "Sincronização iniciada" quando nada iniciou.
-fn resposta_de_pasta_ocupada(manual: bool) -> Result<(), AppError> {
+pub(super) fn resposta_de_pasta_ocupada(manual: bool) -> Result<(), AppError> {
     if manual {
         Err(AppError::com_codigo(
             PASTA_SINCRONIZANDO,
@@ -1154,7 +1164,7 @@ async fn pasta_ocupada(state: &AppState, manual: bool) -> AppResult<Snapshot> {
 }
 
 /// De quanto em quanto tempo quem está na vez confere se a rodada anterior acabou.
-const PASSO_DA_FILA: Duration = Duration::from_millis(300);
+pub(super) const PASSO_DA_FILA: Duration = Duration::from_millis(300);
 
 /// Por quanto tempo a preparação de uma rodada (contagem dos dois lados) vale à
 /// espera da vez. Passou disso, `reconferir_na_vez` olha os dois lados de novo:
@@ -1167,36 +1177,45 @@ const PRAZO_DA_RECONFERENCIA: Duration = Duration::from_secs(if cfg!(test) { 4 }
 
 /// O que foi pedido ao iniciar uma rodada.
 #[derive(Clone, Copy)]
-struct Pedido {
-    force_resync: bool,
-    confirmar_exclusoes: bool,
-    manual: bool,
+pub(super) struct Pedido {
+    pub force_resync: bool,
+    pub confirmar_exclusoes: bool,
+    pub manual: bool,
     /// Rodada automática pedida com a sincronização automática ligada: desiste
     /// se ela for desligada antes de começar.
-    segue_o_automatico: bool,
+    pub segue_o_automatico: bool,
+    /// Só uma prévia (`previa.rs`): vale também para pasta desativada, não cria
+    /// nada e desiste quando pedem a parada dela.
+    pub previa: bool,
 }
 
 /// O que uma rodada precisa e pode demorar a obter, lido antes da vez. Só vale
 /// na vez depois de `preparo_corresponde` e `reconferir_na_vez`.
-struct Preparada {
-    profile: Profile,
-    remote: String,
+pub(super) struct Preparada {
+    pub profile: Profile,
+    pub remote: String,
+    /// Pastas que ainda não existem (só numa prévia: a rodada as cria).
+    pub faltam: super::previa::Faltam,
     /// Regras de ignorar dos Ajustes com que `filters` foi montado.
-    regras: Vec<String>,
-    resync: bool,
-    filters: Vec<String>,
+    pub regras: Vec<String>,
+    pub resync: bool,
+    pub filters: Vec<String>,
     /// Itens na nuvem e no computador, se a rodada os conferiu.
     lados: Option<(usize, usize)>,
     /// Relógio do sistema, e não `Instant`: este pode não andar com o
     /// computador suspenso.
     pronta_em: u64,
     /// Geração do motor que fez a listagem.
-    geracao: u64,
+    pub geracao: u64,
 }
 
 /// O preparo ainda descreve a pasta? As mesmas regras, a mesma configuração e o
 /// mesmo estado que decidiram o tipo da rodada.
-fn preparo_corresponde(preparada: &Preparada, agora: &Profile, regras: &[String]) -> bool {
+pub(super) fn preparo_corresponde(
+    preparada: &Preparada,
+    agora: &Profile,
+    regras: &[String],
+) -> bool {
     let antes = &preparada.profile;
     mesma_configuracao(antes, agora)
         && antes.resync_needed == agora.resync_needed
@@ -1219,16 +1238,19 @@ async fn vez_livre(state: &AppState) -> Option<tokio::sync::MutexGuard<'_, ()>> 
 
 /// O pedido ainda vale? Pausa, pasta desativada ou removida e automático
 /// desligado desistem com códigos que os chamadores tratam em silêncio.
-async fn conferir_espera(state: &AppState, id: &str, pedido: Pedido) -> AppResult<()> {
+pub(super) async fn conferir_espera(state: &AppState, id: &str, pedido: Pedido) -> AppResult<()> {
     if rodadas_suspensas(state) {
         return Err(erro_pausada());
+    }
+    if pedido.previa && state.previa_deve_parar(id) {
+        return Err(super::previa::erro_previa_cancelada());
     }
     let ativa = state
         .profiles
         .lock()
         .await
         .iter()
-        .any(|profile| profile.id == id && profile.enabled);
+        .any(|profile| profile.id == id && (profile.enabled || pedido.previa));
     if !ativa {
         return Err(erro_pasta_alterada());
     }
@@ -1246,7 +1268,7 @@ async fn conferir_espera(state: &AppState, id: &str, pedido: Pedido) -> AppResul
 
 /// Espera `trabalho` conferindo a cada `PASSO_DA_FILA` se o pedido ainda vale;
 /// se não, larga o trabalho no meio.
-async fn enquanto_o_pedido_vale<T>(
+pub(super) async fn enquanto_o_pedido_vale<T>(
     state: &AppState,
     id: &str,
     pedido: Pedido,
@@ -1261,24 +1283,33 @@ async fn enquanto_o_pedido_vale<T>(
     }
 }
 
-/// Espera a vez da pasta: nenhuma outra rodada em curso (ver
-/// `AppState::vez_da_rodada`) e a pasta livre. Devolve com ela já reservada
+/// Espera a vez: nenhuma outra rodada em curso (ver `AppState::vez_da_rodada`).
+/// Desiste como `conferir_espera`, também com a vez nas mãos de outra.
+pub(super) async fn tomar_a_vez<'a>(
+    state: &'a AppState,
+    id: &str,
+    pedido: Pedido,
+) -> AppResult<tokio::sync::MutexGuard<'a, ()>> {
+    let vez = enquanto_o_pedido_vale(state, id, pedido, state.vez_da_rodada.lock()).await?;
+    loop {
+        conferir_espera(state, id, pedido).await?;
+        if state.pending_jobs().await.is_empty() {
+            return Ok(vez);
+        }
+        tokio::time::sleep(PASSO_DA_FILA).await;
+    }
+}
+
+/// `tomar_a_vez` com a pasta também livre. Devolve com ela já reservada
 /// (`begin_start`) e a vez segurada: quem chama a solta só depois de registrar a
-/// rodada. Desiste como `conferir_espera`, também com a vez nas mãos de outra.
+/// rodada.
 async fn esperar_a_vez<'a>(
     state: &'a AppState,
     id: &str,
     pedido: Pedido,
 ) -> AppResult<tokio::sync::MutexGuard<'a, ()>> {
     loop {
-        let vez = enquanto_o_pedido_vale(state, id, pedido, state.vez_da_rodada.lock()).await?;
-        loop {
-            conferir_espera(state, id, pedido).await?;
-            if state.pending_jobs().await.is_empty() {
-                break;
-            }
-            tokio::time::sleep(PASSO_DA_FILA).await;
-        }
+        let vez = tomar_a_vez(state, id, pedido).await?;
         if state.begin_start(id).await {
             return Ok(vez);
         }
@@ -1362,6 +1393,7 @@ pub(super) async fn start_profile_with(
         confirmar_exclusoes,
         manual,
         segue_o_automatico: !manual && state.settings.lock().await.auto_sync,
+        previa: false,
     };
     // Refazer o preparo custa a vez: uma vez só, senão uma pasta de listagem
     // lenta poderia nunca começar. A confirmação de exclusões não refaz nada:
@@ -1426,7 +1458,7 @@ async fn depois_do_registro(
 /// Sob a admissão (nenhuma outra rodada entre conferência e registro) e sem
 /// envio/download em curso: o reinício não corta nada ainda sem registro. Só
 /// chame com a vez em mãos.
-async fn reiniciar_se_o_proxy_mudou(state: &AppState) {
+pub(super) async fn reiniciar_se_o_proxy_mudou(state: &AppState) {
     let _admissao = state.admissao.lock().await;
     if state.pending_jobs().await.is_empty()
         && state.transferencias.load(Ordering::SeqCst) == 0
@@ -1438,11 +1470,19 @@ async fn reiniciar_se_o_proxy_mudou(state: &AppState) {
 
 /// A parte demorada de uma rodada, feita sem a vez: motor de pé, pastas
 /// criadas, regras montadas e os dois lados conferidos.
-async fn preparar_rodada(state: &AppState, id: &str, pedido: Pedido) -> AppResult<Preparada> {
+pub(super) async fn preparar_rodada(
+    state: &AppState,
+    id: &str,
+    pedido: Pedido,
+) -> AppResult<Preparada> {
     let mut repetida = false;
     loop {
         conferir_espera(state, id, pedido).await?;
-        let profile = perfil_pronto_para_rodar(state, id).await?;
+        let profile = if pedido.previa {
+            perfil_sem_pausa(state, id).await?
+        } else {
+            perfil_pronto_para_rodar(state, id).await?
+        };
         // Só o resync confirmado (`force_resync`) destrava a pasta: uma rodada
         // comum viraria resync sozinha (`precisa_ressincronizar`) sem a
         // confirmação.
@@ -1493,19 +1533,28 @@ async fn preparar_com_o_motor(
     geracao: u64,
 ) -> AppResult<Preparada> {
     validar_tamanho_da_sessao(&profile.remote(), &profile.local_path)?;
-    let remote = preparar_pastas(state, profile).await?;
+    let (remote, faltam) = if pedido.previa {
+        super::previa::conferir_pastas(state, profile).await?
+    } else {
+        (preparar_pastas(state, profile).await?, Default::default())
+    };
     // Antes de montar o filtro: se mudarem daqui até a vez, o preparo é refeito.
     let regras = state.settings.lock().await.ignore_rules.clone();
     let filters = regras_de_filtro_com(state, profile, &regras).await?;
     let (resync, filters) = tipo_e_filtros_da_rodada(profile, pedido, filters)?;
-    let lados = if deve_conferir_lados(pedido.force_resync, resync, profile.last_sync.is_some()) {
-        Some(conferir_lados(state, profile, resync, &filters).await?)
-    } else {
+    let lados = if !deve_conferir_lados(pedido.force_resync, resync, profile.last_sync.is_some()) {
         None
+    } else if faltam.nuvem {
+        // A rodada criaria a pasta vazia, e pararia aqui se não ressincronizasse.
+        barrar_lado_vazio(resync, true, false)?;
+        None
+    } else {
+        Some(conferir_lados(state, profile, resync, &filters).await?)
     };
     Ok(Preparada {
         profile: profile.clone(),
         remote,
+        faltam,
         regras,
         resync,
         filters,
@@ -1558,7 +1607,7 @@ fn tipo_e_filtros_da_rodada(
 /// ressincronização baixar tudo para o lugar errado. A nuvem, só quando muda a
 /// decisão: preparo vencido numa rodada comum, ou computador vazio (os dois
 /// vazios não barram). Numa ressincronização, nuvem vazia nunca barra.
-async fn reconferir_na_vez(
+pub(super) async fn reconferir_na_vez(
     state: &AppState,
     preparada: &Preparada,
     profile: &Profile,
@@ -1845,11 +1894,23 @@ async fn start_profile_inner(
 
 /// A pasta existe, está ativa e o app não está pausado.
 async fn perfil_pronto_para_rodar(state: &AppState, id: &str) -> AppResult<Profile> {
+    let profile = perfil_sem_pausa(state, id).await?;
+    if !profile.enabled {
+        return Err(AppError::new(crate::idioma::texto(
+            "esta pasta está desativada",
+            "this folder is turned off",
+        )));
+    }
+    Ok(profile)
+}
+
+/// A pasta existe (ativa ou não) e o app não está pausado.
+pub(super) async fn perfil_sem_pausa(state: &AppState, id: &str) -> AppResult<Profile> {
     if rodadas_suspensas(state) {
         return Err(erro_pausada());
     }
 
-    let profile = state
+    state
         .profiles
         .lock()
         .await
@@ -1861,15 +1922,7 @@ async fn perfil_pronto_para_rodar(state: &AppState, id: &str) -> AppResult<Profi
                 "pasta não encontrada",
                 "folder not found",
             ))
-        })?;
-
-    if !profile.enabled {
-        return Err(AppError::new(crate::idioma::texto(
-            "esta pasta está desativada",
-            "this folder is turned off",
-        )));
-    }
-    Ok(profile)
+        })
 }
 
 /// Decide se a rodada confere os dois lados antes do bisync. Com `--force-resync`
@@ -2061,7 +2114,7 @@ pub(crate) fn cache_padrao_de(var: impl Fn(&str) -> Option<std::ffi::OsString>) 
 
 /// Consulta ao disco fora do executor assíncrono: num disco de rede que parou de
 /// responder ela não volta, e travaria junto quem confere pausa e desistência.
-async fn fora_do_executor<T: Send + 'static>(
+pub(super) async fn fora_do_executor<T: Send + 'static>(
     consulta: impl FnOnce() -> T + Send + 'static,
 ) -> AppResult<T> {
     tokio::task::spawn_blocking(consulta)
@@ -2517,7 +2570,7 @@ pub(crate) fn bwlimit_valido(valor: &str) -> bool {
 
 /// Limite de banda (`subida:descida`) e política de conflito dos Ajustes, no
 /// formato do bisync.
-async fn opcoes_da_rodada(state: &AppState) -> (Option<String>, &'static str) {
+pub(super) async fn opcoes_da_rodada(state: &AppState) -> (Option<String>, &'static str) {
     let settings = state.settings.lock().await;
     let bw = formato_bwlimit(&settings.bandwidth_up, &settings.bandwidth_down);
     let resolve = match settings.conflict_policy.as_str() {
@@ -2549,15 +2602,24 @@ async fn aplicar_bwlimit(state: &AppState, bandwidth: &Option<String>) {
     }
 }
 
-/// Arquivos na lista atual do bisync para este par (`<sessão>.path1.lst`, no
-/// cache do rclone). `None` = não há lista ou não deu para ler.
-async fn itens_da_lista_vigente(state: &AppState, remoto: &str, local: &str) -> Option<u64> {
+/// Onde o bisync guarda as listas e travas (cache do rclone).
+pub(super) async fn pasta_das_listas(state: &AppState) -> Option<PathBuf> {
     let caminhos = state
         .rclone
         .call("config/paths", json!({}), Duration::from_secs(15))
         .await
         .ok()?;
-    let dir = Path::new(caminhos.get("cache")?.as_str()?).join("bisync");
+    Some(Path::new(caminhos.get("cache")?.as_str()?).join("bisync"))
+}
+
+/// Arquivos na lista atual do bisync para este par (`<sessão>.path1.lst`, no
+/// cache do rclone). `None` = não há lista ou não deu para ler.
+pub(super) async fn itens_da_lista_vigente(
+    state: &AppState,
+    remoto: &str,
+    local: &str,
+) -> Option<u64> {
+    let dir = pasta_das_listas(state).await?;
     let sessoes = nomes_possiveis_da_sessao(remoto, local);
     // Com os dois nomes presentes, vale a lista maior (limite mais apertado).
     tokio::task::spawn_blocking(move || {
@@ -4754,6 +4816,7 @@ mod tests {
         let preparada = Preparada {
             profile: perfil.clone(),
             remote: "A:Docs".into(),
+            faltam: Default::default(),
             regras: regras.clone(),
             resync: false,
             filters: vec![],
@@ -4794,6 +4857,7 @@ mod tests {
             confirmar_exclusoes,
             manual: true,
             segue_o_automatico: false,
+            previa: false,
         };
         let novas = vec!["- *.tmp".to_string(), "- *.iso".to_string()];
         let mut perfil = perfil_de_teste("p");

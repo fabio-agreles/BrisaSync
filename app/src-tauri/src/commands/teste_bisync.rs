@@ -32,7 +32,7 @@ fn base_temporaria() -> PathBuf {
     }
 }
 
-fn pasta_temporaria(nome: &str) -> PathBuf {
+pub(super) fn pasta_temporaria(nome: &str) -> PathBuf {
     let dir = base_temporaria().join(format!(
         "brisasync-bisync-{nome}-{}-{}",
         std::process::id(),
@@ -48,7 +48,7 @@ fn lixeira_da_nuvem_de_teste(nuvem: &Path) -> String {
     format!("{}-lixeira-da-nuvem", nuvem.to_string_lossy())
 }
 
-fn achar_rclone() -> bool {
+pub(super) fn achar_rclone() -> bool {
     if std::env::var_os("BRISASYNC_RCLONE").is_none() {
         let embutido = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("resources")
@@ -89,7 +89,7 @@ async fn rodar(rclone: &Rclone, mut params: Value, workdir: &Path) -> Value {
     panic!("o bisync não terminou em 60 s");
 }
 
-fn escrever(dir: &Path, nome: &str, conteudo: &str) {
+pub(super) fn escrever(dir: &Path, nome: &str, conteudo: &str) {
     let caminho = dir.join(nome);
     if let Some(pai) = caminho.parent() {
         fs::create_dir_all(pai).unwrap();
@@ -186,7 +186,7 @@ async fn bisync_real_aplica_filtros_conflitos_e_lixeira() {
     }
 }
 
-fn walk(dir: &Path) -> Vec<PathBuf> {
+pub(super) fn walk(dir: &Path) -> Vec<PathBuf> {
     let mut saida = Vec::new();
     if let Ok(entradas) = fs::read_dir(dir) {
         for entrada in entradas.flatten() {
@@ -1351,7 +1351,7 @@ async fn tamanho_da_pasta_mede_so_a_pasta_aberta() {
 /// Conta de teste definida só por variáveis de ambiente (`alias` para uma
 /// pasta temporária): o `rclone.conf` do usuário não é lido nem alterado
 /// para ela. Devolve o nome da conta.
-fn conta_de_teste(nome: &str, base: &Path) -> String {
+pub(super) fn conta_de_teste(nome: &str, base: &Path) -> String {
     let conta = format!("brisateste{nome}{}", std::process::id());
     let prefixo = format!("RCLONE_CONFIG_{}", conta.to_uppercase());
     std::env::set_var(format!("{prefixo}_TYPE"), "alias");
@@ -1359,7 +1359,7 @@ fn conta_de_teste(nome: &str, base: &Path) -> String {
     conta
 }
 
-fn perfil_real(id: &str, conta: &str, local: &Path) -> crate::models::Profile {
+pub(super) fn perfil_real(id: &str, conta: &str, local: &Path) -> crate::models::Profile {
     crate::models::Profile {
         id: id.into(),
         account: conta.into(),
@@ -1384,13 +1384,13 @@ fn perfil_real(id: &str, conta: &str, local: &Path) -> crate::models::Profile {
 /// inclusive se o teste falhar no meio (o fluxo real não passa `workdir`, então
 /// o bisync grava no cache padrão). O rclone nomeia a sessão pelo caminho real
 /// por trás do `alias`: casa pelo nome único da pasta temporária do teste.
-struct LimpezaDoCache {
+pub(super) struct LimpezaDoCache {
     dir: PathBuf,
     marca: String,
 }
 
 impl LimpezaDoCache {
-    async fn preparar(state: &crate::state::AppState, raiz: &Path) -> Self {
+    pub(super) async fn preparar(state: &crate::state::AppState, raiz: &Path) -> Self {
         state.rclone.ensure().await.expect("daemon do rclone");
         let caminhos = state
             .rclone
@@ -1901,7 +1901,11 @@ async fn lixeira_da_nuvem_mede_e_esvazia_sem_tocar_na_pasta_em_rodada() {
 
 /// Uma rodada pelo caminho do app, do pedido à gravação na pasta. Devolve o
 /// erro que o rclone deu (vazio = sucesso).
-async fn rodada_do_app(state: &crate::state::AppState, id: &str, confirmar: bool) -> String {
+pub(super) async fn rodada_do_app(
+    state: &crate::state::AppState,
+    id: &str,
+    confirmar: bool,
+) -> String {
     super::start_profile_with(state, id, false, confirmar, true)
         .await
         .expect("rodada");
@@ -1990,7 +1994,7 @@ async fn limite_por_quantidade_barra_antes_da_metade() {
 
 /// Conta que, como o Drive e o OneDrive, dá o próprio nome às listas do bisync
 /// (o `alias` de `conta_de_teste` usa o caminho real por baixo).
-fn conta_com_nome_proprio(nome: &str, base: &Path) -> String {
+pub(super) fn conta_com_nome_proprio(nome: &str, base: &Path) -> String {
     let conta = conta_de_teste(nome, base);
     let prefixo = format!("RCLONE_CONFIG_{}", conta.to_uppercase());
     std::env::set_var(format!("{prefixo}_TYPE"), "chunker");
@@ -2248,7 +2252,7 @@ async fn cota_para_aviso_nao_religa_o_motor_parado() {
 }
 
 /// Registro de uma tarefa que não existe no daemon: ocupa a vez no teste.
-fn registro_falso(id: &str) -> crate::state::JobRecord {
+pub(super) fn registro_falso(id: &str) -> crate::state::JobRecord {
     crate::state::JobRecord {
         profile_id: id.into(),
         profile_name: id.into(),
@@ -2276,17 +2280,17 @@ async fn esperar_entrar_na_fila(state: &crate::state::AppState, id: &str) {
 }
 
 /// Pasta `p` real, já sincronizada, com `n` arquivos (`a0.txt`…) dos dois lados.
-struct PastaDaFila {
-    raiz: PathBuf,
-    nuvem: PathBuf,
-    local: PathBuf,
-    state: crate::state::AppState,
+pub(super) struct PastaDaFila {
+    pub raiz: PathBuf,
+    pub nuvem: PathBuf,
+    pub local: PathBuf,
+    pub state: crate::state::AppState,
     _limpeza: LimpezaDoCache,
 }
 
 impl PastaDaFila {
     /// `None` = sem rclone nesta máquina: o teste é pulado.
-    async fn preparar(nome: &str, n: usize) -> Option<Self> {
+    pub(super) async fn preparar(nome: &str, n: usize) -> Option<Self> {
         if !achar_rclone() {
             assert!(
                 std::env::var_os("CI").is_none(),
@@ -2320,13 +2324,13 @@ impl PastaDaFila {
         })
     }
 
-    fn apagar_do_computador(&self, faixa: std::ops::Range<usize>) {
+    pub(super) fn apagar_do_computador(&self, faixa: std::ops::Range<usize>) {
         for i in faixa {
             fs::remove_file(self.local.join(format!("a{i}.txt"))).unwrap();
         }
     }
 
-    fn na_nuvem(&self) -> usize {
+    pub(super) fn na_nuvem(&self) -> usize {
         walk(&self.nuvem).len()
     }
 
@@ -2334,7 +2338,7 @@ impl PastaDaFila {
         self.state.profiles.lock().await[0].deletes_blocked
     }
 
-    async fn encerrar(self) {
+    pub(super) async fn encerrar(self) {
         self.state.rclone.stop().await;
         let _ = fs::remove_dir_all(&self.raiz);
     }
