@@ -336,6 +336,55 @@ async fn restaurado_depois_de_uma_rodada_que_falhou_nao_e_apagado() {
     p.encerrar().await;
 }
 
+/// Nomes que a lista do rclone escreve de outro jeito.
+#[cfg(unix)]
+#[tokio::test]
+async fn restaurado_de_nome_especial_nao_e_apagado() {
+    let Some(mut p) = nova("depoisnomes", 100).await else {
+        return;
+    };
+    let especiais = [
+        "x/asp\"as.txt",
+        "x/nbsp\u{a0}x.txt",
+        "x/barra\\inv.txt",
+        "x/fim ",
+        "x/emoji 😀.txt",
+        "x/tab\tx.txt",
+        "x/linha\nnova.txt",
+        "x/volta\rx.txt",
+        "x/ctl\u{1}.txt",
+        "x/a\u{7f}.txt",
+        "x/símbolo\u{2409}.txt",
+    ];
+    for nome in especiais {
+        escrever(&p.local, nome, nome);
+    }
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    for nome in especiais {
+        fs::remove_file(p.nuvem.join(nome)).unwrap();
+    }
+    comecar(&p.state).await;
+    terminar_sem_ler(&p).await;
+    reabrir(&mut p).await;
+    for nome in especiais {
+        assert!(!p.local.join(nome).exists(), "{nome:?}");
+        super::super::files::restaurar_item(
+            &p.state,
+            format!("p/{nome}"),
+            p.local.join("x").to_string_lossy().into_owned(),
+        )
+        .await
+        .expect("restaurar");
+    }
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    let sumiram: Vec<_> = especiais
+        .iter()
+        .filter(|nome| !p.local.join(nome).exists() || !p.nuvem.join(nome).exists())
+        .collect();
+    assert!(sumiram.is_empty(), "{sumiram:?}");
+    p.encerrar().await;
+}
+
 /// Vindo da 1.2.1: restaurado com a mesma data não é apagado, e uma exclusão em
 /// massa que já valeu não pede confirmação de novo. A feita agora, vale.
 #[tokio::test]

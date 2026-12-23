@@ -33,7 +33,7 @@
 //! nas listas atuais como nas `-old`, que são as de antes da última rodada. Em
 //! troca, uma exclusão dos arquivos dessa última rodada pode voltar.
 
-use super::linhas::{apagados_no_log, Lista};
+use super::linhas::{apagados_no_log, nomes_na_lista, Lista};
 use super::sincronia::*;
 use crate::{
     error::{AppError, AppResult},
@@ -478,7 +478,7 @@ async fn esquecer_na_pasta(state: &AppState, profile: &Profile, alvo: &Path) -> 
         let Some(nome) = nome_na_lista(&pasta, &alvo) else {
             return Ok(None);
         };
-        let nomes: HashSet<String> = [nome].into();
+        let nomes = nomes_na_lista(&nome);
         esquecer_em(&guarda, None, &nomes)?;
         let copiadas = ler_registro(&guarda)?.map(|registro| registro.sessoes);
         std::io::Result::Ok(Some((nomes, copiadas.unwrap_or_default())))

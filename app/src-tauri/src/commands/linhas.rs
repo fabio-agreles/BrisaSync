@@ -117,6 +117,24 @@ pub(super) fn apagados_no_log(log: &str) -> HashSet<String> {
     apagados
 }
 
+/// Como o rclone pode ter escrito na lista um arquivo que no disco se chama
+/// `nome`: igual, ou com os caracteres de controle trocados por símbolos (tabulação
+/// por `␉`) e um `‛` antes dos símbolos que já eram do nome. Os dois valem, porque
+/// tirar uma linha a mais não apaga nada. Conferido no rclone 1.75.2 com todos os
+/// de `\x01` a `\x1f` e o `\x7f`.
+pub(super) fn nomes_na_lista(nome: &str) -> HashSet<String> {
+    let mut trocado = String::with_capacity(nome.len());
+    for letra in nome.chars() {
+        match letra {
+            '\0'..='\u{1f}' => trocado.extend(char::from_u32(0x2400 + u32::from(letra))),
+            '\u{7f}' => trocado.push('\u{2421}'),
+            '\u{2400}'..='\u{241f}' | '\u{2421}' => trocado.extend(['\u{201b}', letra]),
+            _ => trocado.push(letra),
+        }
+    }
+    [nome.to_string(), trocado].into()
+}
+
 /// O nome de verdade, desfazendo o `strconv.Quote` do Go. `None` = não deu.
 fn sem_aspas(nome: &str) -> Option<String> {
     let dentro = nome.strip_prefix('"')?.strip_suffix('"')?;
@@ -279,6 +297,21 @@ mod tests {
             assert!(Lista::tirar(&mut l, &conjunto(&[nome])), "{na_lista}");
             assert!(!Lista::tirar(&mut l, &conjunto(&[nome])));
             assert_eq!(l, duas(&[("outro", "1")]));
+        }
+    }
+
+    #[test]
+    fn nome_com_controle_tem_a_forma_do_rclone() {
+        assert_eq!(nomes_na_lista("sub/a ç.txt"), conjunto(&["sub/a ç.txt"]));
+        for (no_disco, na_lista) in [
+            ("a\tb", "a␉b"),
+            ("a\nb", "a␊b"),
+            ("a\u{1}\u{1f}b", "a␁␟b"),
+            ("a\u{7f}b", "a␡b"),
+            ("a␊b", "a‛␊b"),
+            ("a␡\tb", "a‛␡␉b"),
+        ] {
+            assert_eq!(nomes_na_lista(no_disco), conjunto(&[no_disco, na_lista]));
         }
     }
 
