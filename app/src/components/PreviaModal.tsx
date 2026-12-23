@@ -8,6 +8,19 @@ import { clock, formatBytes } from "../lib/format";
 import { useT } from "../lib/i18n";
 import type { GrupoDaPrevia, Previa, Profile } from "../lib/types";
 
+/// Reaberta logo depois de fechar, a pasta ainda pode estar presa à prévia
+/// anterior: por quanto tempo insistir antes de dizer que ela está em uso.
+const INSISTIR_POR_MS = 5000;
+const ENTRE_TENTATIVAS_MS = 400;
+
+let ultimoPedido = 0;
+
+/// Número que não se repete, nem depois de recarregar a janela.
+function novoPedido(): number {
+  ultimoPedido = Math.max(Date.now(), ultimoPedido + 1);
+  return ultimoPedido;
+}
+
 /// O que a próxima sincronização da pasta faria. A prévia não altera nada;
 /// fechar a janela no meio a cancela.
 export function PreviaModal({
@@ -16,6 +29,7 @@ export function PreviaModal({
   profiles,
   runningProfiles,
   onClose,
+  onSairSemEscolher,
   onSync,
   onDelete,
 }: {
@@ -26,6 +40,8 @@ export function PreviaModal({
   /** Pastas com rodada em andamento, de `snapshot.runningProfiles`. */
   runningProfiles?: string[];
   onClose: () => void;
+  /** Pasta nova e a janela fechada pelo X, Esc ou clique fora. */
+  onSairSemEscolher?: () => void;
   onSync: () => Promise<void>;
   onDelete: () => Promise<void>;
 }) {
@@ -35,7 +51,15 @@ export function PreviaModal({
   const [erro, setErro] = useState<string | null>(null);
   const [tentativa, setTentativa] = useState(0);
   const [ocupado, setOcupado] = useState(false);
-  const emCurso = useRef(false);
+  // O pedido de prévia em curso, para cancelar só ele.
+  const emCurso = useRef<number | null>(null);
+
+  const cancelar = async () => {
+    const pedido = emCurso.current;
+    if (pedido === null) return;
+    emCurso.current = null;
+    await api.cancelPreview(id, pedido).catch(() => undefined);
+  };
 
   useEffect(() => {
     let vivo = true;
@@ -44,28 +68,35 @@ export function PreviaModal({
     // No próximo tique: o modo estrito do React monta, desmonta e monta de novo,
     // e a segunda prévia encontraria a pasta ocupada pela primeira.
     const inicio = setTimeout(() => {
-      emCurso.current = true;
-      api
-        .previewSync(id)
-        .then((resultado) => {
-          if (vivo) setPrevia(resultado);
-        })
-        .catch((cause) => {
-          if (!vivo) return;
-          const texto = errorMessage(cause);
-          const causa = causaDoErro(texto, errorCode(cause));
-          setErro(causa ? `${t(causa.titulo)}. ${t(causa.acao)}` : texto);
-        })
-        .finally(() => {
-          if (vivo) emCurso.current = false;
-        });
+      const pedido = novoPedido();
+      emCurso.current = pedido;
+      const vale = () => vivo && emCurso.current === pedido;
+      const limite = Date.now() + INSISTIR_POR_MS;
+      const pedir = async () => {
+        while (vale()) {
+          try {
+            const resultado = await api.previewSync(id, pedido);
+            if (vale()) setPrevia(resultado);
+          } catch (cause) {
+            if (errorCode(cause) === "pasta_sincronizando" && Date.now() < limite) {
+              await new Promise((resolve) => setTimeout(resolve, ENTRE_TENTATIVAS_MS));
+              continue;
+            }
+            if (!vale()) return;
+            const texto = errorMessage(cause);
+            const causa = causaDoErro(texto, errorCode(cause));
+            setErro(causa ? `${t(causa.titulo)}. ${t(causa.acao)}` : texto);
+          }
+          if (vale()) emCurso.current = null;
+          return;
+        }
+      };
+      void pedir();
     }, 0);
     return () => {
       vivo = false;
       clearTimeout(inicio);
-      if (!emCurso.current) return;
-      emCurso.current = false;
-      void api.cancelPreview(id).catch(() => undefined);
+      void cancelar();
     };
     // `t` muda só com o idioma, que não refaz a prévia.
   }, [id, tentativa]);
@@ -73,10 +104,7 @@ export function PreviaModal({
   // Sincronizar e remover esperam a prévia soltar a pasta.
   const encerrarCom = async (acao: () => Promise<void>) => {
     setOcupado(true);
-    if (emCurso.current) {
-      emCurso.current = false;
-      await api.cancelPreview(id).catch(() => undefined);
-    }
+    await cancelar();
     onClose();
     await acao();
   };
@@ -91,7 +119,10 @@ export function PreviaModal({
     <Modal
       wide
       title={t("O que vai mudar em {pasta}", { pasta: profile.remotePath || profile.account })}
-      onClose={onClose}
+      onClose={() => {
+        onClose();
+        if (nova && !ocupado) onSairSemEscolher?.();
+      }}
       footer={
         <>
           {nova ? (
@@ -213,6 +244,9 @@ function Resultado({ previa, esperaEscolha }: { previa: Previa; esperaEscolha: b
                 "São muitas exclusões de uma vez. A sincronização vai parar antes de mudar qualquer coisa e pedir a sua confirmação.",
               )}
         </div>
+      ) : null}
+      {previa.parcial ? (
+        <p>{t("A lista não está completa: só as exclusões aparecem aqui.")}</p>
       ) : null}
       {comMudanca.map(([titulo, grupo]) => (
         <details className="previa-grupo" key={titulo}>

@@ -337,13 +337,12 @@ class DemoBackend {
     return this.snapshot();
   }
 
-  private previasCanceladas = new Set<string>();
+  private previasCanceladas = new Set<number>();
 
-  async previewSync(id: string): Promise<Previa> {
-    this.previasCanceladas.delete(id);
+  async previewSync(id: string, pedido: number): Promise<Previa> {
     for (let passo = 0; passo < 9; passo += 1) {
       await delay(100);
-      if (this.previasCanceladas.delete(id)) {
+      if (this.previasCanceladas.delete(pedido)) {
         throw { code: "previa_cancelada", message: "a prévia foi cancelada" };
       }
     }
@@ -366,12 +365,13 @@ class DemoBackend {
       conflitos: ressincroniza ? grupo() : grupo(null, "Relatório final.docx"),
       barrada: null,
       ressincroniza,
+      parcial: false,
       feitaEm: now(),
     };
   }
 
-  async cancelPreview(id: string) {
-    this.previasCanceladas.add(id);
+  async cancelPreview(pedido: number) {
+    this.previasCanceladas.add(pedido);
     await delay(100);
   }
 

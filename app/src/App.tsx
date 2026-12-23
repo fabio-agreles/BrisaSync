@@ -779,6 +779,9 @@ export default function App() {
           profiles={profiles}
           runningProfiles={snapshot.runningProfiles}
           onClose={() => setPrevia(null)}
+          onSairSemEscolher={() =>
+            notify(tr("Pasta adicionada, mas desativada. Ative em Pastas quando quiser."), "info")
+          }
           onSync={async () => {
             if (!pastaDaPrevia.enabled) {
               const ativou = await updateProfile({ id: pastaDaPrevia.id, enabled: true });

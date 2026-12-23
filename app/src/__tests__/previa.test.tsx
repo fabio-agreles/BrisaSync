@@ -1,6 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import { StrictMode } from "react";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { PreviaModal } from "../components/PreviaModal";
@@ -35,6 +35,7 @@ const vazia: Previa = {
   conflitos: grupo(),
   barrada: null,
   ressincroniza: false,
+  parcial: false,
   feitaEm: new Date(2026, 11, 23, 14, 5).getTime(),
 };
 
@@ -94,9 +95,16 @@ describe("PreviaModal", () => {
     expect(await screen.findByText(/nada será apagado/)).toBeInTheDocument();
     primeira.unmount();
 
-    prever.mockResolvedValueOnce({ ...vazia, barrada: "todos_mudaram" });
+    prever.mockResolvedValueOnce({
+      ...vazia,
+      apagarNaNuvem: grupo(2, ["a.txt", "b.txt"]),
+      barrada: "todos_mudaram",
+      parcial: true,
+    });
     const segunda = abrir();
     expect(await screen.findByText(/Todos os arquivos de um dos lados/)).toBeInTheDocument();
+    expect(screen.getByText(/A lista não está completa/)).toBeInTheDocument();
+    expect(screen.getByText(/2 arquivos serão apagados da nuvem/)).toBeInTheDocument();
     expect(screen.queryByText(/Nada a mudar/)).not.toBeInTheDocument();
     segunda.unmount();
 
@@ -122,7 +130,35 @@ describe("PreviaModal", () => {
     expect(botao("Cancelar")).toBeEnabled();
     expect(cancelar).not.toHaveBeenCalled();
     unmount();
-    expect(cancelar).toHaveBeenCalledExactlyOnceWith("p1");
+    // Com o número do pedido: o cancelamento pode chegar antes dele no motor.
+    const pedido = prever.mock.calls[0][1];
+    expect(pedido).toEqual(expect.any(Number));
+    expect(cancelar).toHaveBeenCalledExactlyOnceWith("p1", pedido);
+  });
+
+  it("reaberta logo depois de fechar, tenta de novo antes de dizer que está em uso", async () => {
+    const emUso = { code: "pasta_sincronizando", message: "Essa pasta já está em uso agora." };
+    const prever = vi
+      .spyOn(api, "previewSync")
+      .mockRejectedValueOnce(emUso)
+      .mockResolvedValueOnce(vazia);
+    const primeira = abrir();
+    expect(await screen.findByText(/Nada a mudar/, {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(prever).toHaveBeenCalledTimes(2);
+    primeira.unmount();
+
+    // Em uso de verdade: depois de alguns segundos, diz.
+    vi.useFakeTimers();
+    try {
+      prever.mockRejectedValue(emUso);
+      abrir();
+      await act(() => vi.advanceTimersByTimeAsync(2000));
+      expect(screen.queryByText(/em uso agora/)).not.toBeInTheDocument();
+      await act(() => vi.advanceTimersByTimeAsync(5000));
+      expect(screen.getByText(/em uso agora/)).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("mostra o erro em palavras e tenta de novo", async () => {
@@ -215,6 +251,16 @@ describe("Adicionar e ver antes", () => {
     await waitFor(() => expect(janela).not.toBeInTheDocument());
     expect((await atual())?.enabled).toBe(false);
     expect(sincronizar).not.toHaveBeenCalled();
+  });
+
+  it("sair sem escolher avisa que a pasta ficou desativada", async () => {
+    const aviso = "Pasta adicionada, mas desativada. Ative em Pastas quando quiser.";
+    const { janela, atual } = await adicionar();
+    expect(screen.queryByText(aviso)).not.toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(janela).not.toBeInTheDocument());
+    expect(await screen.findByText(aviso)).toBeInTheDocument();
+    expect((await atual())?.enabled).toBe(false);
   });
 
   it("remover tira a pasta", async () => {

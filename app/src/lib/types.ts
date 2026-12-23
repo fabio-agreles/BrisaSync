@@ -143,6 +143,8 @@ export type Previa = {
   barrada: "exclusoes" | "todos_mudaram" | null;
   /** A sincronização junta os dois lados e não apaga nada. */
   ressincroniza: boolean;
+  /** O motor parou antes de decidir as cópias: só as exclusões estão na lista. */
+  parcial: boolean;
   feitaEm: number;
 };
 

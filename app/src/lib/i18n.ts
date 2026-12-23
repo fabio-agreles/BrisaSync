@@ -1247,6 +1247,10 @@ const EN: Record<string, string> = {
   "{n} arquivos mudaram nos dois lados: as duas versões ficam":
     "{n} files changed on both sides: both versions are kept",
   "e mais {n}": "and {n} more",
+  "A lista não está completa: só as exclusões aparecem aqui.":
+    "The list is not complete: only the deletions are shown here.",
+  "Pasta adicionada, mas desativada. Ative em Pastas quando quiser.":
+    "Folder added, but turned off. Turn it on in Folders whenever you like.",
   "Deixar desativada": "Leave it off",
   "Remover pasta": "Remove folder",
 };
