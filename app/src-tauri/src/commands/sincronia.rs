@@ -101,6 +101,11 @@ pub(crate) fn risco_parcial_de_apagar(
 /// diferença que nunca some. O que as regras de filtro da rodada deixam de fora
 /// (ignorar, pastas excluídas, Cofre Pessoal), em qualquer nível, não conta.
 pub(super) fn contar_itens_locais(dir: &Path, filtro: &Filtro) -> usize {
+    contar_itens_locais_ate(usize::MAX, dir, filtro)
+}
+
+/// `contar_itens_locais` que para ao chegar em `limite` itens.
+fn contar_itens_locais_ate(limite: usize, dir: &Path, filtro: &Filtro) -> usize {
     std::fs::read_dir(dir)
         .map(|entradas| {
             entradas
@@ -118,6 +123,7 @@ pub(super) fn contar_itens_locais(dir: &Path, filtro: &Filtro) -> usize {
                         _ => !filtro.exclui(&nome, false),
                     }
                 })
+                .take(limite)
                 .count()
         })
         .unwrap_or(1)
@@ -186,8 +192,9 @@ const PRAZO_DA_TRAVA: Duration = Duration::from_secs(45);
 
 /// Conta, pela listagem da nuvem, os itens do topo de `raiz` com conteúdo que
 /// a sincronização leva — a mesma regra de `contar_itens_locais`. `None` quando
-/// o topo não deu para listar.
+/// o topo não deu para listar. Para ao chegar em `limite` itens.
 pub(super) async fn contar_itens_por_listagem<F, Fut>(
+    limite: usize,
     raiz: &str,
     filtro: &Filtro,
     mut listar: F,
@@ -196,7 +203,9 @@ where
     F: FnMut(String) -> Fut,
     Fut: std::future::Future<Output = Option<Vec<ItemRemoto>>>,
 {
-    let topo = listar(raiz.to_string()).await?;
+    let mut topo = listar(raiz.to_string()).await?;
+    // Arquivos antes: com limite, um deles pode dispensar a descida nas pastas.
+    topo.sort_by_key(|item| item.pasta);
     let mut orcamento = Orcamento {
         listagens: LISTAGENS_DA_TRAVA,
         prazo: std::time::Instant::now() + PRAZO_DA_TRAVA,
@@ -216,6 +225,9 @@ where
         };
         if conta {
             total += 1;
+            if total >= limite {
+                break;
+            }
         }
     }
     Some(total)
@@ -322,6 +334,7 @@ pub(crate) fn erro_listagem_adiada(bruto: Option<&AppError>) -> AppError {
 /// incerto (pasta vazia ou inacessível?) e devolve `erro_listagem_adiada`.
 pub(super) async fn contar_itens_remotos(
     state: &AppState,
+    limite: usize,
     account: &str,
     remote: &str,
     filtro: &Filtro,
@@ -330,7 +343,7 @@ pub(super) async fn contar_itens_remotos(
     // O topo é a primeira listagem: o primeiro erro guardado é o dele.
     let primeiro_erro: std::sync::Mutex<Option<AppError>> = std::sync::Mutex::new(None);
     let primeiro_erro_ref = &primeiro_erro;
-    let total = contar_itens_por_listagem(remote, filtro, |caminho| {
+    let total = contar_itens_por_listagem(limite, remote, filtro, |caminho| {
         let fs = fs.clone();
         let prazo = if caminho == remote {
             PRAZO_DA_LISTAGEM_DO_TOPO
@@ -1093,6 +1106,26 @@ fn erro_confirmar_depois() -> AppError {
     )
 }
 
+/// Código do pedido comum numa pasta barrada cujas regras mudaram: a rodada
+/// viraria ressincronização e traria de volta o que foi apagado sem o usuário
+/// ter escolhido isso. A pasta continua barrada, com o aviso à vista.
+pub(crate) const ESCOLHA_PENDENTE: &str = "escolha_pendente";
+
+fn erro_escolha_pendente(profile: &Profile) -> AppError {
+    let mensagem = if profile.last_error_code.as_deref() == Some("todos_mudaram") {
+        crate::idioma::texto(
+            "Esta pasta espera a sua escolha em Pastas: confirmar as alterações ou ressincronizar.",
+            "This folder is waiting for your choice in Folders: confirm the changes or resync.",
+        )
+    } else {
+        crate::idioma::texto(
+            "Esta pasta espera a sua escolha em Pastas: confirmar as exclusões ou restaurar os arquivos.",
+            "This folder is waiting for your choice in Folders: confirm the deletions or restore the files.",
+        )
+    };
+    AppError::com_codigo(ESCOLHA_PENDENTE, mensagem)
+}
+
 /// Código da rodada automática que saiu da fila porque a sincronização
 /// automática foi desligada durante a espera. Não é falha da pasta.
 pub(crate) const AUTOMATICO_DESLIGADO: &str = "automatico_desligado";
@@ -1124,13 +1157,13 @@ async fn pasta_ocupada(state: &AppState, manual: bool) -> AppResult<Snapshot> {
 const PASSO_DA_FILA: Duration = Duration::from_millis(300);
 
 /// Por quanto tempo a preparação de uma rodada (contagem dos dois lados) vale à
-/// espera da vez. Passou disso, é refeita: a nuvem pode ter esvaziado, ou o
-/// disco externo saído, enquanto outra pasta sincronizava.
+/// espera da vez. Passou disso, `reconferir_na_vez` olha os dois lados de novo:
+/// a nuvem pode ter esvaziado enquanto outra pasta sincronizava.
 const VALIDADE_DO_PREPARO: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 60 });
 
-/// Teto da conferência da pasta local feita já na vez: um disco de rede que
-/// parou de responder não pode prender a fila.
-const PRAZO_DA_PASTA_LOCAL: Duration = Duration::from_secs(10);
+/// Teto de `reconferir_na_vez`, somados os dois lados: disco de rede ou nuvem
+/// que parou de responder não pode prender a fila.
+const PRAZO_DA_RECONFERENCIA: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 20 });
 
 /// O que foi pedido ao iniciar uma rodada.
 #[derive(Clone, Copy)]
@@ -1144,7 +1177,7 @@ struct Pedido {
 }
 
 /// O que uma rodada precisa e pode demorar a obter, lido antes da vez. Só vale
-/// na vez depois de `preparo_vale`.
+/// na vez depois de `preparo_corresponde` e `reconferir_na_vez`.
 struct Preparada {
     profile: Profile,
     remote: String,
@@ -1157,19 +1190,25 @@ struct Preparada {
     /// Relógio do sistema, e não `Instant`: este pode não andar com o
     /// computador suspenso.
     pronta_em: u64,
+    /// Geração do motor que fez a listagem.
+    geracao: u64,
 }
 
-/// O preparo ainda descreve a pasta? Recente, com as mesmas regras, a mesma
-/// configuração e o mesmo estado que decidiram o tipo da rodada.
-fn preparo_vale(preparada: &Preparada, agora: &Profile, regras: &[String], agora_ms: u64) -> bool {
+/// O preparo ainda descreve a pasta? As mesmas regras, a mesma configuração e o
+/// mesmo estado que decidiram o tipo da rodada.
+fn preparo_corresponde(preparada: &Preparada, agora: &Profile, regras: &[String]) -> bool {
     let antes = &preparada.profile;
-    // `abs_diff`: relógio atrasado no meio da espera também não prova nada.
-    u128::from(agora_ms.abs_diff(preparada.pronta_em)) <= VALIDADE_DO_PREPARO.as_millis()
-        && mesma_configuracao(antes, agora)
+    mesma_configuracao(antes, agora)
         && antes.resync_needed == agora.resync_needed
         && antes.deletes_blocked == agora.deletes_blocked
         && antes.filters_applied == agora.filters_applied
         && preparada.regras == regras
+}
+
+/// A contagem dos lados é velha demais? `abs_diff`: relógio atrasado no meio da
+/// espera também não prova nada.
+fn preparo_venceu(pronta_em: u64, agora_ms: u64) -> bool {
+    u128::from(agora_ms.abs_diff(pronta_em)) > VALIDADE_DO_PREPARO.as_millis()
 }
 
 /// A vez, se ninguém a tem e nenhuma rodada está em curso. Não espera.
@@ -1324,19 +1363,20 @@ pub(super) async fn start_profile_with(
         manual,
         segue_o_automatico: !manual && state.settings.lock().await.auto_sync,
     };
+    // Refazer o preparo custa a vez: uma vez só, senão uma pasta de listagem
+    // lenta poderia nunca começar. A confirmação de exclusões não refaz nada:
+    // valia para a pasta como estava, não para a mudada.
+    let mut pode_refazer = !pedido.confirmar_exclusoes;
     loop {
         let (preparada, vez) = preparar_e_tomar_a_vez(state, id, pedido).await?;
-        let resultado = start_profile_inner(state, id, pedido, preparada).await;
-        if let Ok(None) = resultado {
-            if !pedido.confirmar_exclusoes {
-                // O preparo envelheceu na fila: refaz sem prender a vez.
-                drop(vez);
-                continue;
-            }
+        let resultado = start_profile_inner(state, id, pedido, preparada, pode_refazer).await;
+        if pode_refazer && matches!(resultado, Ok(None)) {
+            pode_refazer = false;
+            drop(vez);
+            continue;
         }
         state.end_start(id).await;
         drop(vez);
-        // A confirmação valia para a pasta como estava: não vai para a mudada.
         return resultado?.ok_or_else(erro_pasta_alterada);
     }
 }
@@ -1426,7 +1466,7 @@ async fn preparar_rodada(state: &AppState, id: &str, pedido: Pedido) -> AppResul
             state,
             id,
             pedido,
-            preparar_com_o_motor(state, &profile, pedido),
+            preparar_com_o_motor(state, &profile, pedido, geracao),
         )
         .await?;
         let Err(erro) = resultado else {
@@ -1450,13 +1490,14 @@ async fn preparar_com_o_motor(
     state: &AppState,
     profile: &Profile,
     pedido: Pedido,
+    geracao: u64,
 ) -> AppResult<Preparada> {
     validar_tamanho_da_sessao(&profile.remote(), &profile.local_path)?;
     let remote = preparar_pastas(state, profile).await?;
     // Antes de montar o filtro: se mudarem daqui até a vez, o preparo é refeito.
     let regras = state.settings.lock().await.ignore_rules.clone();
     let filters = regras_de_filtro_com(state, profile, &regras).await?;
-    let (resync, filters) = tipo_e_filtros_da_rodada(profile, pedido, filters);
+    let (resync, filters) = tipo_e_filtros_da_rodada(profile, pedido, filters)?;
     let lados = if deve_conferir_lados(pedido.force_resync, resync, profile.last_sync.is_some()) {
         Some(conferir_lados(state, profile, resync, &filters).await?)
     } else {
@@ -1470,6 +1511,7 @@ async fn preparar_com_o_motor(
         filters,
         lados,
         pronta_em: now_ms(),
+        geracao,
     })
 }
 
@@ -1478,12 +1520,13 @@ async fn preparar_com_o_motor(
 /// Exclusões confirmadas depois de as regras mudarem: a ressincronização traria
 /// de volta o que o usuário mandou apagar. A rodada confirmada vai com as regras
 /// com que foi barrada; como são elas que ficam em `filters_applied`, a rodada
-/// seguinte ainda vê a diferença e ressincroniza com as novas.
+/// seguinte ainda vê a diferença e ressincroniza com as novas. Um pedido comum
+/// nessa situação é recusado: a escolha é do usuário (`ESCOLHA_PENDENTE`).
 fn tipo_e_filtros_da_rodada(
     profile: &Profile,
     pedido: Pedido,
     filters: Vec<String>,
-) -> (bool, Vec<String>) {
+) -> AppResult<(bool, Vec<String>)> {
     let aplicados = profile.filters_applied.as_deref();
     let resync = precisa_ressincronizar(
         pedido.force_resync,
@@ -1492,7 +1535,10 @@ fn tipo_e_filtros_da_rodada(
         &filters.join("\n"),
     );
     let so_pelas_regras = resync && !pedido.force_resync && !profile.resync_needed;
-    if so_pelas_regras && pedido.confirmar_exclusoes && profile.deletes_blocked {
+    if so_pelas_regras && profile.deletes_blocked {
+        if !pedido.confirmar_exclusoes {
+            return Err(erro_escolha_pendente(profile));
+        }
         // Sem registro vale "sem regras", como em `precisa_ressincronizar`.
         let antigas = aplicados
             .unwrap_or_default()
@@ -1500,32 +1546,88 @@ fn tipo_e_filtros_da_rodada(
             .filter(|regra| !regra.is_empty())
             .map(str::to_string)
             .collect();
-        return (false, antigas);
+        return Ok((false, antigas));
     }
-    (resync, filters)
+    Ok((resync, filters))
 }
 
-/// A pasta local continua lá? Com prazo: roda na vez.
-async fn reconferir_pasta_local(caminho: &str) -> AppResult<()> {
-    let pasta = PathBuf::from(caminho);
-    let conferencia = fora_do_executor(move || pasta_local_disponivel(&pasta, true));
-    match tokio::time::timeout(PRAZO_DA_PASTA_LOCAL, conferencia).await {
+/// O que envelhece no preparo, olhado de novo já com a vez e com prazo: a pasta
+/// local existe e cada lado ainda tem ao menos um item (para no primeiro).
+///
+/// O computador é sempre conferido: é barato, e um disco desmontado faria a
+/// ressincronização baixar tudo para o lugar errado. A nuvem, só quando muda a
+/// decisão: preparo vencido numa rodada comum, ou computador vazio (os dois
+/// vazios não barram). Numa ressincronização, nuvem vazia nunca barra.
+async fn reconferir_na_vez(
+    state: &AppState,
+    preparada: &Preparada,
+    profile: &Profile,
+) -> AppResult<()> {
+    let prazo = tokio::time::Instant::now() + PRAZO_DA_RECONFERENCIA;
+    let venceu = preparo_venceu(preparada.pronta_em, now_ms());
+    let conferiu_lados = preparada.lados.is_some();
+    let filtro = Filtro::novo(&preparada.filters);
+
+    // Só o disco: se não responder, a culpa é dele, não da nuvem nem do motor.
+    let (pasta, filtro_local) = (PathBuf::from(&profile.local_path), filtro.clone());
+    let no_computador = fora_do_executor(move || {
+        pasta_local_disponivel(&pasta, true)?;
+        AppResult::Ok(conferiu_lados && contar_itens_locais_ate(1, &pasta, &filtro_local) == 0)
+    });
+    let local_vazio = match tokio::time::timeout_at(prazo, no_computador).await {
+        Ok(resultado) => resultado??,
+        Err(_) => return Err(erro_pasta_local_sem_resposta(&profile.local_path)),
+    };
+
+    let pelo_motor = async {
+        if venceu {
+            // Um link no caminho pode ter passado a apontar para outro lugar.
+            validar_pasta_local_permitida(state, &profile.local_path).await?;
+        }
+        // Sem conferência no preparo (primeira rodada, ressincronização pedida
+        // pelo usuário), um lado vazio é legítimo.
+        if !conferiu_lados || !(local_vazio || (venceu && !preparada.resync)) {
+            return Ok(false);
+        }
+        let itens =
+            contar_itens_remotos(state, 1, &profile.account, &profile.remote_path, &filtro).await?;
+        AppResult::Ok(itens == 0)
+    };
+    let nuvem_vazia = match tokio::time::timeout_at(prazo, pelo_motor).await {
         Ok(resultado) => resultado?,
-        Err(_) => Err(AppError::new(crate::idioma::escolhe(
-            format!("a pasta local {caminho} não respondeu (disco de rede desconectado?)"),
-            format!("the local folder {caminho} did not respond (network disk disconnected?)"),
-        ))),
-    }
+        Err(_) => {
+            return Err(erro_listagem_adiada(Some(&AppError::new(
+                crate::idioma::texto(
+                    "a nuvem não respondeu no prazo (operation timed out)",
+                    "the cloud did not respond in time (operation timed out)",
+                ),
+            ))))
+        }
+    };
+    barrar_lado_vazio(preparada.resync, nuvem_vazia, local_vazio)
+}
+
+/// A rodada adiada porque o disco não respondeu: como `erro_listagem_adiada`,
+/// passageira e sem nada apagado.
+fn erro_pasta_local_sem_resposta(caminho: &str) -> AppError {
+    AppError::com_codigo(
+        LISTAGEM_ADIADA,
+        crate::idioma::escolhe(
+            format!("a pasta local {caminho} não respondeu (disco de rede desconectado?); a rodada foi adiada e nada foi apagado"),
+            format!("the local folder {caminho} did not respond (network disk disconnected?); the run was postponed and nothing was deleted"),
+        ),
+    )
 }
 
 /// Começa a rodada preparada. Quem chama tem a vez e a pasta reservada; aqui só
-/// há checagens rápidas até registrar a tarefa. `None` = o preparo não vale
-/// mais (ver `preparo_vale`): refaça-o fora da vez.
+/// há checagens rápidas até registrar a tarefa. `None` = a pasta ou as regras
+/// mudaram desde o preparo (ou o motor, se `pode_refazer`): refaça-o fora da vez.
 async fn start_profile_inner(
     state: &AppState,
     id: &str,
     pedido: Pedido,
     preparada: Preparada,
+    pode_refazer: bool,
 ) -> AppResult<Option<Snapshot>> {
     let Pedido {
         confirmar_exclusoes,
@@ -1535,9 +1637,20 @@ async fn start_profile_inner(
     conferir_espera(state, id, pedido).await?;
     let profile = perfil_pronto_para_rodar(state, id).await?;
     let regras_vigentes = state.settings.lock().await.ignore_rules.clone();
-    if !preparo_vale(&preparada, &profile, &regras_vigentes, now_ms()) {
+    if !preparo_corresponde(&preparada, &profile, &regras_vigentes)
+        || (pode_refazer && preparada.geracao != state.rclone.geracao())
+    {
         return Ok(None);
     }
+    reiniciar_se_o_proxy_mudou(state).await;
+    state.rclone.ensure().await?;
+    enquanto_o_pedido_vale(
+        state,
+        id,
+        pedido,
+        reconferir_na_vez(state, &preparada, &profile),
+    )
+    .await??;
     let Preparada {
         remote,
         regras: regras_da_preparacao,
@@ -1547,9 +1660,6 @@ async fn start_profile_inner(
         ..
     } = preparada;
     let filtros = filters.join("\n");
-    reconferir_pasta_local(&profile.local_path).await?;
-    reiniciar_se_o_proxy_mudou(state).await;
-    state.rclone.ensure().await?;
     if let Some((remotos, locais)) = lados {
         avisar_diferenca_entre_lados(state, &profile, resync, remotos, locais).await;
     }
@@ -2278,8 +2388,14 @@ async fn conferir_lados(
     let filtro = Filtro::novo(filters);
     // Listagem que falhou não prova pasta vazia nem cheia: a rodada é adiada
     // (decisão de 2026-12-05) em vez de seguir só com o `maxDelete`.
-    let remotos =
-        contar_itens_remotos(state, &profile.account, &profile.remote_path, &filtro).await?;
+    let remotos = contar_itens_remotos(
+        state,
+        usize::MAX,
+        &profile.account,
+        &profile.remote_path,
+        &filtro,
+    )
+    .await?;
     // Percorrer a árvore local é I/O que bloqueia (pode levar segundos numa
     // pasta grande ou num disco de rede): fora do executor assíncrono, para não
     // travar o monitor, a bandeja e as outras pastas.
@@ -2295,13 +2411,19 @@ async fn conferir_lados(
                 ))
             })?
     };
-    if let Some(lado) = bloqueio_por_lado_vazio(resync, remotos == 0, locais == 0) {
-        return Err(AppError::new(crate::idioma::texto(
+    barrar_lado_vazio(resync, remotos == 0, locais == 0)?;
+    Ok((remotos, locais))
+}
+
+/// `bloqueio_por_lado_vazio` como erro da rodada.
+fn barrar_lado_vazio(resync: bool, nuvem_vazia: bool, local_vazio: bool) -> AppResult<()> {
+    match bloqueio_por_lado_vazio(resync, nuvem_vazia, local_vazio) {
+        Some(lado) => Err(AppError::new(crate::idioma::texto(
             lado.mensagem(),
             lado.mensagem_en(),
-        )));
+        ))),
+        None => Ok(()),
     }
-    Ok((remotos, locais))
 }
 
 /// Registra na atividade a diferença entre os lados que não barra a rodada. Só
@@ -3173,7 +3295,13 @@ pub(crate) fn falha_de_retomada(error: &AppError, pausado_agora: bool) -> bool {
     !pausado_agora
         && !matches!(
             error.code.as_deref(),
-            Some(PAUSADA | PASTA_ALTERADA | RESSINCRONIZAR_PENDENTE | AUTOMATICO_DESLIGADO)
+            Some(
+                PAUSADA
+                    | PASTA_ALTERADA
+                    | RESSINCRONIZAR_PENDENTE
+                    | ESCOLHA_PENDENTE
+                    | AUTOMATICO_DESLIGADO
+            )
         )
 }
 
@@ -3348,7 +3476,7 @@ mod tests {
             ("teste", &[("a.txt", false), ("b.txt", false)]),
         ]);
         let filtro = Filtro::novo(&["- /Cofre Pessoal/**".to_string()]);
-        let remotos = contar_itens_por_listagem("", &filtro, listar).await;
+        let remotos = contar_itens_por_listagem(usize::MAX, "", &filtro, listar).await;
         assert_eq!(remotos, Some(1));
         assert_eq!(super::risco_parcial_de_apagar(false, 1, 1), None);
     }
@@ -3366,16 +3494,49 @@ mod tests {
             // `Quebrada` não tem listagem: a consulta falhou.
         ]);
         assert_eq!(
-            contar_itens_por_listagem("", &Filtro::default(), listar).await,
+            contar_itens_por_listagem(usize::MAX, "", &Filtro::default(), listar).await,
             Some(3)
         );
 
         // Topo que não deu para listar: a trava não opina.
         let listar = nuvem_falsa(&[]);
         assert_eq!(
-            contar_itens_por_listagem("", &Filtro::default(), listar).await,
+            contar_itens_por_listagem(usize::MAX, "", &Filtro::default(), listar).await,
             None
         );
+    }
+
+    /// A reconferência na vez só quer saber se há algum item: arquivo do topo
+    /// dispensa listar as pastas, e a primeira pasta com arquivo encerra.
+    #[tokio::test]
+    async fn contagem_com_limite_para_no_primeiro_item() {
+        let contar = |arvore: &[(&str, &[(&str, bool)])]| {
+            let listagens = std::cell::Cell::new(0);
+            let mut falsa = nuvem_falsa(arvore);
+            async move {
+                let total = contar_itens_por_listagem(1, "", &Filtro::default(), |caminho| {
+                    listagens.set(listagens.get() + 1);
+                    falsa(caminho)
+                })
+                .await;
+                (total, listagens.get())
+            }
+        };
+        let cheia: &[(&str, bool)] = &[("x.txt", false)];
+        let com_arquivo = [
+            ("", &[("a", true), ("b", true), ("solto.txt", false)][..]),
+            ("a", cheia),
+            ("b", cheia),
+        ];
+        assert_eq!(contar(&com_arquivo).await, (Some(1), 1));
+        let so_pastas = [
+            ("", &[("vazia", true), ("a", true), ("b", true)][..]),
+            ("vazia", &[][..]),
+            ("a", cheia),
+            ("b", cheia),
+        ];
+        assert_eq!(contar(&so_pastas).await, (Some(1), 3));
+        assert_eq!(contar(&[("", &[][..])]).await, (Some(0), 1));
     }
 
     #[tokio::test]
@@ -3391,7 +3552,7 @@ mod tests {
         let listar = nuvem_falsa(&arvore);
         // As primeiras 40 são vistas vazias; as 5 que passam do limite contam.
         assert_eq!(
-            contar_itens_por_listagem("", &Filtro::default(), listar).await,
+            contar_itens_por_listagem(usize::MAX, "", &Filtro::default(), listar).await,
             Some(5)
         );
     }
@@ -3456,7 +3617,7 @@ mod tests {
             ("Pasta/proj", &[("node_modules", true)]),
         ]);
         assert_eq!(
-            contar_itens_por_listagem("Pasta", &filtro, listar).await,
+            contar_itens_por_listagem(usize::MAX, "Pasta", &filtro, listar).await,
             Some(0)
         );
         let listar = nuvem_falsa(&[
@@ -3464,7 +3625,7 @@ mod tests {
             ("Pasta/Docs", &[("Antigos", true), ("nota.txt", false)]),
         ]);
         assert_eq!(
-            contar_itens_por_listagem("Pasta", &filtro, listar).await,
+            contar_itens_por_listagem(usize::MAX, "Pasta", &filtro, listar).await,
             Some(1)
         );
     }
@@ -4580,9 +4741,14 @@ mod tests {
     }
 
     #[test]
-    fn preparo_so_vale_recente_e_com_a_mesma_pasta() {
-        use super::{preparo_vale, Preparada, VALIDADE_DO_PREPARO};
+    fn preparo_so_corresponde_a_mesma_pasta_e_regras() {
+        use super::{preparo_corresponde, preparo_venceu, Preparada, VALIDADE_DO_PREPARO};
         let validade = VALIDADE_DO_PREPARO.as_millis() as u64;
+        assert!(!preparo_venceu(1_000_000, 1_000_000 + validade));
+        assert!(preparo_venceu(1_000_000, 1_000_001 + validade));
+        // Relógio que voltou para trás.
+        assert!(preparo_venceu(1_000_000, 999_999 - validade));
+
         let perfil = perfil_de_teste("p");
         let regras = vec!["*.tmp".to_string()];
         let preparada = Preparada {
@@ -4592,16 +4758,14 @@ mod tests {
             resync: false,
             filters: vec![],
             lados: Some((1, 1)),
-            pronta_em: 1_000_000,
+            pronta_em: 0,
+            geracao: 1,
         };
-        let vale = |agora: &crate::models::Profile, regras: &[String], ms: u64| {
-            preparo_vale(&preparada, agora, regras, ms)
+        let vale = |agora: &crate::models::Profile, regras: &[String]| {
+            preparo_corresponde(&preparada, agora, regras)
         };
-        assert!(vale(&perfil, &regras, 1_000_000 + validade));
-        assert!(!vale(&perfil, &regras, 1_000_001 + validade));
-        // Relógio que voltou para trás.
-        assert!(!vale(&perfil, &regras, 999_999 - validade));
-        assert!(!vale(&perfil, &[], 1_000_000));
+        assert!(vale(&perfil, &regras));
+        assert!(!vale(&perfil, &[]));
 
         let mudancas: [fn(&mut crate::models::Profile); 6] = [
             |p| p.remote_path = "Outra".into(),
@@ -4614,12 +4778,12 @@ mod tests {
         for mudar in mudancas {
             let mut agora = perfil.clone();
             mudar(&mut agora);
-            assert!(!vale(&agora, &regras, 1_000_000), "{agora:?}");
+            assert!(!vale(&agora, &regras), "{agora:?}");
         }
         // Só o intervalo: a rodada é a mesma.
         let mut agora = perfil.clone();
         agora.sync_interval_min = Some(30);
-        assert!(vale(&agora, &regras, 1_000_000));
+        assert!(vale(&agora, &regras));
     }
 
     #[test]
@@ -4635,13 +4799,21 @@ mod tests {
         let mut perfil = perfil_de_teste("p");
         perfil.deletes_blocked = true;
         perfil.filters_applied = Some("- *.tmp\n- /Fora/**".into());
-        let tipo =
-            |p: &crate::models::Profile, pedido| tipo_e_filtros_da_rodada(p, pedido, novas.clone());
+        let tipo = |p: &crate::models::Profile, pedido| {
+            tipo_e_filtros_da_rodada(p, pedido, novas.clone()).unwrap()
+        };
         let antigas = vec!["- *.tmp".to_string(), "- /Fora/**".to_string()];
         assert_eq!(tipo(&perfil, pedido(false, true)), (false, antigas));
-        // Restaurar, rodada comum e ressincronização por outro motivo: como antes.
+        // Restaurar e ressincronização por outro motivo: como antes.
         assert_eq!(tipo(&perfil, pedido(true, false)), (true, novas.clone()));
-        assert_eq!(tipo(&perfil, pedido(false, false)), (true, novas.clone()));
+        // Rodada comum desfaria as exclusões sem perguntar: pede a escolha. Sem
+        // o bloqueio, ressincroniza pelas regras novas, como sempre.
+        let erro =
+            tipo_e_filtros_da_rodada(&perfil, pedido(false, false), novas.clone()).unwrap_err();
+        assert_eq!(erro.code.as_deref(), Some(super::ESCOLHA_PENDENTE));
+        let mut livre = perfil.clone();
+        livre.deletes_blocked = false;
+        assert_eq!(tipo(&livre, pedido(false, false)), (true, novas.clone()));
         let mut marcada = perfil.clone();
         marcada.resync_needed = true;
         assert_eq!(tipo(&marcada, pedido(false, true)), (true, novas.clone()));

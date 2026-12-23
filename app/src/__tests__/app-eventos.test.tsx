@@ -574,6 +574,16 @@ describe("pasta já sincronizando (pasta_sincronizando)", () => {
     expect(setSnapshot).not.toHaveBeenCalled();
   });
 
+  it("sincronizar pasta que espera a escolha sobre as exclusões avisa como info", async () => {
+    const notify = vi.fn();
+    const { result } = renderHook(() => useProfiles(notify, vi.fn()));
+    api.startSync.mockRejectedValueOnce({ code: "escolha_pendente", message: "escolha" });
+    await act(async () => {
+      await result.current.syncProfile("p1");
+    });
+    expect(notify).toHaveBeenCalledWith("escolha", "info");
+  });
+
   it("syncAll só com pastas ocupadas avisa como info; com alguma iniciada, diz que iniciou", async () => {
     const notify = vi.fn();
     const perfis = [perfil("p1"), perfil("p2")];

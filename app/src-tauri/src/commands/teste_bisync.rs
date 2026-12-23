@@ -2477,9 +2477,9 @@ async fn espera_confere_pausa_e_pasta_com_a_vez_ocupada() {
 }
 
 /// A conferência envelhece na fila: se a pasta local esvaziou enquanto outra
-/// rodava, ela é refeita e a rodada não começa.
+/// rodava, a reconferência na vez percebe e a rodada não começa.
 #[tokio::test]
-async fn espera_longa_refaz_a_conferencia_dos_lados() {
+async fn espera_longa_reconfere_os_lados_na_vez() {
     let Some(p) = PastaDaFila::preparar("esperalonga", 5).await else {
         return;
     };
@@ -2675,4 +2675,183 @@ async fn esvaziar_a_lixeira_nao_pula_pasta_so_na_fila() {
     assert!(!ficou("espera"));
     assert!(ficou("prepara") && ficou("roda"));
     let _ = fs::remove_dir_all(&raiz);
+}
+
+/// Com outras pastas ocupando a vez quase sem parar, por mais que a validade do
+/// preparo, a pasta de listagem lenta ainda começa quando a vez dela chega.
+#[tokio::test]
+async fn preparo_vencido_nao_perde_a_vez() {
+    let Some(p) = PastaDaFila::preparar("fome", 5).await else {
+        return;
+    };
+    // Só pastas no topo: o preparo leva mais que os 50 ms em que a vez fica livre.
+    for i in 0..400 {
+        escrever(&p.nuvem, &format!("d{i}/a.txt"), "x");
+        escrever(&p.local, &format!("d{i}/a.txt"), "x");
+    }
+    let turnos = std::sync::atomic::AtomicUsize::new(0);
+    let concorrentes = async {
+        loop {
+            let vez = p.state.vez_da_rodada.lock().await;
+            tokio::time::sleep(Duration::from_millis(3500)).await;
+            drop(vez);
+            turnos.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let pedido = async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        tokio::time::timeout(
+            Duration::from_secs(15),
+            super::start_profile_auto(&p.state, "p"),
+        )
+        .await
+    };
+    tokio::select! {
+        () = concorrentes => unreachable!(),
+        r = pedido => {
+            r.expect("não começou: outras passaram na frente").expect("rodada");
+        }
+    }
+    assert_eq!(turnos.load(std::sync::atomic::Ordering::SeqCst), 1);
+    p.encerrar().await;
+}
+
+/// Disco desmontado logo depois da conferência, com o preparo ainda na
+/// validade: a rodada não começa. Numa ressincronização ela baixaria tudo de
+/// novo no lugar errado.
+#[tokio::test]
+async fn lado_local_vazio_na_vez_barra_mesmo_com_preparo_recente() {
+    for regras_novas in [false, true] {
+        let nome = if regras_novas {
+            "vaziores"
+        } else {
+            "vaziocomum"
+        };
+        let Some(p) = PastaDaFila::preparar(nome, 20).await else {
+            return;
+        };
+        if regras_novas {
+            p.state
+                .settings
+                .lock()
+                .await
+                .ignore_rules
+                .push("*.iso".into());
+        }
+        let vez = p.state.vez_da_rodada.lock().await;
+        let esvaziar = async {
+            esperar_entrar_na_fila(&p.state, "p").await;
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            p.apagar_do_computador(0..20);
+            drop(vez);
+        };
+        let (r, ()) = tokio::join!(super::start_profile_auto(&p.state, "p"), esvaziar);
+        assert!(r.is_err(), "começou; regras_novas={regras_novas}");
+        assert!(p.state.pending_jobs().await.is_empty());
+        assert!(walk(&p.local).is_empty());
+        assert_eq!(p.na_nuvem(), 20);
+        p.encerrar().await;
+    }
+}
+
+/// A nuvem esvaziou durante uma espera longa: a reconferência na vez percebe.
+#[tokio::test]
+async fn nuvem_vazia_na_vez_barra_depois_de_espera_longa() {
+    let Some(p) = PastaDaFila::preparar("vazionuvem", 5).await else {
+        return;
+    };
+    let vez = p.state.vez_da_rodada.lock().await;
+    let esvaziar = async {
+        esperar_entrar_na_fila(&p.state, "p").await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        for i in 0..5 {
+            fs::remove_file(p.nuvem.join(format!("a{i}.txt"))).unwrap();
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        drop(vez);
+    };
+    let (r, ()) = tokio::join!(super::start_profile_auto(&p.state, "p"), esvaziar);
+    assert!(r.is_err());
+    assert!(p.state.pending_jobs().await.is_empty());
+    assert_eq!(walk(&p.local).len(), 5);
+    p.encerrar().await;
+}
+
+/// Nuvem que não responde à reconferência: a pasta desiste no prazo, com o erro
+/// de listagem adiada, e a vez fica livre para as outras.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn reconferencia_sem_resposta_libera_a_vez() {
+    let Some(p) = PastaDaFila::preparar("semresposta", 5).await else {
+        return;
+    };
+    let pid = p.state.rclone.pid().await.expect("motor").to_string();
+    let sinal = |nome: &str| {
+        let ok = std::process::Command::new("kill")
+            .args([nome, &pid])
+            .status()
+            .expect("kill");
+        assert!(ok.success());
+    };
+    let vez = p.state.vez_da_rodada.lock().await;
+    let travar = async {
+        esperar_entrar_na_fila(&p.state, "p").await;
+        // Preparada; a validade vence com o motor congelado.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        sinal("-STOP");
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        drop(vez);
+    };
+    let pedido = tokio::time::timeout(
+        Duration::from_secs(12),
+        super::start_profile_auto(&p.state, "p"),
+    );
+    let (r, ()) = tokio::join!(pedido, travar);
+    sinal("-CONT");
+    let erro = r.expect("prendeu a fila").unwrap_err();
+    assert_eq!(erro.code.as_deref(), Some("listagem_adiada"));
+    assert!(crate::retry::is_transient(&erro.message), "{erro:?}");
+    assert!(p.state.vez_da_rodada.try_lock().is_ok());
+    assert!(p.state.pastas_em_andamento().await.is_empty());
+    p.encerrar().await;
+}
+
+/// "Sincronizar agora" numa pasta barrada, depois de mudar as regras, viraria
+/// ressincronização e traria de volta o que foi apagado: pede a escolha.
+#[tokio::test]
+async fn sincronizar_pasta_barrada_com_regras_novas_pede_a_escolha() {
+    let Some(p) = PastaDaFila::preparar("escolha", 1000).await else {
+        return;
+    };
+    p.apagar_do_computador(0..150);
+    assert_eq!(
+        rodada_do_app(&p.state, "p", false).await,
+        "too many deletes"
+    );
+    p.state
+        .settings
+        .lock()
+        .await
+        .ignore_rules
+        .push("~$*".into());
+
+    for manual in [true, false] {
+        let erro = super::start_profile_with(&p.state, "p", false, false, manual)
+            .await
+            .unwrap_err();
+        assert_eq!(erro.code.as_deref(), Some("escolha_pendente"));
+        // Nem cartão (que já mostra as exclusões barradas), nem aviso.
+        assert!(!super::sincronia::falha_manual_conta(&erro, false));
+    }
+    assert!(p.bloqueada().await);
+    assert!(p.state.pastas_em_andamento().await.is_empty());
+    assert_eq!((p.na_nuvem(), walk(&p.local).len()), (1000, 850));
+
+    // Restaurar continua valendo.
+    super::start_profile(&p.state, "p", true)
+        .await
+        .expect("restaurar");
+    assert!(p.state.pending_jobs().await[0].1.resync);
+    p.encerrar().await;
 }

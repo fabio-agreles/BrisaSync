@@ -1228,7 +1228,8 @@ async fn iniciar_automatica(
 /// o intervalo pede a rodada.
 fn deve_restaurar(error: &crate::error::AppError) -> bool {
     use crate::commands::{
-        AUTOMATICO_DESLIGADO, PASTA_ALTERADA, PASTA_SINCRONIZANDO, PAUSADA, RESSINCRONIZAR_PENDENTE,
+        AUTOMATICO_DESLIGADO, ESCOLHA_PENDENTE, PASTA_ALTERADA, PASTA_SINCRONIZANDO, PAUSADA,
+        RESSINCRONIZAR_PENDENTE,
     };
     !matches!(
         error.code.as_deref(),
@@ -1237,6 +1238,7 @@ fn deve_restaurar(error: &crate::error::AppError) -> bool {
                 | PASTA_ALTERADA
                 | PASTA_SINCRONIZANDO
                 | RESSINCRONIZAR_PENDENTE
+                | ESCOLHA_PENDENTE
                 | AUTOMATICO_DESLIGADO
         )
     )
@@ -2039,14 +2041,15 @@ mod tests {
 
     #[test]
     fn deve_restaurar_so_falha_antes_do_registro() {
-        use crate::commands::{AUTOMATICO_DESLIGADO, PASTA_ALTERADA, PASTA_SINCRONIZANDO, PAUSADA};
+        use crate::commands::{
+            AUTOMATICO_DESLIGADO, ESCOLHA_PENDENTE, PASTA_ALTERADA, PASTA_SINCRONIZANDO, PAUSADA,
+        };
         use crate::error::AppError;
         assert!(!deve_restaurar(&AppError::com_codigo(PAUSADA, "x")));
         assert!(!deve_restaurar(&AppError::com_codigo(PASTA_ALTERADA, "x")));
-        assert!(!deve_restaurar(&AppError::com_codigo(
-            AUTOMATICO_DESLIGADO,
-            "x"
-        )));
+        for codigo in [AUTOMATICO_DESLIGADO, ESCOLHA_PENDENTE] {
+            assert!(!deve_restaurar(&AppError::com_codigo(codigo, "x")));
+        }
         assert!(!deve_restaurar(&AppError::com_codigo(
             PASTA_SINCRONIZANDO,
             "x"

@@ -34,11 +34,13 @@ export function useProfiles(
           "ok",
         );
       } catch (cause) {
-        // Pasta já sincronizando, ou outra na vez de uma confirmação: nada
-        // falhou, só não dá para iniciar agora.
-        const codigo = errorCode(cause);
-        const soEsperar = codigo === "pasta_sincronizando" || codigo === "confirmar_depois";
-        notify(errorMessage(cause), soEsperar ? "info" : "error");
+        // Pasta já sincronizando, outra na vez de uma confirmação, ou exclusões
+        // barradas à espera da escolha: nada falhou, só não dá para iniciar.
+        const semFalha = ["pasta_sincronizando", "confirmar_depois", "escolha_pendente"];
+        notify(
+          errorMessage(cause),
+          semFalha.includes(errorCode(cause) ?? "") ? "info" : "error",
+        );
       }
     },
     [notify, setSnapshot],
