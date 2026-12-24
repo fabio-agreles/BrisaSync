@@ -137,9 +137,11 @@ pub(crate) fn validar_regra(regra: &str) -> Result<(), String> {
     }
     // Só depois de `percorrer`, que é linear, a leitura completa: uma regra feita
     // para isso prenderia a segunda.
-    let problema = percorrer(padrao)
-        .err()
-        .or_else(|| compilar(true, padrao).1.map(Problema::from));
+    let problema = match percorrer(padrao) {
+        Err(problema) => Some(problema),
+        Ok(lida) if lida.com_exclamacao => Some(Problema::Exclamacao),
+        Ok(_) => compilar(true, padrao).1.map(Problema::from),
+    };
     let (pt, en) = match problema {
         None => return Ok(()),
         Some(Problema::Colchete) => ("colchete '[' ou ']' sem par", "unmatched '[' or ']'"),
@@ -152,6 +154,10 @@ pub(crate) fn validar_regra(regra: &str) -> Result<(), String> {
         Some(Problema::Barra) => (
             "'\\' antes de uma letra que não precisa dele (para pastas, use '/')",
             "'\\' before a letter that does not need it (for folders, use '/')",
+        ),
+        Some(Problema::Exclamacao) => (
+            "para dizer \"menos estes\" use '[^', não '[!'",
+            "to say \"except these\" use '[^', not '[!'",
         ),
     };
     Err(crate::idioma::escolhe(
@@ -167,6 +173,8 @@ enum Problema {
     Estrelas,
     Faixa,
     Barra,
+    /// O rclone aceita, mas lê `[!a]` como "`!` ou `a`".
+    Exclamacao,
 }
 
 impl From<SemPar> for Problema {
@@ -180,16 +188,31 @@ impl From<SemPar> for Problema {
 
 /// Quantas chaves a regra abre uma dentro da outra.
 pub(crate) fn profundidade_das_chaves(regra: &str) -> usize {
-    percorrer(regra.trim()).unwrap_or(usize::MAX)
+    percorrer(regra.trim()).map_or(usize::MAX, |lida| lida.profundidade)
 }
 
-/// Lê o padrão uma vez, do começo ao fim, atrás do que o rclone recusa. Devolve a
-/// profundidade das chaves. O que há numa expressão regular (`{{…}}`) não é
-/// conferido, só o par das chaves.
-fn percorrer(padrao: &str) -> Result<usize, Problema> {
+/// Uma regra que já estava gravada derruba a lista do rclone?
+pub(crate) fn recusada_pelo_rclone(regra: &str) -> bool {
+    percorrer(regra.trim()).is_err()
+}
+
+struct Lida {
+    /// Quantas chaves abre uma dentro da outra.
+    profundidade: usize,
+    /// Tem uma classe que começa com `!`.
+    com_exclamacao: bool,
+}
+
+/// Lê o padrão uma vez, do começo ao fim, atrás do que o rclone recusa. O que há
+/// numa expressão regular (`{{…}}`) não é conferido, só o par das chaves.
+fn percorrer(padrao: &str) -> Result<Lida, Problema> {
     let p: Vec<char> = padrao.chars().collect();
     let com_expressao = padrao.contains("{{");
-    let (mut i, mut estrelas, mut abertas, mut fundo) = (0, 0, 0usize, 0);
+    let (mut i, mut estrelas, mut abertas) = (0, 0, 0usize);
+    let mut lida = Lida {
+        profundidade: 0,
+        com_exclamacao: false,
+    };
     while i < p.len() {
         estrelas = if p[i] == '*' { estrelas + 1 } else { 0 };
         match p[i] {
@@ -207,13 +230,14 @@ fn percorrer(padrao: &str) -> Result<usize, Problema> {
                 let dentro = &p[i + 1..i + 1 + tamanho.ok_or(Problema::Colchete)?];
                 if !com_expressao {
                     conferir_classe(dentro)?;
+                    lida.com_exclamacao |= dentro.first() == Some(&'!');
                 }
                 i += dentro.len() + 1;
             }
             ']' => return Err(Problema::Colchete),
             '{' => {
                 abertas += 1;
-                fundo = fundo.max(abertas);
+                lida.profundidade = lida.profundidade.max(abertas);
             }
             '}' => abertas = abertas.checked_sub(1).ok_or(Problema::Chave)?,
             _ => {}
@@ -223,7 +247,7 @@ fn percorrer(padrao: &str) -> Result<usize, Problema> {
     if abertas > 0 {
         return Err(Problema::Chave);
     }
-    Ok(fundo)
+    Ok(lida)
 }
 
 /// O que vai entre `[` e o primeiro `]`. Para o rclone a `\` não protege o `]`.
@@ -672,7 +696,7 @@ pub(crate) mod testes {
         "{a,b",
         "a]",
     ];
-    pub(crate) const ACEITAS: [&str; 30] = [
+    pub(crate) const ACEITAS: [&str; 29] = [
         "\\12",
         "\\x41",
         "\\pL",
@@ -684,7 +708,6 @@ pub(crate) mod testes {
         "[***]",
         "{**}*",
         "[a-z]",
-        "[!a-z]",
         "[a-]",
         "[-a]",
         "[a\\-z]",
@@ -714,6 +737,18 @@ pub(crate) mod testes {
             );
         }
         for regra in ACEITAS {
+            assert_eq!(validar_regra(regra), Ok(()), "{regra:?}");
+        }
+    }
+
+    /// O rclone aceita `[!a]`, mas lê "`!` ou `a`", o contrário do que se quer.
+    #[test]
+    fn exclamacao_em_colchetes_sugere_o_circunflexo() {
+        for regra in ["[!a]*", "x[!.]", "{b,[!a]}"] {
+            let erro = validar_regra(regra).expect_err(regra);
+            assert!(erro.contains("[^"), "{erro}");
+        }
+        for regra in ["[^a]*", "\\[!a\\]", "[a!]", "a!b"] {
             assert_eq!(validar_regra(regra), Ok(()), "{regra:?}");
         }
     }

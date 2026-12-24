@@ -191,6 +191,7 @@ pub fn run() {
             commands::set_tray_theme,
             commands::get_settings,
             commands::save_settings,
+            commands::broken_rules,
             commands::set_autostart,
             commands::autostart_enabled,
             commands::reveal_path,

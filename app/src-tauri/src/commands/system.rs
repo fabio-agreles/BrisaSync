@@ -87,16 +87,35 @@ fn mesclar_segredos(novo: &mut Settings, gravado: &Settings) -> AppResult<()> {
 }
 
 /// Recusa regras de ignorar que o rclone rejeitaria (e aí nenhuma pasta
-/// sincroniza).
-fn validar_ajustes(novo: &Settings) -> AppResult<()> {
+/// sincroniza). Só as que não estavam na lista gravada: uma antiga que hoje não
+/// passaria não pode impedir de mexer nas outras, nem de ser apagada.
+fn validar_regras_novas(atual: &Settings, novo: &Settings) -> AppResult<()> {
     for regra in &novo.ignore_rules {
         // Linhas em branco são descartadas na hora de montar o filtro.
-        if regra.trim().is_empty() {
+        if regra.trim().is_empty() || atual.ignore_rules.contains(regra) {
             continue;
         }
         crate::filtro::validar_regra(regra).map_err(AppError::new)?;
     }
     Ok(())
+}
+
+/// Regras gravadas que o rclone não deve aceitar: com uma delas na lista nenhuma
+/// pasta sincroniza. A tela pede para apagá-las.
+fn regras_recusadas(ajustes: &Settings) -> Vec<String> {
+    let recusada =
+        |regra: &&String| !regra.trim().is_empty() && crate::filtro::recusada_pelo_rclone(regra);
+    ajustes
+        .ignore_rules
+        .iter()
+        .filter(recusada)
+        .cloned()
+        .collect()
+}
+
+#[tauri::command]
+pub async fn broken_rules(state: State<'_, AppState>) -> AppResult<Vec<String>> {
+    Ok(regras_recusadas(&*state.settings.lock().await))
 }
 
 /// As opções da tela para `Settings::max_exclusoes`.
@@ -189,9 +208,7 @@ pub(super) async fn gravar_ajustes(
 /// já gravado, não pode impedir de salvar os outros ajustes.
 pub(super) fn conferir_novos_ajustes(atual: &Settings, novo: &Settings) -> AppResult<()> {
     validar_limites(atual, novo)?;
-    if atual.ignore_rules != novo.ignore_rules {
-        validar_ajustes(novo)?;
-    }
+    validar_regras_novas(atual, novo)?;
     if atual.proxy.trim() != novo.proxy.trim() {
         crate::rede::validar_proxy(&novo.proxy).map_err(AppError::new)?;
     }
@@ -1784,8 +1801,8 @@ mod testes_verificacao {
 #[cfg(test)]
 mod tests {
     use super::{
-        comando_de_atualizacao, instalacao_em, mascarar, mesclar_segredos, url_do_proxy,
-        validar_ajustes, Instalacao,
+        comando_de_atualizacao, conferir_novos_ajustes, gravar_ajustes, instalacao_em, mascarar,
+        mesclar_segredos, regras_recusadas, url_do_proxy, Instalacao,
     };
     use crate::models::Settings;
     use serde_json::json;
@@ -1929,8 +1946,44 @@ mod tests {
             ignore_rules: vec!["[".into()],
             ..Settings::default()
         };
-        assert!(validar_ajustes(&ruim).is_err());
-        assert!(validar_ajustes(&Settings::default()).is_ok());
+        assert!(conferir_novos_ajustes(&Settings::default(), &ruim).is_err());
+        assert!(conferir_novos_ajustes(&ruim, &Settings::default()).is_ok());
+    }
+
+    /// Com regras antigas ruins gravadas, a pessoa apaga uma por vez: nenhuma
+    /// pode impedir de tirar a outra, nem de mudar o resto da lista.
+    #[tokio::test]
+    async fn regra_antiga_ruim_nao_tranca_a_lista() {
+        let (state, dir) = estado_de_teste("regras-antigas");
+        let gravar = |regras: &[&str]| {
+            let regras: Vec<String> = regras.iter().map(|r| r.to_string()).collect();
+            gravar_ajustes(&state, |atual| {
+                Ok(Settings {
+                    ignore_rules: regras,
+                    ..atual.clone()
+                })
+            })
+        };
+        let ruim = "C:\\pasta\\*.x";
+        state.settings.lock().await.ignore_rules =
+            ["*.tmp", "***", ruim, "[!a]*"].map(String::from).to_vec();
+        assert_eq!(
+            regras_recusadas(&*state.settings.lock().await),
+            ["***", ruim]
+        );
+
+        gravar(&[ruim, "*.tmp", "***", "[!a]*"]).await.unwrap();
+        gravar(&[ruim, "*.tmp", "***", "[!a]*", "*.iso"])
+            .await
+            .unwrap();
+        // Uma nova ruim continua recusada, e nada muda.
+        assert!(gravar(&[ruim, "***", "[z-a]"]).await.is_err());
+        assert!(gravar(&[ruim, "***", "[!b]*"]).await.is_err());
+        assert_eq!(state.settings.lock().await.ignore_rules.len(), 5);
+        gravar(&[ruim, "*.tmp", "[!a]*", "*.iso"]).await.unwrap();
+        gravar(&["*.tmp", "[!a]*", "*.iso"]).await.unwrap();
+        assert!(regras_recusadas(&*state.settings.lock().await).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
