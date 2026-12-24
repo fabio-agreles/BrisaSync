@@ -2,6 +2,7 @@ import { Icon } from "../../components/Icons";
 import { api, errorMessage } from "../../lib/bridge";
 import { IDIOMAS, useT } from "../../lib/i18n";
 import type { Settings as SettingsModel } from "../../lib/types";
+import { Portabilidade } from "./Portabilidade";
 
 /** Aba de Ajustes: Aparência, idioma, notificações, inicialização com o sistema. */
 export function AbaGeral({
@@ -12,6 +13,7 @@ export function AbaGeral({
   onUpdate,
   onTheme,
   onAutostart,
+  onImportado,
   notify,
 }: {
   settings: SettingsModel;
@@ -21,6 +23,7 @@ export function AbaGeral({
   onUpdate: (patch: Partial<SettingsModel>) => void;
   onTheme: (theme: "light" | "dark" | "system") => void;
   onAutostart: (enabled: boolean) => void;
+  onImportado?: () => void;
   notify: (message: string, kind?: "info" | "ok" | "error") => void;
 }) {
   const t = useT();
@@ -193,6 +196,7 @@ export function AbaGeral({
           </div>
         </div>
       </section>
+      <Portabilidade notify={notify} onImportado={onImportado} />
     </>
   );
 }

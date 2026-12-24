@@ -1944,6 +1944,18 @@ a {
   overflow-wrap: anywhere;
 }
 
+.importar-opcao {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.importar-motivo {
+  color: var(--muted);
+}
+
 .conflict-path {
   margin-top: 4px;
   font-size: var(--fs-sm);

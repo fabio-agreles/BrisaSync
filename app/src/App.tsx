@@ -226,6 +226,34 @@ export default function App() {
     [notify],
   );
 
+  // Os ajustes mudaram fora da tela (importação, bandeja). O tema tem estado
+  // próprio, que só segue o gravado quando ele de fato mudou por fora: depois de
+  // um save daqui os dois já são iguais.
+  const relerAjustes = useCallback(() => {
+    filaSalvar.current = filaSalvar.current.then(async () => {
+      try {
+        const merged = { ...DEFAULT_SETTINGS, ...(await api.getSettings()) };
+        const { theme } = merged;
+        if (
+          theme !== settingsRef.current.theme &&
+          (theme === "light" || theme === "dark" || theme === "system")
+        ) {
+          setThemePreference(theme);
+        }
+        settingsRef.current = merged;
+        setSettings(merged);
+      } catch {
+        // Fica com o que já está na tela.
+      }
+    });
+  }, []);
+
+  const relerTudo = useCallback(() => {
+    relerAjustes();
+    void refreshProfiles().catch(() => undefined);
+    void refreshActivity().catch(() => undefined);
+  }, [relerAjustes, refreshProfiles, refreshActivity]);
+
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -373,17 +401,7 @@ export default function App() {
         }, 1000);
       }),
       subscribe("update://available", (payload) => setAtualizacao(payload as UpdateInfo)),
-      subscribe("settings://changed", () => {
-        filaSalvar.current = filaSalvar.current.then(async () => {
-          try {
-            const merged = { ...DEFAULT_SETTINGS, ...(await api.getSettings()) };
-            settingsRef.current = merged;
-            setSettings(merged);
-          } catch {
-            // Fica com o que já está na tela.
-          }
-        });
-      }),
+      subscribe("settings://changed", relerAjustes),
       // “Sincronizar agora” pela bandeja: mostra a visão geral e dispara as pastas.
       subscribe("ui://sync-all", () => {
         setView("dashboard");
@@ -412,7 +430,7 @@ export default function App() {
       if (releituraTimer.current !== null) clearTimeout(releituraTimer.current);
       releituraTimer.current = null;
     };
-  }, [refreshActivity, refreshProfiles, setSnapshot, lerLixeira]);
+  }, [refreshActivity, refreshProfiles, setSnapshot, lerLixeira, relerAjustes]);
 
   useEffect(() => {
     syncAllRef.current = syncAll;
@@ -723,6 +741,7 @@ export default function App() {
               onTheme={changeTheme}
               onAutostart={(enabled) => void changeAutostart(enabled)}
               onAddAccount={() => setAddAccountOpen(true)}
+              onImportado={relerTudo}
               notify={notify}
             />
           ) : null}

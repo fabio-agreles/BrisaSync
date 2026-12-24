@@ -1338,6 +1338,50 @@ const EN: Record<string, string> = {
   "Nada é apagado no backup. O que for substituído fica na lixeira por 30 dias.":
     "Nothing is deleted from the backup. Whatever is replaced stays in the trash for 30 days.",
   "Nada a copiar: o backup está em dia.": "Nothing to copy: the backup is up to date.",
+  "Exportar e importar": "Export and import",
+  "Exportar configurações": "Export settings",
+  "Importar configurações": "Import settings",
+  "Exportar": "Export",
+  "Importar": "Import",
+  "Importando…": "Importing…",
+  "Salva ajustes, regras e pastas em um arquivo. Senhas e contas não vão no arquivo.":
+    "Saves settings, rules and folders to a file. Passwords and accounts are not in the file.",
+  "Conecte as contas antes de importar. Você confere tudo antes, e as pastas entram desativadas.":
+    "Connect your accounts before importing. You review everything first, and folders come in turned off.",
+  "Configurações salvas em {caminho}": "Settings saved to {caminho}",
+  "Nenhuma pasta que já está aqui é alterada. As pastas entram desativadas: ligue cada uma em Pastas quando quiser. Senhas e contas não vêm no arquivo.":
+    "No folder already here is changed. Folders come in turned off: turn each one on in Folders whenever you want. Passwords and accounts are not in the file.",
+  "Nada a importar: não há nada novo neste arquivo para este computador.":
+    "Nothing to import: this file has nothing new for this computer.",
+  "Adicionar 1 pasta, desativada": "Add 1 folder, turned off",
+  "Adicionar {n} pastas, desativadas": "Add {n} folders, turned off",
+  "Trocar 1 ajuste deste computador": "Change 1 setting on this computer",
+  "Trocar {n} ajustes deste computador": "Change {n} settings on this computer",
+  "Acrescentar 1 regra de ignorar": "Add 1 ignore rule",
+  "Acrescentar {n} regras de ignorar": "Add {n} ignore rules",
+  "As regras que já existem continuam. Valem para todas as pastas: na próxima sincronização, cada uma confere tudo de novo — pode demorar mais que o normal.":
+    "Existing rules stay. They apply to every folder: on the next sync, each one checks everything again — it may take longer than usual.",
+  "1 pasta fica de fora": "1 folder is left out",
+  "{n} pastas ficam de fora": "{n} folders are left out",
+  "Ajustes que ficam como estão": "Settings that stay as they are",
+  "O valor do arquivo não serve aqui, ou apagaria uma senha deste computador.":
+    "The value in the file does not work here, or it would erase a password on this computer.",
+  "Regras que ficam de fora": "Rules left out",
+  "O BrisaSync não conseguiu conferir estas regras. Se precisar, adicione-as em Sincronização.":
+    "BrisaSync could not check these rules. If you need them, add them under Sync.",
+  "Importado: {itens}.": "Imported: {itens}.",
+  "Importado: {itens}. O resto não pôde ser gravado: {erro}":
+    "Imported: {itens}. The rest could not be saved: {erro}",
+  "1 ajuste": "1 setting",
+  "{n} ajustes": "{n} settings",
+  "1 regra": "1 rule",
+  "{n} regras": "{n} rules",
+  "{n} arquivos": "{n} files",
+  "{n} min": "{n} min",
+  "ligado": "on",
+  "desligado": "off",
+  "sem limite": "no limit",
+  "Pastas importadas": "Folders imported",
 };
 
 export type ChaveDeTraducao = keyof typeof EN;

@@ -35,6 +35,7 @@ export function Settings({
   onTheme,
   onAutostart,
   onAddAccount,
+  onImportado,
   notify,
 }: {
   settings: SettingsModel;
@@ -50,6 +51,8 @@ export function Settings({
   onTheme: (theme: "light" | "dark" | "system") => void;
   onAutostart: (enabled: boolean) => void;
   onAddAccount: () => void;
+  /** Uma importação mudou pastas ou ajustes. */
+  onImportado?: () => void;
   notify: (message: string, kind?: "info" | "ok" | "error") => void;
 }) {
   const t = useT();
@@ -112,6 +115,7 @@ export function Settings({
             onUpdate={onUpdate}
             onTheme={onTheme}
             onAutostart={onAutostart}
+            onImportado={onImportado}
             notify={notify}
           />
         ) : null}

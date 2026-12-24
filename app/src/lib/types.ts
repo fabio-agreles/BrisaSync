@@ -130,6 +130,59 @@ export type Settings = {
   maxExclusoes: number;
 };
 
+/** O que a importação de um arquivo de configurações faria (nada foi alterado). */
+export type ResumoDaImportacao = {
+  ajustes: { campo: AjusteQueViaja; de: ValorDeAjuste; para: ValorDeAjuste }[];
+  /** Vieram com um valor que não serve aqui: ficam como estão. */
+  ajustesRecusados: AjusteQueViaja[];
+  /** Só as que ainda não existem neste computador. */
+  regras: string[];
+  regrasRecusadas: string[];
+  pastas: {
+    conta: string;
+    provedor: string;
+    nuvem: string;
+    local: string;
+    modo: Modo;
+    /** Por que fica de fora; `null` = entra, desativada. */
+    motivo: string | null;
+  }[];
+  /** Este computador já tem pastas no BrisaSync. */
+  haPastas: boolean;
+  /** Identifica este resumo; volta em `EscolhasDaImportacao`. */
+  conferencia: string;
+};
+
+export type ValorDeAjuste = string | number | boolean;
+
+/** Os ajustes que vão no arquivo exportado. Senhas e credenciais nunca vão. */
+export type AjusteQueViaja = Exclude<
+  keyof Settings,
+  | "ignoreRules"
+  | "driveClientId"
+  | "driveClientSecret"
+  | "driveSecretSalvo"
+  | "dropboxClientId"
+  | "dropboxClientSecret"
+  | "dropboxSecretSalvo"
+>;
+
+export type EscolhasDaImportacao = {
+  ajustes: boolean;
+  regras: boolean;
+  pastas: boolean;
+  conferencia: string;
+};
+
+/** Quantos de cada entraram. */
+export type ResultadoDaImportacao = {
+  ajustes: number;
+  regras: number;
+  pastas: number;
+  /** As pastas entraram, mas o resto não pôde ser gravado. */
+  falha: string | null;
+};
+
 /** Um tipo de mudança na prévia: todos contados, só os primeiros com nome. */
 export type GrupoDaPrevia = {
   quantos: number;

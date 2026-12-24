@@ -6,6 +6,7 @@ import type {
   AccountUsage,
   Conflict,
   EngineStatus,
+  EscolhasDaImportacao,
   EsvaziamentoDaNuvem,
   FolderSize,
   NewProfile,
@@ -13,6 +14,8 @@ import type {
   Previa,
   Profile,
   RemoteEntry,
+  ResultadoDaImportacao,
+  ResumoDaImportacao,
   Settings,
   Snapshot,
   UpdateInfo,
@@ -87,6 +90,12 @@ export type Backend = {
   revealPath(path: string): Promise<void>;
   openConfigFolder(): Promise<string>;
   saveDiagnostics(): Promise<string>;
+  /** Grava ajustes, regras e pastas em `destino`, sem senhas nem contas. */
+  exportConfig(destino: string): Promise<void>;
+  /** Confere um arquivo exportado e diz o que a importação faria, sem mudar nada. */
+  inspectConfig(origem: string): Promise<ResumoDaImportacao>;
+  /** Importa o que foi marcado; recusa se algo mudou desde o resumo. */
+  importConfig(origem: string, escolhas: EscolhasDaImportacao): Promise<ResultadoDaImportacao>;
   checkUpdate(): Promise<UpdateInfo | null>;
   /** Versão nova que a procura automática do Rust já achou (ou null). */
   pendingUpdate(): Promise<UpdateInfo | null>;
@@ -161,6 +170,9 @@ const desktop: Backend = {
   revealPath: (path) => invoke("reveal_path", { path }),
   openConfigFolder: () => invoke("open_config_folder"),
   saveDiagnostics: () => invoke("save_diagnostics"),
+  exportConfig: (destino) => invoke("export_config", { destino }),
+  inspectConfig: (origem) => invoke("inspect_config", { origem }),
+  importConfig: (origem, escolhas) => invoke("import_config", { origem, escolhas }),
   checkUpdate: () => invoke("check_update"),
   pendingUpdate: () => invoke("pending_update"),
   installUpdate: (url, fileName, interromper) =>
@@ -215,6 +227,9 @@ const demo: Backend = {
   revealPath: () => demoBackend.revealPath(),
   openConfigFolder: () => demoBackend.openConfigFolder(),
   saveDiagnostics: () => demoBackend.saveDiagnostics(),
+  exportConfig: () => demoBackend.exportConfig(),
+  inspectConfig: () => demoBackend.inspectConfig(),
+  importConfig: (_origem, escolhas) => demoBackend.importConfig(escolhas),
   checkUpdate: () => demoBackend.checkUpdate(),
   pendingUpdate: () => demoBackend.pendingUpdate(),
   installUpdate: () => demoBackend.installUpdate(),

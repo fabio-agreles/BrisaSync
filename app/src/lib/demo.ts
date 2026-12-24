@@ -2,11 +2,14 @@ import type {
   Account,
   ActivityEntry,
   Conflict,
+  EscolhasDaImportacao,
   GrupoDaPrevia,
   NewProfile,
   Previa,
   Profile,
   RemoteEntry,
+  ResultadoDaImportacao,
+  ResumoDaImportacao,
   Settings,
   Snapshot,
   Transfer,
@@ -318,7 +321,7 @@ class DemoBackend {
   async createProfile(input: NewProfile) {
     await delay(200);
     const profile: Profile = {
-      id: `demo-${now()}`,
+      id: `demo-${now()}-${this.profiles.length}`,
       account: input.account,
       remotePath: input.remotePath,
       localPath: input.localPath,
@@ -696,6 +699,86 @@ class DemoBackend {
   async saveDiagnostics() {
     await delay(120);
     return "~/Documentos/brisasync-diagnostico-2026-10-30-1830.txt";
+  }
+
+  async exportConfig() {
+    await delay(200);
+  }
+
+  async inspectConfig(): Promise<ResumoDaImportacao> {
+    await delay(300);
+    const item = (nuvem: string, extra: Partial<ResumoDaImportacao["pastas"][number]> = {}) => ({
+      conta: "pessoal",
+      provedor: "Google Drive",
+      nuvem,
+      local: `/home/ana/BrisaSync/${nuvem}`,
+      modo: "doisSentidos" as const,
+      motivo: null,
+      ...extra,
+    });
+    const jaExiste = (nuvem: string) => this.profiles.some((item) => item.remotePath === nuvem);
+    const { autoSync, syncIntervalMin, bandwidthUp, conflictPolicy, ignoreRules } = this.settings;
+    const ajustes: ResumoDaImportacao["ajustes"] = [
+      { campo: "bandwidthUp", de: bandwidthUp, para: "5M" },
+      { campo: "autoSync", de: autoSync, para: false },
+      { campo: "syncIntervalMin", de: syncIntervalMin, para: 30 },
+      { campo: "conflictPolicy", de: conflictPolicy, para: "newer" },
+    ];
+    return {
+      ajustes: ajustes.filter(({ de, para }) => de !== para),
+      ajustesRecusados: ["proxy"],
+      regras: ["*.iso", "~$*"].filter((regra) => !ignoreRules.includes(regra)),
+      regrasRecusadas: ["[a"],
+      pastas: [
+        item("Receitas", jaExiste("Receitas") ? { motivo: "esta pasta já está no BrisaSync" } : {}),
+        item("Contratos/2026", {
+          modo: "paraNuvem",
+          motivo: jaExiste("Contratos/2026") ? "esta pasta já está no BrisaSync" : null,
+        }),
+        item("Projetos", { motivo: "esta pasta já está no BrisaSync" }),
+        item("Fotos da família", {
+          conta: "casa",
+          provedor: "Dropbox",
+          motivo: "a conta “casa” (Dropbox) não está conectada neste computador",
+        }),
+        item("Planilhas", {
+          local: "D:\\Trabalho\\Planilhas",
+          motivo: "o caminho da pasta local é de outro sistema",
+        }),
+      ],
+      haPastas: this.profiles.length > 0,
+      conferencia: "demo",
+    };
+  }
+
+  async importConfig(escolhas: EscolhasDaImportacao): Promise<ResultadoDaImportacao> {
+    const resumo = await this.inspectConfig();
+    const entram = resumo.pastas.filter((pasta) => pasta.motivo === null);
+    if (escolhas.pastas) {
+      for (const { conta, nuvem, local, modo } of entram) {
+        await this.createProfile({
+          account: conta,
+          remotePath: nuvem,
+          localPath: local,
+          enabled: false,
+          modo,
+        });
+      }
+    }
+    if (escolhas.ajustes) {
+      const novos = Object.fromEntries(resumo.ajustes.map(({ campo, para }) => [campo, para]));
+      this.settings = { ...this.settings, ...novos };
+    }
+    if (escolhas.regras) {
+      const ignoreRules = [...this.settings.ignoreRules, ...resumo.regras];
+      this.settings = { ...this.settings, ignoreRules };
+    }
+    return {
+      ajustes: escolhas.ajustes ? resumo.ajustes.length : 0,
+      regras: escolhas.regras ? resumo.regras.length : 0,
+      pastas: escolhas.pastas ? entram.length : 0,
+      falha: null,
+    };
   }
 
   async checkUpdate() {
