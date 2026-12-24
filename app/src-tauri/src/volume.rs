@@ -12,6 +12,9 @@
 //! - versão antiga movida para a lixeira: só em `serverSideMoveBytes`, não em
 //!   `bytes`; já a renomeada num conflito, ou por `operations/movefile`, entra nos
 //!   dois (ver `medir`);
+//! - versão antiga *copiada* para a lixeira, quando ela fica noutro disco (os dados
+//!   do app no C: e a pasta no D:): entra em `bytes` e `transfers` como cópia comum.
+//!   Só `renames`, maior que as movidas e copiadas no servidor, a denuncia;
 //! - simulação (`dryRun`): conta como se tivesse copiado; por isso a prévia nunca
 //!   chega aqui;
 //! - bytes por sentido: o bisync não separa.
@@ -27,7 +30,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const ARQUIVO: &str = "volume.json";
 const DIAS_GUARDADOS: usize = 90;
@@ -41,6 +44,9 @@ const DIAS_NO_ARQUIVO: usize = DIAS_GUARDADOS * 4;
 const TAREFAS_LEMBRADAS: usize = 64;
 /// Curto: a leitura fica no caminho do fim da rodada.
 pub(crate) const PRAZO_DA_LEITURA: Duration = Duration::from_millis(500);
+const PRAZO_DA_LIXEIRA: Duration = Duration::from_millis(300);
+/// Bem acima do que 360 dias de muitas contas ocupam. Maior que isto, não é nosso.
+const TAMANHO_MAXIMO: u64 = 8 * 1024 * 1024;
 
 /// O que uma conta copiou num dia.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -232,11 +238,41 @@ pub struct Volume {
     gravacao: Mutex<()>,
 }
 
+fn copia_de(caminho: &Path) -> PathBuf {
+    caminho.with_extension("json.bak")
+}
+
+fn enorme(caminho: &Path) -> bool {
+    std::fs::metadata(caminho).is_ok_and(|m| m.is_file() && m.len() > TAMANHO_MAXIMO)
+}
+
+/// Tira do lugar, sem ler, o arquivo (e a cópia dele) grande demais para ser nosso:
+/// adulterado, tomaria a memória na abertura. `false` = continua lá.
+fn afastar_enorme(caminho: &Path) -> bool {
+    [copia_de(caminho), caminho.to_path_buf()]
+        .iter()
+        .filter(|alvo| enorme(alvo))
+        .all(|alvo| std::fs::rename(alvo, caminho.with_extension("json.corrompido")).is_ok())
+}
+
 impl Volume {
     /// Com o aviso para a atividade, se o arquivo estava ilegível.
     pub fn abrir(dir: &Path) -> (Self, Option<String>) {
         let caminho = dir.join(ARQUIVO);
-        let (dias, aviso) = read_json::<Dias>(&caminho);
+        let grande = enorme(&caminho) || enorme(&copia_de(&caminho));
+        let (dias, aviso) = if grande && !afastar_enorme(&caminho) {
+            (None, None)
+        } else {
+            read_json::<Dias>(&caminho)
+        };
+        let aviso = aviso.or_else(|| {
+            grande.then(|| {
+                crate::idioma::escolhe(
+                    format!("{ARQUIVO} estava grande demais para ser do app e foi posto de lado."),
+                    format!("{ARQUIVO} was too large to be from the app and was set aside."),
+                )
+            })
+        });
         let ilegivel = dias.is_none() && aviso.is_some() && caminho.exists();
         let mut dias = dias.unwrap_or_default();
         dias.retain(|dia, _| numero_do_dia(dia).is_some());
@@ -334,20 +370,127 @@ impl Volume {
 struct Medida {
     bytes: u64,
     arquivos: u32,
+    /// Não deu para saber tudo o que foi para a lixeira: `bytes` é só o que se viu.
+    duvida: Option<Duvida>,
 }
 
-/// O que passou por este computador, pelo `core/stats` do grupo. Dos renomeados
-/// no lugar (`bytes` e quantos) o rclone conta como se tivesse copiado.
-fn medir(stats: &Value, bytes_renomeados: u64, renomeados: u64) -> Medida {
+/// O tamanho das `copiadas`, medido na lixeira, sai de `teto`.
+#[derive(Debug, PartialEq)]
+struct Duvida {
+    copiadas: u64,
+    teto: u64,
+}
+
+/// O que o `core/transferred` mostra de uma tarefa. Ele guarda só uns cem itens.
+#[derive(Debug, Default, PartialEq)]
+struct Vistos {
+    /// Versões antigas que chegaram inteiras à lixeira.
+    na_lixeira: u64,
+    bytes_na_lixeira: u64,
+    /// Destes, o que passou das que não chegaram.
+    pedacos_na_lixeira: u64,
+    renomeados: u64,
+    bytes_renomeados: u64,
+    /// Todo o resto: as cópias de verdade.
+    bytes_copiados: u64,
+}
+
+fn ver_itens(lista: &Value, lixeira: &str) -> Vistos {
+    let lixeira = mesmo_formato(lixeira);
+    let mut vistos = Vistos::default();
+    for item in lista["transferred"].as_array().into_iter().flatten() {
+        let (Some(origem), Some(destino)) = (item["srcFs"].as_str(), item["dstFs"].as_str()) else {
+            continue;
+        };
+        let campo = |nome: &str| item[nome].as_u64().unwrap_or(0);
+        let (bytes, tamanho) = (campo("bytes"), campo("size"));
+        let inteiro = item["error"].as_str().unwrap_or_default().is_empty();
+        let destino = mesmo_formato(destino);
+        let dentro = destino.strip_prefix(&lixeira);
+        if dentro.is_some_and(|resto| resto.is_empty() || resto.starts_with('/')) {
+            vistos.bytes_na_lixeira += bytes;
+            if !inteiro {
+                vistos.pedacos_na_lixeira += bytes;
+            } else if bytes > 0 || tamanho == 0 {
+                vistos.na_lixeira += 1;
+            }
+        } else if destino == mesmo_formato(origem) && bytes == 0 {
+            vistos.renomeados += 1;
+            vistos.bytes_renomeados += tamanho;
+        } else {
+            vistos.bytes_copiados += bytes;
+        }
+    }
+    vistos
+}
+
+/// O rclone escreve o caminho do Windows de outro jeito (`//?/C:/…`).
+fn mesmo_formato(caminho: &str) -> String {
+    let caminho = caminho.replace('\\', "/");
+    let caminho = caminho.strip_prefix("//?/").unwrap_or(&caminho);
+    caminho.trim_end_matches('/').to_lowercase()
+}
+
+/// A lista é necessária para separar o que não foi cópia de um lado para o outro?
+fn precisa_da_lista(stats: &Value, renomeados: u64) -> bool {
+    let movidos = stats["serverSideMoves"].as_u64().unwrap_or(0);
+    copiadas_para_a_lixeira(stats) > 0
+        || stats["errors"].as_u64().unwrap_or(0) > 0
+        || (renomeados > 0 && renomeados < movidos)
+}
+
+fn copiadas_para_a_lixeira(stats: &Value) -> u64 {
     let campo = |nome: &str| stats[nome].as_u64().unwrap_or(0);
+    campo("renames")
+        .saturating_sub(campo("serverSideMoves"))
+        .saturating_sub(campo("serverSideCopies"))
+}
+
+/// O que passou por este computador, pelo `core/stats` do grupo. `renomeados` são
+/// os arquivos que só mudaram de nome, que o rclone conta como copiados. `lixeira` é
+/// para onde a tarefa manda as versões antigas, se manda. Na dúvida, mostra a menos.
+fn medir(stats: &Value, lista: Option<&Value>, lixeira: Option<&str>, renomeados: u64) -> Medida {
+    let campo = |nome: &str| stats[nome].as_u64().unwrap_or(0);
+    let movidos = campo("serverSideMoves");
+    let renomeados = renomeados.min(movidos);
+    let copiadas = lixeira.map_or(0, |_| copiadas_para_a_lixeira(stats));
+    let vistos = lista.map(|lista| ver_itens(lista, lixeira.unwrap_or("\0")));
+    let bytes_renomeados = match &vistos {
+        _ if renomeados == 0 => 0,
+        Some(vistos) if renomeados < movidos && vistos.renomeados >= renomeados => {
+            vistos.bytes_renomeados
+        }
+        // Todos os movidos; ou, sem saber quais, junto com os que foram para a
+        // lixeira, que não estão em `bytes`.
+        _ => campo("serverSideMoveBytes"),
+    };
+    let teto = campo("bytes")
+        .saturating_sub(campo("serverSideCopyBytes"))
+        .saturating_sub(bytes_renomeados);
     let arquivos = campo("transfers")
         .saturating_sub(campo("serverSideCopies"))
-        .saturating_sub(renomeados);
+        .saturating_sub(renomeados)
+        .saturating_sub(copiadas);
+    // Com falha ou parada, um pedaço pode ter ficado a caminho da lixeira.
+    let separar = lixeira.is_some() && (copiadas > 0 || campo("errors") > 0);
+    let (bytes, duvida) = match vistos {
+        _ if !separar => (teto, None),
+        Some(vistos) if vistos.na_lixeira >= copiadas => {
+            (teto.saturating_sub(vistos.bytes_na_lixeira), None)
+        }
+        Some(vistos) => (
+            vistos.bytes_copiados.min(teto),
+            Some(Duvida {
+                copiadas,
+                teto: teto.saturating_sub(vistos.pedacos_na_lixeira),
+            }),
+        ),
+        None => (0, None),
+    };
     Medida {
-        bytes: campo("bytes")
-            .saturating_sub(campo("serverSideCopyBytes"))
-            .saturating_sub(bytes_renomeados),
+        bytes,
         arquivos: u32::try_from(arquivos).unwrap_or(u32::MAX),
+        duvida,
     }
 }
 
@@ -388,18 +531,61 @@ fn repartir(arquivos: u32, enviar: u32, receber: u32) -> (u32, u32) {
     (enviados, (arquivos - enviados).min(receber))
 }
 
-/// Tamanho dos arquivos do `core/transferred` que só mudaram de nome.
-fn bytes_renomeados(transferidos: &Value) -> u64 {
-    let itens = transferidos["transferred"].as_array();
-    itens
-        .into_iter()
-        .flatten()
-        .filter(|item| {
-            let origem = item["srcFs"].as_str().unwrap_or_default();
-            !origem.is_empty() && item["dstFs"] == item["srcFs"] && item["bytes"] == 0
-        })
-        .filter_map(|item| item["size"].as_u64())
-        .fold(0, u64::saturating_add)
+/// Quantos arquivos há na lixeira, e o tamanho deles: a pasta toda, que é só desta
+/// rodada, ou os `nomes` dela. Curto e fora do executor. `None` = não deu tempo.
+async fn medir_a_lixeira(pasta: PathBuf, nomes: Option<Vec<String>>) -> Option<(u64, u64)> {
+    let limite = Instant::now() + PRAZO_DA_LIXEIRA;
+    let medida = tokio::task::spawn_blocking(move || {
+        let mut soma = (0u64, 0u64);
+        let mut somar = |dados: &std::fs::Metadata| {
+            if dados.is_file() {
+                soma = (soma.0 + 1, soma.1.saturating_add(dados.len()));
+            }
+        };
+        if let Some(nomes) = nomes {
+            for nome in nomes {
+                if Instant::now() > limite {
+                    return None;
+                }
+                if let Ok(dados) = std::fs::symlink_metadata(pasta.join(nome)) {
+                    somar(&dados);
+                }
+            }
+            return Some(soma);
+        }
+        let mut pastas = vec![pasta];
+        while let Some(pasta) = pastas.pop() {
+            for item in std::fs::read_dir(pasta).ok()? {
+                if Instant::now() > limite {
+                    return None;
+                }
+                let item = item.ok()?;
+                let dados = item.metadata().ok()?;
+                if dados.is_dir() {
+                    pastas.push(item.path());
+                }
+                somar(&dados);
+            }
+        }
+        Some(soma)
+    });
+    // O disco pode não responder: a tarefa fica para trás, a rodada não.
+    let medida = tokio::time::timeout(PRAZO_DA_LIXEIRA, medida).await;
+    medida.ok()?.ok()?
+}
+
+/// Desfaz a dúvida com o que está na lixeira. Pode haver lá mais do que a rodada
+/// pôs, e então o resultado fica abaixo do certo; menos, não serve.
+async fn sem_duvida(medida: Medida, pasta: PathBuf, nomes: Option<Vec<String>>) -> u64 {
+    let Some(duvida) = medida.duvida else {
+        return medida.bytes;
+    };
+    match medir_a_lixeira(pasta, nomes).await {
+        Some((arquivos, bytes)) if arquivos >= duvida.copiadas => {
+            medida.bytes.max(duvida.teto.saturating_sub(bytes))
+        }
+        _ => medida.bytes,
+    }
 }
 
 fn conta_de(remoto: &str) -> &str {
@@ -458,42 +644,61 @@ pub(crate) async fn contar_rodada(state: &AppState, tarefa: (u64, u64), status: 
     }
     let (remoto, local) = &record.alvo;
     let plano = ler_plano(log, remoto, local);
-    let movidos = stats["serverSideMoves"].as_u64().unwrap_or(0);
-    let renomeados = plano.renomear.min(movidos);
-    let bytes_deles = if renomeados == 0 {
-        0
-    } else if renomeados == movidos {
-        stats["serverSideMoveBytes"].as_u64().unwrap_or(0)
+    let lixeira = state.dir.join("lixeira").join(&record.profile_id);
+    let lista = if precisa_da_lista(&stats, plano.renomear) {
+        perguntar(state, tarefa.1, "core/transferred", grupo).await
     } else {
-        // Junto há versões antigas movidas para a lixeira, que não contam em
-        // `bytes`: só a lista diz o tamanho de umas e das outras.
-        let lista = perguntar(state, tarefa.1, "core/transferred", grupo).await;
-        bytes_renomeados(&lista.unwrap_or_default())
+        None
     };
-    let medida = medir(&stats, bytes_deles, renomeados);
-    let sentidos = repartir(medida.arquivos, plano.enviar, plano.receber);
-    anotar(
-        state,
-        Some(tarefa),
-        conta_de(remoto),
-        medida.bytes,
-        sentidos,
+    let medida = medir(
+        &stats,
+        lista.as_ref(),
+        Some(&lixeira.to_string_lossy()),
+        plano.renomear,
     );
+    let arquivos = medida.arquivos;
+    // A lixeira é a mesma de outras rodadas: só valem os nomes desta.
+    let nomes = medida.duvida.is_some().then(|| {
+        let mut nomes = Vec::new();
+        cada_mudanca(log, remoto, local, |nome, acao| {
+            if matches!(acao, "received" | "deletedRemote") {
+                nomes.push(nome);
+            }
+        });
+        nomes
+    });
+    let bytes = sem_duvida(medida, lixeira, nomes).await;
+    let sentidos = repartir(arquivos, plano.enviar, plano.receber);
+    anotar(state, Some(tarefa), conta_de(remoto), bytes, sentidos);
 }
 
-/// Uma rodada de backup terminada, com o `core/stats` que `anotar_tarefa` já leu.
-pub(crate) fn contar_backup(
+/// Uma rodada de backup terminada, com o `core/stats` e o `core/transferred` que
+/// `anotar_tarefa` já leu.
+pub(crate) async fn contar_backup(
     state: &AppState,
     tarefa: (u64, u64),
     record: &JobRecord,
     stats: &Value,
+    lista: Option<&Value>,
 ) {
-    let sentido = if record.modo == crate::models::Modo::ParaNuvem {
-        Sentido::Envio
+    let mut medida = medir(stats, lista, record.lixeira.as_deref(), 0);
+    let arquivos = medida.arquivos;
+    let sentidos = if record.modo == crate::models::Modo::ParaNuvem {
+        // A lixeira fica na nuvem: não há o que medir aqui.
+        medida.duvida = None;
+        (arquivos, 0)
     } else {
-        Sentido::Recebimento
+        (0, arquivos)
     };
-    contar_copia(state, Some(tarefa), &record.alvo.0, sentido, stats);
+    let lixeira = PathBuf::from(record.lixeira.clone().unwrap_or_default());
+    let bytes = sem_duvida(medida, lixeira, None).await;
+    anotar(
+        state,
+        Some(tarefa),
+        conta_de(&record.alvo.0),
+        bytes,
+        sentidos,
+    );
 }
 
 /// Uma cópia que não é rodada: aba Arquivos ou devolução. `remoto` diz a conta.
@@ -504,7 +709,7 @@ pub(crate) fn contar_copia(
     sentido: Sentido,
     stats: &Value,
 ) {
-    let medida = medir(stats, 0, 0);
+    let medida = medir(stats, None, None, 0);
     let sentidos = match sentido {
         Sentido::Envio => (medida.arquivos, 0),
         Sentido::Recebimento => (0, medida.arquivos),
@@ -532,8 +737,7 @@ pub(crate) async fn contar_devolucao(
 /// `operations/movefile` no mesmo lugar: renomeado não é tráfego, mas o rclone o
 /// põe em `bytes`.
 pub(crate) fn contar_movido(state: &AppState, remoto: &str, stats: &Value) {
-    let movidos = stats["serverSideMoveBytes"].as_u64().unwrap_or(0);
-    let medida = medir(stats, movidos, 0);
+    let medida = medir(stats, None, None, u64::MAX);
     anotar(state, None, conta_de(remoto), medida.bytes, (0, 0));
 }
 
@@ -688,36 +892,139 @@ mod tests {
     }
 
     // Números medidos no rclone 1.75.2.
+    const LIXEIRA: &str = "/dados/lixeira/p";
+
+    /// `(bytes, arquivos)`, sem dúvida.
+    fn certo(stats: &Value, lista: Option<&Value>, renomeados: u64) -> (u64, u32) {
+        let medida = medir(stats, lista, Some(LIXEIRA), renomeados);
+        assert_eq!(medida.duvida, None);
+        (medida.bytes, medida.arquivos)
+    }
+
+    fn item(de: &str, para: &str, tamanho: u64, bytes: u64, erro: &str) -> Value {
+        json!({ "name": "x", "size": tamanho, "bytes": bytes, "srcFs": de, "dstFs": para, "error": erro })
+    }
+
     #[test]
     fn o_que_a_nuvem_copia_sozinha_nao_conta() {
         // Cópia comum, troca com a versão antiga movida para a lixeira.
         let troca = json!({ "bytes": 1500, "transfers": 1, "renames": 1, "serverSideMoves": 1, "serverSideMoveBytes": 1000 });
-        assert_eq!(
-            medir(&troca, 0, 0),
-            Medida {
-                bytes: 1500,
-                arquivos: 1
-            }
-        );
+        assert_eq!(certo(&troca, None, 0), (1500, 1));
         // A versão antiga copiada para a lixeira dentro da própria nuvem.
         let no_servidor = json!({ "bytes": 2200, "transfers": 2, "renames": 1, "serverSideCopies": 1, "serverSideCopyBytes": 1000 });
-        assert_eq!(
-            medir(&no_servidor, 0, 0),
-            Medida {
-                bytes: 1200,
-                arquivos: 1
-            }
-        );
+        assert_eq!(certo(&no_servidor, None, 0), (1200, 1));
         // Conflito: os dois lados renomeados entram em `bytes` e `transfers`.
         let conflito = json!({ "bytes": 60, "transfers": 5, "renames": 2, "serverSideMoves": 2, "serverSideMoveBytes": 30 });
-        assert_eq!(
-            medir(&conflito, 30, 2),
-            Medida {
-                bytes: 30,
-                arquivos: 3
-            }
-        );
-        assert_eq!(medir(&Value::Null, 9, 9), Medida::default());
+        assert_eq!(certo(&conflito, None, 2), (30, 3));
+        assert_eq!(certo(&Value::Null, None, 9), (0, 0));
+        // Fora da nossa lixeira (aba Arquivos), uma falha não tira nada.
+        let falhou = json!({ "bytes": 4400, "transfers": 3, "errors": 1 });
+        assert_eq!(medir(&falhou, None, None, 0).bytes, 4400);
+    }
+
+    #[test]
+    fn conflito_e_troca_juntos_sem_a_lista_mostram_a_menos() {
+        let stats = json!({ "bytes": 860, "transfers": 5, "renames": 4, "serverSideMoves": 4, "serverSideMoveBytes": 130 });
+        let itens = [
+            item("/n", "/n", 10, 0, ""),
+            item("/l", "/l", 20, 0, ""),
+            item("/l", "/n", 800, 800, ""),
+        ];
+        let lista = json!({ "transferred": itens });
+        assert_eq!(certo(&stats, Some(&lista), 2), (830, 3));
+        // A lista não veio, ou já esqueceu um deles: nunca acima dos 830.
+        assert_eq!(certo(&stats, None, 2), (730, 3));
+        let incompleta = json!({ "transferred": itens[1..] });
+        assert_eq!(certo(&stats, Some(&incompleta), 2), (730, 3));
+    }
+
+    #[test]
+    fn versao_antiga_copiada_para_outro_disco_nao_conta() {
+        let troca = json!({ "bytes": 5100, "transfers": 2, "renames": 1 });
+        let itens = [
+            item("/l", LIXEIRA, 5000, 5000, ""),
+            item("nuvem:", "/l", 100, 100, ""),
+        ];
+        let lista = json!({ "transferred": itens });
+        assert_eq!(certo(&troca, Some(&lista), 0), (100, 1));
+        // Só apagou.
+        let so_apagou = json!({ "bytes": 5000, "transfers": 1, "renames": 1 });
+        let lista = json!({ "transferred": itens[..1] });
+        assert_eq!(certo(&so_apagou, Some(&lista), 0), (0, 0));
+        // Parada com as versões a caminho: nenhuma terminou, e nada foi copiado.
+        let parada = json!({ "bytes": 700, "transfers": 0, "errors": 2 });
+        let lista = json!({ "transferred": [item("/l", LIXEIRA, 999, 700, "context canceled")] });
+        assert_eq!(certo(&parada, Some(&lista), 0), (0, 0));
+        // Sem resposta, zero: nem o que foi para a lixeira.
+        assert_eq!(certo(&troca, None, 0), (0, 1));
+        assert_eq!(certo(&parada, None, 0), (0, 0));
+        // Outra pasta de nome parecido não é a lixeira.
+        let lista = json!({ "transferred": [item("nuvem:", "/dados/lixeira/p2", 9, 9, "")] });
+        let falhou = json!({ "bytes": 9, "transfers": 1, "errors": 1 });
+        assert_eq!(certo(&falhou, Some(&lista), 0), (9, 1));
+    }
+
+    #[test]
+    fn lista_que_ja_esqueceu_itens_deixa_a_duvida() {
+        let stats = json!({ "bytes": 1000, "transfers": 20, "renames": 10, "errors": 1 });
+        let lista = json!({ "transferred": [
+            item("/l", LIXEIRA, 50, 50, ""),
+            item("/l", LIXEIRA, 50, 7, "context canceled"),
+            item("nuvem:", "/l", 45, 45, ""),
+        ]});
+        let medida = medir(&stats, Some(&lista), Some(LIXEIRA), 0);
+        assert_eq!((medida.bytes, medida.arquivos), (45, 10));
+        let duvida = Duvida {
+            copiadas: 10,
+            teto: 993,
+        };
+        assert_eq!(medida.duvida, Some(duvida));
+    }
+
+    #[tokio::test]
+    async fn a_duvida_se_desfaz_pelo_que_esta_na_lixeira() {
+        let dir = pasta_temporaria("lixeira");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        for nome in ["a", "sub/b", "velho"] {
+            std::fs::write(dir.join(nome), [0; 100]).unwrap();
+        }
+        let medida = |copiadas| Medida {
+            bytes: 45,
+            arquivos: 1,
+            duvida: Some(Duvida {
+                copiadas,
+                teto: 993,
+            }),
+        };
+        let nomes = || Some(vec!["a".to_string(), "sub/b".into(), "novo".into()]);
+        assert_eq!(sem_duvida(medida(2), dir.clone(), nomes()).await, 793);
+        assert_eq!(sem_duvida(medida(3), dir.clone(), None).await, 693);
+        // Falta algo lá, ou a pasta: fica o que se viu.
+        assert_eq!(sem_duvida(medida(3), dir.clone(), nomes()).await, 45);
+        assert_eq!(sem_duvida(medida(1), dir.join("nada"), None).await, 45);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_lixeira_e_reconhecida_no_formato_do_windows() {
+        let lista = json!({ "transferred": [item("D:/Docs", "//?/C:/Dados/lixeira/p", 5, 5, "")] });
+        assert_eq!(ver_itens(&lista, r"c:\Dados\lixeira\p").na_lixeira, 1);
+    }
+
+    #[test]
+    fn arquivo_enorme_nao_e_lido() {
+        let dir = pasta_temporaria("enorme");
+        for nome in [ARQUIVO, "volume.json.bak"] {
+            let arquivo = std::fs::File::create(dir.join(nome)).unwrap();
+            arquivo.set_len(TAMANHO_MAXIMO + 1).unwrap();
+        }
+        let (volume, aviso) = Volume::abrir(&dir);
+        assert!(aviso.is_some_and(|aviso| aviso.contains("grande demais")));
+        assert!(volume.historico().is_empty());
+        volume.contar(None, "Google", 5, 0, 1);
+        volume.gravar();
+        assert_eq!(Volume::abrir(&dir).0.historico()[0].bytes, 5);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     const CONFLITO: &str = "2026/12/24 10:00:00 NOTICE: - Path1    Renaming Path1 copy                - /n/conf.txt.conflict1
@@ -742,18 +1049,6 @@ mod tests {
         assert_eq!(repartir(12, 6, 6), (6, 6));
         // Mais cópias do que o log conta: sem saber o sentido, não inventa.
         assert_eq!(repartir(20, 6, 6), (6, 6));
-    }
-
-    #[test]
-    fn so_soma_o_tamanho_dos_renomeados_dentro_do_mesmo_lado() {
-        let lista = json!({ "transferred": [
-            { "name": "c", "size": 10, "bytes": 0, "srcFs": "/n", "dstFs": "/n" },
-            { "name": "c", "size": 20, "bytes": 0, "srcFs": "/l", "dstFs": "/l" },
-            { "name": "z", "size": 800, "bytes": 800, "srcFs": "/l", "dstFs": "/n" },
-            { "name": "z", "size": 50, "bytes": 0, "checked": true, "what": "moving" },
-        ]});
-        assert_eq!(bytes_renomeados(&lista), 30);
-        assert_eq!(bytes_renomeados(&Value::Null), 0);
     }
 
     #[test]

@@ -318,3 +318,148 @@ async fn gravacao_que_falha_nao_atrapalha_a_rodada_e_a_saida_grava() {
     assert_eq!(reaberto.volume.total(), (3002, 3, 2));
     p.encerrar().await;
 }
+
+/// Põe a lixeira local num outro sistema de arquivos, como quando a pasta está num
+/// disco e os dados do app em outro. Sair de escopo a apaga.
+#[cfg(unix)]
+struct OutroDisco(std::path::PathBuf);
+
+#[cfg(unix)]
+impl OutroDisco {
+    /// `None` = não há outro disco nesta máquina: o teste é pulado.
+    fn para_a_lixeira(state: &AppState) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let memoria = Path::new("/dev/shm");
+        let disco = |caminho: &Path| fs::metadata(caminho).ok().map(|m| m.dev());
+        if disco(memoria)? == disco(&state.dir)? {
+            eprintln!("sem outro sistema de arquivos: teste pulado");
+            return None;
+        }
+        let la = memoria.join(format!(
+            "brisasync-volume-{}-{}",
+            std::process::id(),
+            super::new_id()
+        ));
+        let lixeira = state.dir.join("lixeira");
+        fs::create_dir_all(la.join("p")).ok()?;
+        let _ = fs::remove_dir_all(&lixeira);
+        std::os::unix::fs::symlink(&la, &lixeira).unwrap();
+        Some(Self(la))
+    }
+
+    /// As versões inteiras: as que estão a caminho terminam em `.partial`.
+    fn guardados(&self) -> usize {
+        let versoes = super::teste_bisync::walk(&self.0);
+        let inteira = |c: &&std::path::PathBuf| c.extension().is_none_or(|e| e != "partial");
+        versoes.iter().filter(inteira).count()
+    }
+}
+
+#[cfg(unix)]
+impl Drop for OutroDisco {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// O rclone não consegue renomear de um disco para o outro: copia a versão antiga
+/// para a lixeira, e essa cópia não é dado sincronizado.
+#[cfg(unix)]
+#[tokio::test]
+async fn lixeira_noutro_disco_nao_conta_nos_dois_sentidos() {
+    let Some(p) = PastaDaFila::preparar("voldisco", 4).await else {
+        return;
+    };
+    let Some(disco) = OutroDisco::para_a_lixeira(&p.state) else {
+        return p.encerrar().await;
+    };
+    encher(&p.nuvem, "g", 3, 5000);
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+
+    let antes = p.state.volume.total();
+    encher(&p.nuvem, "g", 1, 100);
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    assert_eq!(
+        disco.guardados(),
+        1,
+        "a versão antiga foi para o outro disco"
+    );
+    assert_eq!(somou(&p.state, antes), (100, 0, 1), "troca");
+
+    let antes = p.state.volume.total();
+    fs::remove_file(p.nuvem.join("g1.txt")).unwrap();
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    assert_eq!(disco.guardados(), 2);
+    assert_eq!(somou(&p.state, antes), (0, 0, 0), "exclusão");
+
+    let antes = p.state.volume.total();
+    escrever(&p.nuvem, "g2.txt", &"n".repeat(300));
+    escrever(&p.nuvem, "conf.txt", &"n".repeat(10));
+    escrever(&p.local, "conf.txt", &"l".repeat(20));
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    assert_eq!(somou(&p.state, antes), (330, 1, 2), "conflito e troca");
+
+    // Mais do que cabe na lista do motor: vale o tamanho do que está na lixeira.
+    encher(&p.nuvem, "m", 150, 50);
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    let antes = p.state.volume.total();
+    encher(&p.nuvem, "m", 150, 70);
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    assert_eq!(somou(&p.state, antes), (150 * 70, 0, 150), "muitas trocas");
+    p.encerrar().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn lixeira_noutro_disco_nao_conta_no_backup_da_nuvem() {
+    let Some(c) = super::teste_backup::Cena::nova("voldisco", &Modo::DaNuvem).await else {
+        return;
+    };
+    let Some(disco) = OutroDisco::para_a_lixeira(&c.state) else {
+        return c.encerrar().await;
+    };
+    encher(c.origem(), "a", 3, 5000);
+    c.rodar().await.unwrap();
+    let antes = c.state.volume.total();
+    encher(c.origem(), "a", 3, 5100);
+    c.rodar().await.unwrap();
+    assert_eq!(disco.guardados(), 3);
+    assert_eq!(somou(&c.state, antes), (15_300, 0, 3), "três trocas");
+
+    encher(c.origem(), "m", 150, 50);
+    c.rodar().await.unwrap();
+    let antes = c.state.volume.total();
+    encher(c.origem(), "m", 150, 70);
+    c.rodar().await.unwrap();
+    assert_eq!(somou(&c.state, antes), (150 * 70, 0, 150), "muitas trocas");
+
+    // Parada no meio das trocas: no máximo o que chegou e o que estava a caminho.
+    encher(c.origem(), "g", 12, MEGA);
+    c.rodar().await.unwrap();
+    let antes = c.state.volume.total();
+    encher(c.origem(), "g", 12, MEGA + 1);
+    let ja = disco.guardados();
+    lento(&c.state, "3M").await;
+    super::start_profile(&c.state, "p", false).await.unwrap();
+    for _ in 0..400 {
+        if disco.guardados() >= ja + 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(super::stop_profile_jobs(&c.state, "p").await, 0);
+    let (bytes, _, recebidos) = somou(&c.state, antes);
+    let chegaram = (0..12)
+        .filter(|i| {
+            fs::metadata(c.destino().join(format!("g{i}.txt")))
+                .is_ok_and(|m| m.len() == MEGA as u64 + 1)
+        })
+        .count() as u64;
+    assert!(disco.guardados() > ja, "a parada não pegou nenhuma troca");
+    assert_eq!(u64::from(recebidos), chegaram);
+    assert!(
+        bytes <= (chegaram + 4) * (MEGA as u64 + 1),
+        "{bytes} para {chegaram}"
+    );
+    c.encerrar().await;
+}

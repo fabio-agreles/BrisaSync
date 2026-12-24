@@ -213,7 +213,8 @@ pub(crate) async fn anotar_tarefa(
         }
     }
     if let Some(stats) = stats.as_ref().filter(|_| terminou) {
-        crate::volume::contar_backup(state, (job_id, geracao), &record, stats);
+        let tarefa = (job_id, geracao);
+        crate::volume::contar_backup(state, tarefa, &record, stats, nomes.as_ref()).await;
     }
     let guardou = contagem("renames").unwrap_or(0) > 0;
     let ultimo_erro = stats
