@@ -460,7 +460,7 @@ where
                 "_filter": { "FilterRule": regras },
                 "_config": { "IgnoreExisting": true, "DryRun": simular },
             });
-            copiar_ate_o_fim(state, id, params, &conferir)
+            copiar_ate_o_fim(state, id, &marca.nuvem, params, &conferir)
         };
         let copia = match copiar(&a_devolver.ocupados, false).await {
             Err(erro) if sobe => {

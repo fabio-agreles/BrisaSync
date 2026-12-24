@@ -212,6 +212,9 @@ pub(crate) async fn anotar_tarefa(
             }
         }
     }
+    if let Some(stats) = stats.as_ref().filter(|_| terminou) {
+        crate::volume::contar_backup(state, (job_id, geracao), &record, stats);
+    }
     let guardou = contagem("renames").unwrap_or(0) > 0;
     let ultimo_erro = stats
         .as_ref()
@@ -406,10 +409,11 @@ async fn avisar_dos_links(state: &AppState, profile: &Profile, links: &[String])
 
 /// Uma cópia que não é rodada (prévia ou devolução), do pedido ao fim. Só com a
 /// vez. `conferir` é consultada o tempo todo: no primeiro erro dela a tarefa é
-/// parada.
+/// parada. `remoto` é o lado da nuvem, para o volume do dia.
 pub(super) async fn copiar_ate_o_fim<F, Fut>(
     state: &AppState,
     id: &str,
+    remoto: &str,
     mut params: Value,
     conferir: F,
 ) -> AppResult<Copia>
@@ -429,6 +433,7 @@ where
     drop(admissao);
 
     let mut copia = Copia::default();
+    let mut do_fim = None;
     let mut falhas = 0;
     let fim = loop {
         if let Err(erro) = conferir().await {
@@ -450,7 +455,8 @@ where
                 let (nomes, stats) = ler_grupo(state, geracao, &grupo).await;
                 copia.anotar_nomes(&nomes.unwrap_or_default());
                 if terminou {
-                    copia.anotar_total(&stats.unwrap_or_default());
+                    copia.anotar_total(stats.as_ref().unwrap_or(&Value::Null));
+                    do_fim = stats;
                     break Ok(status);
                 }
             }
@@ -467,6 +473,10 @@ where
     if fim.is_err() && !parar_simulacao(state, job, geracao).await && !simula {
         // Solta, uma devolução poderia escrever no meio da rodada seguinte.
         state.rclone.stop_na_geracao(geracao).await;
+    }
+    // Uma simulação conta como se copiasse.
+    if !simula {
+        crate::volume::contar_devolucao(state, (job, geracao), remoto, &grupo, do_fim).await;
     }
     state
         .rclone
@@ -883,7 +893,7 @@ pub(super) async fn prever(state: &AppState, id: &str, pedido: Pedido) -> AppRes
     let (regras, _) = regras.await??;
     let mut params = parametros(profile, &regras, &lixeira);
     params["_config"]["DryRun"] = json!(true);
-    let copia = copiar_ate_o_fim(state, id, params, || async {
+    let copia = copiar_ate_o_fim(state, id, &profile.remote(), params, || async {
         conferir_espera(state, id, pedido).await?;
         conferir_admissao(state, profile, &pronta.regras).await
     })

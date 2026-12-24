@@ -424,7 +424,7 @@ fn sem_sufixo_do_remote(caminho: &str) -> String {
 /// O log do bisync diz explicitamente quando nada mudou; qualquer outro caso
 /// com resumo de mudanças conta como movimento. Log vazio (por exemplo de uma
 /// versão anterior do app) não esconde nada: melhor avisar a mais.
-pub(super) fn moved_anything(log: &str) -> bool {
+pub(crate) fn moved_anything(log: &str) -> bool {
     if log.trim().is_empty() {
         return true;
     }

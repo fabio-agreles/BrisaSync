@@ -6,6 +6,7 @@ use crate::{
     error::{AppError, AppResult},
     models::*,
     state::AppState,
+    volume::Sentido,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -768,6 +769,20 @@ async fn liberar_pastas(state: &AppState, ids: &[String]) {
     }
 }
 
+/// Uma cópia da aba Arquivos, somada ao volume do dia mesmo se falhar no meio.
+pub(super) async fn copiar_e_contar(
+    state: &AppState,
+    conta: &str,
+    sentido: Sentido,
+    metodo: &str,
+    params: Value,
+) -> AppResult<Value> {
+    let prazo = Duration::from_secs(3600);
+    let (resultado, stats) = state.rclone.call_transferencia(metodo, params, prazo).await;
+    crate::volume::contar_copia(state, None, conta, sentido, &stats.unwrap_or_default());
+    resultado
+}
+
 /// Envia um arquivo ou pasta local para a pasta que está aberta na aba Arquivos.
 #[tauri::command]
 pub async fn upload_file(
@@ -850,10 +865,7 @@ pub async fn upload_file(
                     .is_some()
                     .then(|| backup_do_envio(&account, &remote_path, now_ms())),
             );
-            state
-                .rclone
-                .call_transferencia("sync/copy", corpo, Duration::from_secs(3600))
-                .await?;
+            copiar_e_contar(&state, &account, Sentido::Envio, "sync/copy", corpo).await?;
         } else {
             let parent = source
                 .parent()
@@ -890,19 +902,19 @@ pub async fn upload_file(
                 // envio falhasse, o caminho original ficava vazio e uma
                 // sincronização bidirecional podia propagar o sumiço.
                 let copia = caminho_do_backup(&remote_path, now_ms());
-                state
-                    .rclone
-                    .call_transferencia(
-                        "operations/copyfile",
-                        json!({
-                            "srcFs": conta_fs,
-                            "srcRemote": remote_path,
-                            "dstFs": conta_fs,
-                            "dstRemote": copia
-                        }),
-                        Duration::from_secs(3600),
-                    )
-                    .await?;
+                copiar_e_contar(
+                    &state,
+                    &account,
+                    Sentido::Nenhum,
+                    "operations/copyfile",
+                    json!({
+                        "srcFs": conta_fs,
+                        "srcRemote": remote_path,
+                        "dstFs": conta_fs,
+                        "dstRemote": copia
+                    }),
+                )
+                .await?;
                 anterior = Some(copia);
             }
 
@@ -915,14 +927,9 @@ pub async fn upload_file(
             if existente.is_none() {
                 corpo["_config"] = config_do_envio(false, None);
             }
-            let envio = state
-                .rclone
-                .call_transferencia(
-                    "operations/copyfile",
-                    corpo,
-                    Duration::from_secs(3600),
-                )
-                .await;
+            let envio =
+                copiar_e_contar(&state, &account, Sentido::Envio, "operations/copyfile", corpo)
+                    .await;
             if let Err(erro) = envio {
                 let Some(copia) = anterior else {
                     return Err(erro);
@@ -1092,19 +1099,19 @@ pub async fn download_file(
         // substituir: outro processo pode criar `target` durante o download, e
         // o rclone (que grava `.partial` e renomeia) o sobrescreveria.
         let (tmp, tmp_nome) = reservar_temporario(&target_dir)?;
-        let copia = state
-            .rclone
-            .call_transferencia(
-                "operations/copyfile",
-                json!({
-                    "srcFs": remote_fs(&account, &parent),
-                    "srcRemote": name,
-                    "dstFs": local_dir,
-                    "dstRemote": tmp_nome
-                }),
-                Duration::from_secs(3600),
-            )
-            .await;
+        let copia = copiar_e_contar(
+            &state,
+            &account,
+            Sentido::Recebimento,
+            "operations/copyfile",
+            json!({
+                "srcFs": remote_fs(&account, &parent),
+                "srcRemote": name,
+                "dstFs": local_dir,
+                "dstRemote": tmp_nome
+            }),
+        )
+        .await;
         if let Err(erro) = copia {
             let _ = std::fs::remove_file(&tmp);
             apagar_parciais_do_temporario(&target_dir, &tmp_nome);
@@ -1817,7 +1824,7 @@ pub(crate) async fn espelhar_na_nuvem(
                         "\"{para}\" already exists in the cloud; the resolution was not repeated there"
                     ))));
                 }
-                state
+                let (movido, stats) = state
                     .rclone
                     .call_transferencia(
                         "operations/movefile",
@@ -1829,7 +1836,9 @@ pub(crate) async fn espelhar_na_nuvem(
                         }),
                         Duration::from_secs(600),
                     )
-                    .await?;
+                    .await;
+                crate::volume::contar_movido(state, fs, &stats.unwrap_or_default());
+                movido?;
             }
             Passo::Descartar(nome) => {
                 state

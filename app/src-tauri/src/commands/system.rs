@@ -1250,6 +1250,10 @@ pub async fn parar_ao_sair(state: &AppState) {
         state.rclone.stop_gracioso(Duration::from_secs(3)),
     )
     .await;
+    // O volume da rodada parada agora pode ainda não estar no disco.
+    let volume = state.volume.clone();
+    let gravado = tokio::task::spawn_blocking(move || volume.gravar());
+    let _ = tokio::time::timeout(Duration::from_secs(1), gravado).await;
 }
 
 #[tauri::command]

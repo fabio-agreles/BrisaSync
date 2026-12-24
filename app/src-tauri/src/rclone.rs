@@ -583,13 +583,14 @@ impl Rclone {
     /// Arquivos). Toda chamada vira uma tarefa no rclone, com um grupo de
     /// estatísticas (`job/N`) que ele nunca apaga, e o `core/stats` sem grupo
     /// de `snapshot` soma todos: sem o descarte, os bytes de cada envio
-    /// ficariam para sempre no total da barra de progresso.
+    /// ficariam para sempre no total da barra de progresso. Devolve também o
+    /// `core/stats` do grupo, lido antes do descarte (`None` = não deu para ler).
     pub async fn call_transferencia(
         &self,
         method: &str,
         mut params: Value,
         timeout: Duration,
-    ) -> AppResult<Value> {
+    ) -> (AppResult<Value>, Option<Value>) {
         static PROXIMO: AtomicU64 = AtomicU64::new(0);
         let grupo = format!(
             "brisasync/arquivos/{}",
@@ -597,8 +598,15 @@ impl Rclone {
         );
         params["_group"] = json!(grupo);
         let resultado = self.call(method, params, timeout).await;
+        let stats = self
+            .call(
+                "core/stats",
+                json!({ "group": grupo }),
+                crate::volume::PRAZO_DA_LEITURA,
+            )
+            .await;
         self.descartar_estatisticas(None, &grupo).await;
-        resultado
+        (resultado, stats.ok())
     }
 
     /// Apaga do daemon (da `geracao`, se dada) o grupo de estatísticas de uma

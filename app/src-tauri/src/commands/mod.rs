@@ -404,6 +404,9 @@ mod teste_portabilidade;
 mod teste_previa;
 
 #[cfg(test)]
+mod teste_volume;
+
+#[cfg(test)]
 mod tests {
     use super::{
         contar_itens_locais, contas_do_dump, email_do_dono, email_do_usuario, montar_relatorio,

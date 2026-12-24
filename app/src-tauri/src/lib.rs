@@ -31,6 +31,7 @@ mod remote_changes;
 mod retry;
 mod state;
 mod tray;
+mod volume;
 
 use state::AppState;
 use tauri::{Emitter, Manager};
@@ -184,6 +185,7 @@ pub fn run() {
             commands::cancel_authorization,
             commands::account_emails,
             commands::account_usage,
+            volume::volume_history,
             commands::recent_activity,
             commands::clear_activity,
             commands::set_tray_theme,

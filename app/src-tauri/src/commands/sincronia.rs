@@ -730,9 +730,9 @@ async fn concluir_parada(state: &AppState, job_id: u64, geracao: u64, log: Optio
 }
 
 /// O log (`output.output`) de uma tarefa já terminada do daemon atual. De
-/// passagem completa a cópia das listas (`listas::completar_guarda`) e descarta
-/// o grupo de estatísticas dela, como `monitor::ler_tarefa` faz com as que
-/// terminam sozinhas.
+/// passagem completa a cópia das listas (`listas::completar_guarda`), soma o
+/// volume do dia (`crate::volume`) e descarta o grupo de estatísticas dela, como
+/// `monitor::ler_tarefa` faz com as que terminam sozinhas.
 async fn log_da_tarefa(state: &AppState, job_id: u64, geracao: u64) -> Option<String> {
     if geracao != state.rclone.geracao() || !state.rclone.is_running().await {
         return None;
@@ -752,6 +752,7 @@ async fn log_da_tarefa(state: &AppState, job_id: u64, geracao: u64) -> Option<St
         .is_none()
     {
         super::completar_guarda(state, (job_id, geracao), &status).await;
+        crate::volume::contar_rodada(state, (job_id, geracao), &status).await;
     }
     if let Some(grupo) = status.get("group").and_then(Value::as_str) {
         state

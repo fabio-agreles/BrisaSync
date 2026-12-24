@@ -29,13 +29,13 @@ const MODOS: [Modo; 2] = [Modo::ParaNuvem, Modo::DaNuvem];
 const MB: usize = 1 << 20;
 const SINAL: &str = ".brisasync-backup";
 
-struct Cena {
+pub(super) struct Cena {
     raiz: PathBuf,
     base: PathBuf,
     nuvem: PathBuf,
     local: PathBuf,
     modo: Modo,
-    state: AppState,
+    pub(super) state: AppState,
     _limpeza: LimpezaDoCache,
 }
 
@@ -72,7 +72,7 @@ fn datar(caminho: &Path, idade: u64) {
 }
 
 impl Cena {
-    async fn nova(nome: &str, modo: &Modo) -> Option<Self> {
+    pub(super) async fn nova(nome: &str, modo: &Modo) -> Option<Self> {
         if !achar_rclone() {
             assert!(
                 std::env::var_os("CI").is_none(),
@@ -110,7 +110,7 @@ impl Cena {
         })
     }
 
-    fn origem(&self) -> &Path {
+    pub(super) fn origem(&self) -> &Path {
         if self.modo == Modo::ParaNuvem {
             &self.local
         } else {
@@ -118,7 +118,7 @@ impl Cena {
         }
     }
 
-    fn destino(&self) -> &Path {
+    pub(super) fn destino(&self) -> &Path {
         if self.modo == Modo::ParaNuvem {
             &self.nuvem
         } else {
@@ -158,7 +158,7 @@ impl Cena {
     }
 
     /// Do pedido à conclusão, como o monitor. `Err` = a rodada não começou.
-    async fn rodar(&self) -> Result<(), crate::error::AppError> {
+    pub(super) async fn rodar(&self) -> Result<(), crate::error::AppError> {
         start_profile(&self.state, "p", false).await?;
         self.concluir().await;
         Ok(())
@@ -175,7 +175,7 @@ impl Cena {
     }
 
     /// Começa uma rodada lenta e espera ela já ter tirado e trocado arquivos.
-    async fn comecar_devagar(&self) {
+    pub(super) async fn comecar_devagar(&self) {
         self.comecar_devagar_com(4).await;
     }
 
@@ -194,7 +194,7 @@ impl Cena {
         self.lento("").await;
     }
 
-    async fn encerrar(self) {
+    pub(super) async fn encerrar(self) {
         self.state.rclone.stop().await;
         let _ = fs::remove_dir_all(&self.raiz);
     }

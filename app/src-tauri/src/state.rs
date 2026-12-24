@@ -156,6 +156,8 @@ pub struct AppState {
     /// demorada dos dois lados é feita antes de tomá-la.
     /// Ordem: antes de `admissao`; nunca tomá-la segurando outra trava.
     pub vez_da_rodada: Mutex<()>,
+    /// Quanto o app copiou em cada dia (`crate::volume`).
+    pub volume: std::sync::Arc<crate::volume::Volume>,
     /// Pastas que esperam `vez_da_rodada` (ver `entrar_na_fila`).
     na_fila: std::sync::Mutex<HashSet<String>>,
     /// Prévias em curso (preparando, esperando a vez ou simulando). Não são
@@ -490,6 +492,8 @@ impl AppState {
         let (niveis_de_cota, texto) =
             read_json::<HashMap<String, Nivel>>(&dir.join(crate::cota::ARQUIVO));
         aviso(texto);
+        let (volume, texto) = crate::volume::Volume::abrir(&dir);
+        aviso(texto);
         // Lido antes de o `settings` ir para o `Mutex`: o fechamento da janela
         // consulta só a cópia atômica.
         let close_quits = settings.close_quits;
@@ -530,6 +534,7 @@ impl AppState {
             paradas_da_devolucao: AtomicU64::new(0),
             lixeira_nuvem: LixeiraNaNuvem::default(),
             vez_da_rodada: Mutex::new(()),
+            volume: std::sync::Arc::new(volume),
             na_fila: std::sync::Mutex::new(HashSet::new()),
             previas: std::sync::Mutex::default(),
         }
@@ -1257,7 +1262,7 @@ fn gravar_se_mudou<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> 
 }
 
 /// Aviso de leitura: texto para a atividade quando o arquivo estava ilegível.
-type Aviso = Option<String>;
+pub(crate) type Aviso = Option<String>;
 
 fn backup_de(path: &Path) -> PathBuf {
     path.with_extension("json.bak")
@@ -1303,7 +1308,7 @@ fn gravar_privado(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// `<arquivo>.corrompido`, o backup `<arquivo>.bak` é tentado e o resultado volta
 /// com um aviso para a atividade. Antes disto o app abria com os valores padrão e
 /// a próxima gravação apagava o resto — perda silenciosa de perfis e ajustes.
-fn read_json<T: DeserializeOwned>(path: &Path) -> (Option<T>, Aviso) {
+pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> (Option<T>, Aviso) {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         // Não existe: primeira execução, a não ser que haja uma cópia boa (o app

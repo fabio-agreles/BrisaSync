@@ -573,6 +573,7 @@ pub(crate) async fn ler_tarefa(state: &AppState, job_id: u64, geracao: u64) -> O
             if finished {
                 if backup_copiou.is_none() {
                     crate::commands::completar_guarda(state, (job_id, geracao), &status).await;
+                    crate::volume::contar_rodada(state, (job_id, geracao), &status).await;
                 }
                 if let Some(grupo) = status.get("group").and_then(Value::as_str) {
                     state

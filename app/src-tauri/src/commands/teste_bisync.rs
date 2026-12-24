@@ -1673,7 +1673,7 @@ async fn rodada_concluida_nao_deixa_estatisticas_no_daemon() {
     );
 
     // Envio da aba Arquivos: também não fica somado.
-    let envio = state
+    let (envio, stats) = state
         .rclone
         .call_transferencia(
             "operations/copyfile",
@@ -1687,6 +1687,11 @@ async fn rodada_concluida_nao_deixa_estatisticas_no_daemon() {
         )
         .await;
     assert!(envio.is_ok(), "{envio:?}");
+    assert_eq!(
+        stats.expect("core/stats")["bytes"],
+        14,
+        "lido antes do descarte"
+    );
     assert!(base.join("copia.txt").is_file());
     assert_eq!(estatisticas_globais(&state.rclone).await, (0, 0, 0));
 
