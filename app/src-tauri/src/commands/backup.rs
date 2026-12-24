@@ -8,15 +8,24 @@
 //! única cópia venceria com a lixeira. Por isso:
 //!
 //! * `MaxBacklog` mantém poucos arquivos entre a lixeira e a cópia;
-//! * uma `Marca` em disco, gravada antes de a rodada começar, só sai quando ela
+//! * uma marca em disco, gravada antes de a rodada começar, só sai quando ela
 //!   termina sem nenhum erro ou depois da devolução;
 //! * a devolução copia da lixeira da rodada o que falta no destino, sem passar
 //!   por cima de nada: logo que o motor fica livre e sempre antes da rodada
 //!   seguinte da pasta. Sem ela a rodada não começa.
 //!
-//! **O que se aceita:** volta também o que a pessoa apagou do destino entre a
-//! interrupção e a devolução. Um motor morto pode deixar um `.partial` no
-//! destino, que o app não apaga.
+//! O que não é copiado, e por quê: `links` (links do destino) e `espera`
+//! (arquivos que falham). A marca e a devolução estão em `devolucao`.
+//!
+//! **O que se aceita:**
+//!
+//! * Um arquivo criado ou salvo no destino durante a rodada, com o nome de um que
+//!   ela ainda vai copiar, pode ser trocado sem ir para a lixeira: o rclone decide
+//!   pela listagem que fez antes. A janela vai da listagem da pasta até a cópia
+//!   daquele arquivo.
+//! * Volta também o que a pessoa apagou do destino entre a interrupção e a
+//!   devolução.
+//! * Um motor morto pode deixar um `.partial` no destino, que o app não apaga.
 
 use super::devolucao::{
     gravar_marca, ler_marca, marcar_que_guardou, resolver_marca, tirar_marca, Marca,
