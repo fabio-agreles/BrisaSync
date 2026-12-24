@@ -900,6 +900,10 @@ const EN: Record<string, string> = {
   "Falha na sincronização": "Sync failed",
   "Backup iniciado": "Backup started",
   "Backup concluído": "Backup finished",
+  "Backup incompleto": "Backup incomplete",
+  "Links fora do backup": "Links left out of the backup",
+  "Confira o seu backup": "Check your backup",
+  "Motor anterior ainda aberto": "Previous engine still open",
   "Falha no backup": "Backup failed",
   "Versões devolvidas": "Versions put back",
   "Versões ainda não devolvidas": "Versions not put back yet",
@@ -1288,11 +1292,18 @@ const EN: Record<string, string> = {
     "The backup was not changed. Check the folder (if it is an external disk, plug it in) and try again.",
   "Se ela está vazia de propósito, pode continuar: nada é apagado do backup. O aviso só volta se ela receber arquivos e ficar vazia de novo.":
     "If it is empty on purpose, you can go ahead: nothing is deleted from the backup. The notice only comes back if it gets files and is empty again.",
-  "Pasta do backup vazia": "Backup folder is empty",
-  "Nada foi baixado. Se for um disco externo, conecte-o e tente de novo.":
-    "Nothing was downloaded. If it is an external disk, plug it in and try again.",
-  "Se é esta mesmo a pasta, pode continuar: o BrisaSync baixa tudo de novo da nuvem.":
-    "If this is the right folder, you can go ahead: BrisaSync downloads everything from the cloud again.",
+  "Não é a pasta do backup": "Not the backup folder",
+  "Nada foi gravado nela. Se for um disco externo, conecte-o e tente de novo.":
+    "Nothing was written to it. If it is an external disk, plug it in and try again.",
+  "Se é esta mesmo a pasta, pode continuar: o BrisaSync passa a usá-la e baixa o que faltar.":
+    "If this is the right folder, you can go ahead: BrisaSync starts using it and downloads what is missing.",
+  "Arquivo não copiado": "File not copied",
+  "Confira o arquivo e tente de novo.": "Check the file and try again.",
+  "Confira a permissão das pastas da origem e tente de novo.":
+    "Check the permission of the source folders and try again.",
+  "Esperando a cópia anterior": "Waiting for the previous copy",
+  "Uma cópia da última vez que o BrisaSync abriu pode ainda estar em andamento. O backup espera ela terminar. Se houver outro BrisaSync aberto, feche-o.":
+    "A copy from the last time BrisaSync was open may still be running. The backup waits for it to finish. If another BrisaSync is open, close it.",
   "O backup parou no meio": "Backup stopped midway",
   "Algumas versões ainda estão na lixeira e voltam antes do próximo backup. Confira a internet e tente de novo. Se continuar, remova a pasta e adicione de novo.":
     "Some versions are still in the trash and will be put back before the next backup. Check your internet and try again. If it keeps happening, remove the folder and add it again.",

@@ -241,7 +241,8 @@ export function Folders({
                         )
                       : "";
                     const pasta = profile.remotePath || profile.account;
-                    const dica = causa ? textoDaAcao : t("Clique para tentar de novo.");
+                    const dica =
+                      causa && !causa.mensagemInteira ? textoDaAcao : t("Clique para tentar de novo.");
                     const insistir = causa?.insistir !== undefined;
                     const naTrava = barrada(profile);
                     const todasMudaram = barradaPorTodasAsMudancas(profile);
@@ -308,7 +309,7 @@ export function Folders({
                         </button>
                         {causa && !naTrava ? (
                           <div className="folder-hint">
-                            {textoDaAcao}
+                            {causa.mensagemInteira ? profile.lastError : textoDaAcao}
                             {naConta ? (
                               <>
                                 {" "}
@@ -603,7 +604,7 @@ export function Folders({
   );
 }
 
-/// Um dos lados do backup está vazio. Continuar é escolha da pessoa.
+/// A origem está vazia ou o destino não é o de antes. Continuar é escolha da pessoa.
 function InsistirNoBackup({
   profile,
   onClose,

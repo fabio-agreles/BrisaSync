@@ -87,7 +87,7 @@ function cenarioDasPastas(lista: Profile[]): Profile[] {
   }
 }
 
-/// Os erros vêm como o motor os grava na pasta: só o texto, sem código.
+/// Os erros vêm como o motor os grava na pasta, com o código da causa.
 function pastasDeBackup(base: Profile): Profile[] {
   const pasta = (id: string, nome: string, extra: Partial<Profile>): Profile => ({
     ...base,
@@ -102,17 +102,25 @@ function pastasDeBackup(base: Profile): Profile[] {
     pasta("backup-2", "Contratos", { modo: "daNuvem" }),
     pasta("backup-3", "Notas fiscais", { lastSync: null }),
     pasta("backup-4", "Disco externo", {
+      lastErrorCode: "origem_vazia",
       lastError:
-        "a pasta do computador está vazia (disco desconectado?). O backup na nuvem não foi alterado. Se o vazio for intencional, escolha Ressincronizar.",
+        "a pasta do computador está vazia (disco desconectado?). O backup na nuvem não foi alterado. Se o vazio for intencional, confirme em Pastas.",
     }),
     pasta("backup-5", "Arquivo da família", {
       modo: "daNuvem",
+      lastErrorCode: "destino_trocado",
       lastError:
-        "a pasta ~/BrisaSync/Arquivo da família, que guarda o backup, está vazia (disco desconectado?). Nada foi baixado. Para baixar tudo de novo, escolha Ressincronizar.",
+        "a pasta ~/BrisaSync/Arquivo da família não parece ser a que guarda este backup (disco desconectado ou trocado?). Nada foi gravado nela. Reconecte o disco ou, se for a pasta certa, confirme em Pastas.",
     }),
     pasta("backup-6", "Projetos antigos", {
+      lastErrorCode: "devolucao_pendente",
       lastError:
         "a última cópia parou no meio e algumas versões ainda não voltaram para pessoal:Projetos antigos. Elas estão guardadas na lixeira; a próxima cópia só começa depois de devolvê-las: dial tcp: i/o timeout",
+    }),
+    pasta("backup-7", "E-mails", {
+      lastErrorCode: "arquivo_falhou",
+      lastError:
+        "“Outlook/caixa.pst” não foi copiado (e mais 2 arquivo(s)): está aberto em outro programa. Feche-o e tente de novo. O resto do backup continua.",
     }),
   ];
 }
@@ -394,9 +402,8 @@ class DemoBackend {
     });
     const pasta = this.profiles.find((item) => item.id === id);
     if (pasta && eBackup(pasta)) {
-      if (pasta.lastError?.includes("vazi")) {
-        const code = pasta.modo === "daNuvem" ? "destino_vazio" : "origem_vazia";
-        throw { code, message: pasta.lastError };
+      if (pasta.lastErrorCode === "origem_vazia" || pasta.lastErrorCode === "destino_trocado") {
+        throw { code: pasta.lastErrorCode, message: pasta.lastError };
       }
       const sobe = pasta.modo === "paraNuvem";
       const copiar = grupo(null, "2026/12/praia.jpg", "2026/12/trilha.jpg", "2026/12/vídeo.mp4");

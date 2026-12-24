@@ -390,18 +390,10 @@ Cada pasta é um par `conta:caminho ←→ pasta local`. O app usa `sync/bisync`
   voltar da lixeira.
 - `backups/<id da pasta>.json`: os arquivos que um backup não conseguiu copiar e
   a espera de cada um. `motor.json`: o motor em uso, para a abertura seguinte
-  encerrá-lo se o app cair.
+  encerrá-lo se o app cair; some quando ele sai.
 - Apagar `profiles.json`, `profiles-backup.json` ou `settings.json` à mão não
   redefine o app enquanto houver a cópia `.bak` ao lado: ele a recupera e avisa.
   Para redefinir, apague os dois.
-
-### O que o backup não faz
-
-- Links (atalhos do sistema de arquivos) da pasta de origem não são copiados. Os
-  da pasta do computador que recebe o backup ficam fora dele, com o que há dentro.
-- Um arquivo criado ou salvo no destino **durante** um backup, com o mesmo nome de
-  um que ainda vai chegar, pode ser trocado sem ir para a lixeira. Use a cópia só
-  para consultar, ou edite com o backup parado.
 - Lixeira na nuvem: `.brisasync-lixeira/<id da pasta>` na própria conta, 30 dias.
   Depois disso o app apaga de vez no Google Drive (`use_trash=false`) e no
   OneDrive (`hard_delete=true`); no Dropbox e no Nextcloud vai para a área de
@@ -410,6 +402,19 @@ Cada pasta é um par `conta:caminho ←→ pasta local`. O app usa `sync/bisync`
 - Credenciais das contas: configuração padrão do rclone (`~/.config/rclone/rclone.conf`).
   A senha de aplicativo do Nextcloud fica só obscurecida (reversível).
 - Nenhum dado vai para servidores do BrisaSync.
+
+### O que o backup não faz
+
+- Links (atalhos do sistema de arquivos) da pasta de origem não são copiados. Os
+  da pasta do computador que recebe o backup ficam fora dele, com o que há dentro.
+- Um arquivo criado ou salvo no destino **durante** um backup, com o mesmo nome de
+  um que ainda vai chegar, pode ser trocado sem ir para a lixeira. Use a cópia só
+  para consultar, ou edite com o backup parado.
+- Uma pasta da origem que não abre fica de fora, e a pasta mostra qual é; o resto
+  do backup segue.
+- O arquivo oculto `.brisasync-backup`, na pasta do computador que recebe um
+  backup, diz ao app que ela é a certa. Sem ele (disco desconectado, outra pasta no
+  lugar) nada é gravado até a pessoa confirmar. Nunca é copiado.
 
 ## Segurança e limites conscientes
 

@@ -38,8 +38,8 @@ const backup: Profile = {
 // Os textos que o motor grava na pasta, sempre com o código da causa.
 const ORIGEM_VAZIA =
   "a pasta do computador está vazia (disco desconectado?). O backup na nuvem não foi alterado. Se o vazio for intencional, confirme em Pastas.";
-const DESTINO_VAZIO =
-  "a pasta /home/alguem/Fotos, que guarda o backup, está vazia (disco desconectado?). Nada foi baixado. Para baixar tudo de novo nela, confirme em Pastas.";
+const DESTINO_TROCADO =
+  "a pasta /home/alguem/Fotos não parece ser a que guarda este backup (disco desconectado ou trocado?). Nada foi gravado nela. Reconecte o disco ou, se for a pasta certa, confirme em Pastas.";
 const PENDENTE =
   "a última cópia parou no meio e algumas versões ainda não voltaram para pessoal:Fotos. Elas estão guardadas na lixeira; a próxima cópia só começa depois de devolvê-las: dial tcp: no such host";
 
@@ -224,11 +224,12 @@ describe("a pasta de backup na lista", () => {
     expect(onSync).toHaveBeenCalledWith("b1", true);
   });
 
-  it("destino vazio: a janela diz que tudo é baixado de novo; tentar de novo não força", () => {
-    const { onSync } = montar({ ...backup, modo: "daNuvem", lastError: DESTINO_VAZIO, lastErrorCode: "destino_vazio" });
+  it("destino trocado: a janela diz o que acontece com a pasta; tentar de novo não força", () => {
+    const { onSync } = montar({ ...backup, modo: "daNuvem", lastError: DESTINO_TROCADO, lastErrorCode: "destino_trocado" });
+    expect(screen.getByText("Não é a pasta do backup")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Fazer o backup mesmo assim" }));
     const janela = screen.getByRole("dialog");
-    expect(janela).toHaveTextContent("baixa tudo de novo");
+    expect(janela).toHaveTextContent("baixa o que faltar");
     expect(janela).toHaveTextContent("/home/alguem/Fotos");
     fireEvent.click(within(janela).getByRole("button", { name: "Tentar de novo" }));
     expect(onSync).toHaveBeenCalledWith("b1", false);
@@ -289,7 +290,10 @@ describe("a pasta de backup na lista", () => {
 describe("erros do backup em palavras", () => {
   it.each([
     [ORIGEM_VAZIA, "origem_vazia"],
-    [DESTINO_VAZIO, "destino_vazio"],
+    [DESTINO_TROCADO, "destino_trocado"],
+    ["“timeout 503.pst” não foi copiado: i/o timeout", "arquivo_falhou"],
+    ["parte da origem não pôde ser lida: “permission denied”", "origem_parcial"],
+    ["uma cópia iniciada na última vez pode ainda estar em andamento", "motor_anterior"],
     [PENDENTE, "devolucao_pendente"],
   ])("reconhece pelo código, não pela frase: %s", (texto, id) => {
     const causa = causaDoErro(texto, id)!;
@@ -300,15 +304,45 @@ describe("erros do backup em palavras", () => {
     expect(traduzir(EN, causa.acao)).not.toBe(causa.acao);
   });
 
-  it("arquivo que não foi copiado: o cartão mostra o nome, e o botão tenta de novo", () => {
-    const { onSync } = montar({
-      ...backup,
-      lastError: "“caixa.pst” não foi copiado: está aberto em outro programa.",
-      lastErrorCode: "arquivo_falhou",
-    });
-    expect(screen.getByText(/caixa\.pst/)).toBeVisible();
+  it.each([
+    ["arquivo_falhou", "Arquivo não copiado"],
+    ["origem_parcial", "Backup incompleto"],
+  ])("%s: título curto, a mensagem inteira no cartão, e o botão tenta de novo", (codigo, titulo) => {
+    const texto =
+      "“Contas/i-o timeout e rate limit.pst” não foi copiado (e mais 2 arquivo(s)): está aberto em outro programa. Feche-o e tente de novo. O resto do backup continua.";
+    const { onSync } = montar({ ...backup, lastError: texto, lastErrorCode: codigo });
+    expect(screen.getByText(titulo)).toBeVisible();
+    expect(screen.getByText(texto)).toBeVisible();
+    expect(screen.queryByText(/provedor|conexão/i)).toBeNull();
     fireEvent.click(botao(/Tentar de novo em Fotos/));
     expect(onSync).toHaveBeenCalledWith("b1", false);
+  });
+
+  it("código que a tela não conhece: a causa vem do texto, com a saída dela", () => {
+    const adiada = "não foi possível listar a nuvem agora; a rodada fica para depois: ";
+    const rede = causaDoErro(`${adiada}dial tcp: lookup x: no such host`, "listagem_adiada");
+    expect(rede?.id).toBe("rede");
+    const onOpenAccounts = vi.fn();
+    montar(
+      { ...backup, lastError: `${adiada}oauth2: "invalid_grant"`, lastErrorCode: "listagem_adiada" },
+      { onOpenAccounts },
+    );
+    expect(screen.getByText("Autorização expirada")).toBeVisible();
+    fireEvent.click(botao("Ir para Contas"));
+    expect(onOpenAccounts).toHaveBeenCalled();
+    expect(causaDoErro("nada conhecido", "listagem_adiada")).toBeNull();
+    // Estas duas a tela trata de outro jeito.
+    expect(causaDoErro("too many deletes: permission denied", "exclusoes")).toBeNull();
+    expect(causaDoErro("i/o timeout", "todos_mudaram")).toBeNull();
+  });
+
+  it.each([
+    "Links fora do backup",
+    "Confira o seu backup",
+    "Motor anterior ainda aberto",
+    "Backup incompleto",
+  ])("a atividade traduz o título gravado: %s", (titulo) => {
+    expect(traduzir(EN, titulo)).not.toBe(titulo);
   });
 
   it("o aviso na tela não manda escolher Ressincronizar; os outros erros ficam como vieram", () => {

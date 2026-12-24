@@ -24,8 +24,11 @@ export type IdCausa =
   | "permissao"
   | "pasta_ausente"
   | "origem_vazia"
-  | "destino_vazio"
-  | "devolucao_pendente";
+  | "destino_trocado"
+  | "devolucao_pendente"
+  | "arquivo_falhou"
+  | "origem_parcial"
+  | "motor_anterior";
 
 export type CausaDoErro = {
   id: IdCausa;
@@ -41,6 +44,8 @@ export type CausaDoErro = {
   naConta?: boolean;
   /** Há a saída de fazer o backup mesmo assim: chave do texto que diz o que acontece. */
   insistir?: string;
+  /** A mensagem gravada já diz o que fazer e com qual arquivo: o cartão a mostra inteira no lugar da ação. */
+  mensagemInteira?: boolean;
 };
 
 const CAUSAS: Record<IdCausa, Omit<CausaDoErro, "id">> = {
@@ -110,15 +115,32 @@ const CAUSAS: Record<IdCausa, Omit<CausaDoErro, "id">> = {
     insistir:
       "Se ela está vazia de propósito, pode continuar: nada é apagado do backup. O aviso só volta se ela receber arquivos e ficar vazia de novo.",
   },
-  destino_vazio: {
-    titulo: "Pasta do backup vazia",
-    acao: "Nada foi baixado. Se for um disco externo, conecte-o e tente de novo.",
+  destino_trocado: {
+    titulo: "Não é a pasta do backup",
+    acao: "Nada foi gravado nela. Se for um disco externo, conecte-o e tente de novo.",
     pedeResync: false,
-    insistir: "Se é esta mesmo a pasta, pode continuar: o BrisaSync baixa tudo de novo da nuvem.",
+    insistir: "Se é esta mesmo a pasta, pode continuar: o BrisaSync passa a usá-la e baixa o que faltar.",
   },
   devolucao_pendente: {
     titulo: "O backup parou no meio",
     acao: "Algumas versões ainda estão na lixeira e voltam antes do próximo backup. Confira a internet e tente de novo. Se continuar, remova a pasta e adicione de novo.",
+    pedeResync: false,
+  },
+  arquivo_falhou: {
+    titulo: "Arquivo não copiado",
+    acao: "Confira o arquivo e tente de novo.",
+    pedeResync: false,
+    mensagemInteira: true,
+  },
+  origem_parcial: {
+    titulo: "Backup incompleto",
+    acao: "Confira a permissão das pastas da origem e tente de novo.",
+    pedeResync: false,
+    mensagemInteira: true,
+  },
+  motor_anterior: {
+    titulo: "Esperando a cópia anterior",
+    acao: "Uma cópia da última vez que o BrisaSync abriu pode ainda estar em andamento. O backup espera ela terminar. Se houver outro BrisaSync aberto, feche-o.",
     pedeResync: false,
   },
 };
@@ -194,13 +216,12 @@ function montar(id: IdCausa): CausaDoErro {
 
 /// `codigo` é o `lastErrorCode` do backend. `null` quando a causa é desconhecida
 /// (ou é uma trava que só cede com `force`, "exclusoes" ou "todos_mudaram", que a
-/// tela trata por `deletesBlocked`):
+/// tela trata por `deletesBlocked`). Um código que a tela não conhece, como o que
+/// embrulha a falha ao listar a nuvem, cede a vez ao texto:
 /// a linha mostra o começo do texto bruto, como antes.
 export function causaDoErro(texto: string, codigo?: string | null): CausaDoErro | null {
   if (codigo && Object.hasOwn(CAUSAS, codigo)) return montar(codigo as IdCausa);
-  // Código de uma causa que a tela não explica (ex.: "exclusoes"): sem fallback
-  // por texto, que adivinharia outra coisa.
-  if (codigo) return null;
+  if (codigo === "exclusoes" || codigo === "todos_mudaram") return null;
   const baixo = texto.toLowerCase();
   const regra = POR_TEXTO.find((item) => item.agulhas.some((agulha) => baixo.includes(agulha)));
   return regra ? montar(regra.id) : null;
