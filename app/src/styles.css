@@ -2254,6 +2254,12 @@ a {
   font-size: var(--fs-sm);
 }
 
+.rule.ruim,
+.rule.ruim button {
+  background: var(--danger-soft);
+  color: var(--danger-ink);
+}
+
 .rule button {
   display: grid;
   place-items: center;

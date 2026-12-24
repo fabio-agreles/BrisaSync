@@ -519,6 +519,10 @@ class DemoBackend {
     return { ...this.settings };
   }
 
+  async brokenRules() {
+    return this.settings.ignoreRules.filter((regra) => regra.includes("***"));
+  }
+
   async saveSettings(settings: Settings) {
     await delay(120);
     this.settings = { ...settings };

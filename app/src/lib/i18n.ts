@@ -1394,6 +1394,10 @@ const EN: Record<string, string> = {
   "desligado": "off",
   "sem limite": "no limit",
   "Pastas importadas": "Folders imported",
+  "Esta regra pode impedir a sincronização de todas as pastas. Apague-a: {regras}":
+    "This rule may keep every folder from syncing. Delete it: {regras}",
+  "Cada uma destas regras pode impedir a sincronização de todas as pastas. Apague-as: {regras}":
+    "Each of these rules may keep every folder from syncing. Delete them: {regras}",
   "1 subpasta de fora: {nomes}": "1 subfolder left out: {nomes}",
   "{n} subpastas de fora: {nomes}": "{n} subfolders left out: {nomes}",
   "Intervalo próprio: {n} min": "Own interval: {n} min",

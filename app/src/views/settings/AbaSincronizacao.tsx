@@ -3,6 +3,7 @@ import { Icon } from "../../components/Icons";
 import { Modal } from "../../components/Modal";
 import { useT } from "../../lib/i18n";
 import { MODELOS, aplicarModelo, estadoDoModelo, type Modelo } from "../../lib/modelosDeFiltro";
+import { api } from "../../lib/bridge";
 import { erroDoProxy } from "../../lib/proxy";
 import type { MudancaNosAjustes, Settings as SettingsModel } from "../../lib/types";
 
@@ -44,6 +45,21 @@ export function AbaSincronizacao({
   useEffect(() => {
     setProxy(settings.proxy);
   }, [settings.proxy]);
+
+  // Gravadas por uma versão que não as recusava.
+  const [regrasRuins, setRegrasRuins] = useState<string[]>([]);
+  useEffect(() => {
+    let vale = true;
+    api
+      .brokenRules()
+      .then((regras) => vale && setRegrasRuins(regras))
+      .catch(() => undefined);
+    return () => {
+      vale = false;
+    };
+  }, [settings.ignoreRules]);
+  // A lista da tela manda: uma regra já apagada não é mais problema.
+  const ruins = settings.ignoreRules.filter((regra) => regrasRuins.includes(regra));
 
   const erroProxy = erroDoProxy(proxy);
   const salvarProxy = () => {
@@ -311,12 +327,28 @@ export function AbaSincronizacao({
               </div>
             );
           })}
+          {ruins.length > 0 ? (
+            <div className="banner danger" id="regras-ruins" style={{ marginTop: 10 }}>
+              <Icon name="alert" size={16} />
+              <span>
+                {ruins.length === 1
+                  ? t("Esta regra pode impedir a sincronização de todas as pastas. Apague-a: {regras}", {
+                      regras: ruins.join(", "),
+                    })
+                  : t(
+                      "Cada uma destas regras pode impedir a sincronização de todas as pastas. Apague-as: {regras}",
+                      { regras: ruins.join(", ") },
+                    )}
+              </span>
+            </div>
+          ) : null}
           <div className="rules">
             {settings.ignoreRules.map((rule) => (
-              <span className="rule" key={rule}>
+              <span className={`rule ${ruins.includes(rule) ? "ruim" : ""}`} key={rule}>
                 {rule}
                 <button
                   aria-label={t("Remover regra {regra}", { regra: rule })}
+                  aria-describedby={ruins.includes(rule) ? "regras-ruins" : undefined}
                   onClick={() => mudarRegras((regras) => regras.filter((item) => item !== rule))}
                 >
                   <Icon name="x" size={11} />

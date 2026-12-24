@@ -21,6 +21,7 @@ afterEach(() => vi.restoreAllMocks());
 async function abrirCom(ignoreRules: string[]) {
   const base = await demoBackend.getSettings();
   vi.spyOn(demoBackend, "getSettings").mockResolvedValue({ ...base, ignoreRules });
+  demoBackend.settings = { ...base, ignoreRules };
   const salvar = vi.spyOn(demoBackend, "saveSettings");
   render(<App />);
   fireEvent.click(await screen.findByRole("button", { name: /Ajustes/ }));
@@ -108,5 +109,24 @@ describe("modelos prontos nos Ajustes", () => {
       "~$*", ".~lock.*#", "*.log",
     ]);
     await screen.findByRole("button", { name: "Remover regra *.log" });
+  });
+});
+
+describe("regra antiga que para a sincronização", () => {
+  it("avisa junto da lista e some quando ela é apagada", async () => {
+    await abrirCom(["*.iso", "a***b"]);
+    const aviso = (await screen.findByText(/pode impedir a sincronização/)).closest(".banner");
+    expect(aviso).toHaveTextContent("pode impedir a sincronização de todas as pastas");
+    expect(aviso).toHaveTextContent("a***b");
+    expect(aviso).not.toHaveTextContent("*.iso");
+    const apagar = screen.getByRole("button", { name: "Remover regra a***b" });
+    expect(apagar).toHaveAccessibleDescription(/pode impedir/);
+    fireEvent.click(apagar);
+    await waitFor(() => expect(screen.queryByText(/pode impedir a sincronização/)).not.toBeInTheDocument());
+  });
+
+  it("sem regra ruim, nenhum aviso", async () => {
+    await abrirCom(["*.iso"]);
+    expect(screen.queryByText(/pode impedir a sincronização/)).not.toBeInTheDocument();
   });
 });

@@ -60,6 +60,8 @@ export type Backend = {
   setTrayTheme(dark: boolean): Promise<void>;
   getSettings(): Promise<Settings>;
   saveSettings(settings: Settings): Promise<Settings>;
+  /** Regras de ignorar gravadas que podem parar todas as pastas. */
+  brokenRules(): Promise<string[]>;
   setAutostart(enabled: boolean): Promise<boolean>;
   autostartEnabled(): Promise<boolean>;
   listRemote(account: string, path: string): Promise<RemoteEntry[]>;
@@ -143,6 +145,7 @@ const desktop: Backend = {
   setTrayTheme: (dark) => invoke("set_tray_theme", { dark }),
   getSettings: () => invoke("get_settings"),
   saveSettings: (settings) => invoke("save_settings", { settings }),
+  brokenRules: () => invoke("broken_rules"),
   setAutostart: (enabled) => invoke("set_autostart", { enabled }),
   autostartEnabled: () => invoke("autostart_enabled"),
   listRemote: (account, path) => invoke("list_remote", { account, path }),
@@ -208,6 +211,7 @@ const demo: Backend = {
   setTrayTheme: async () => {},
   getSettings: () => demoBackend.getSettings(),
   saveSettings: (settings) => demoBackend.saveSettings(settings),
+  brokenRules: () => demoBackend.brokenRules(),
   setAutostart: (enabled) => demoBackend.setAutostart(enabled),
   autostartEnabled: () => demoBackend.autostartEnabled(),
   listRemote: (account, path) => demoBackend.listRemote(account, path),
