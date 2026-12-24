@@ -1790,6 +1790,77 @@ async fn arquivo_de_nome_invalido_que_falha_poe_a_pasta_em_espera() {
     c.encerrar().await;
 }
 
+/// O rclone conta o erro de uma pasta que não abre, mas termina com sucesso: a
+/// pasta não está em dia, e o resto do backup segue.
+#[cfg(unix)]
+#[tokio::test]
+async fn pasta_da_origem_que_nao_abre_nao_fica_em_dia() {
+    use std::os::unix::fs::PermissionsExt;
+    let modo = |caminho: PathBuf, bits: u32| {
+        fs::set_permissions(caminho, fs::Permissions::from_mode(bits)).unwrap()
+    };
+    for (arquivo, automaticas) in [(false, true), (false, false), (true, true), (true, false)] {
+        let Some(c) = Cena::nova("parcial", &Modo::ParaNuvem).await else {
+            return;
+        };
+        for nome in ["s.txt", "pasta/x", "q/outra/y", "ok.txt"] {
+            escrever_em(&c.local, nome, b"novo conteudo", 50);
+            escrever_em(&c.nuvem, nome, b"velho", 90);
+        }
+        modo(c.local.join("pasta"), 0);
+        modo(c.local.join("q/outra"), 0);
+        // Como root tudo abre: o teste não se aplica.
+        if fs::read_dir(c.local.join("pasta")).is_ok() {
+            c.encerrar().await;
+            return;
+        }
+        if arquivo {
+            modo(c.local.join("s.txt"), 0);
+        }
+        for i in 0..5 {
+            escrever_em(&c.local, &format!("n{i}"), b"n", 50);
+            vencer_esperas(&c);
+            if automaticas {
+                automatica(&c.state).await;
+            } else {
+                c.rodar().await.unwrap();
+            }
+            assert!(c.nuvem.join(format!("n{i}")).exists(), "parou o resto");
+            let (texto, codigo) = c.erro().await;
+            let texto = texto.expect("ficou em dia");
+            assert_eq!(texto.contains("“s.txt”"), arquivo, "{i}: {texto}");
+            if i > 0 {
+                assert_eq!(codigo.as_deref(), Some("origem_parcial"), "{texto}");
+                let uma = texto.contains("“pasta”") || texto.contains("“q/outra”");
+                assert!(uma, "{texto}");
+            }
+            if i > 1 {
+                assert!(texto.contains("“pasta”, “q/outra”"), "{texto}");
+            }
+        }
+        let atividade = c.state.activity.lock().await.clone();
+        let em_dia = atividade.iter().any(|a| a.detail.contains("em dia"));
+        assert!(!em_dia, "{atividade:?}");
+        let avisos = atividade
+            .iter()
+            .filter(|a| a.detail.contains("“pasta”") || a.detail.contains("“q/outra”"));
+        // Uma com a primeira pasta vista, outra com as duas.
+        assert!(avisos.count() <= 2, "{atividade:?}");
+        assert_eq!(fs::read(c.nuvem.join("pasta/x")).unwrap(), b"velho");
+
+        for nome in ["pasta", "q/outra"] {
+            modo(c.local.join(nome), 0o755);
+        }
+        modo(c.local.join("s.txt"), 0o644);
+        vencer_esperas(&c);
+        automatica(&c.state).await;
+        assert_eq!(c.erro().await, (None, None));
+        assert!(!c.tem_marca());
+        assert_eq!(arvore(&c.nuvem), arvore(&c.local));
+        c.encerrar().await;
+    }
+}
+
 /// Uma rodada automática, com o que o agendador faz quando ela não começa.
 async fn automatica(state: &AppState) {
     if let Err(erro) = start_profile_auto(state, "p").await {

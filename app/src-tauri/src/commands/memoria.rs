@@ -20,6 +20,10 @@ pub(super) struct Memoria {
     pub pasta: Option<Falha>,
     /// Os que ficaram fora da rodada em curso.
     pub fora: Vec<String>,
+    /// A última rodada não leu a origem toda (ver `origem`), e as pastas que não
+    /// abriram, até onde se sabe.
+    pub parcial: bool,
+    pub fechadas: Vec<String>,
     /// A última rodada anotada, pela lixeira dela, e o aviso que ela deixou:
     /// `(texto, código)`.
     pub rodada: String,

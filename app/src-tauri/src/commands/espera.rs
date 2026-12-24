@@ -14,6 +14,7 @@ use super::backup::Copia;
 use super::{
     links,
     memoria::{self, Memoria},
+    origem,
 };
 use crate::{error::AppError, models::now_ms, monitor::texto};
 use serde::{Deserialize, Serialize};
@@ -223,16 +224,17 @@ pub(super) fn de_fora(dados: &Path, id: &str, origem: Option<&Path>, manual: boo
     })
 }
 
+/// Como a rodada terminou.
+pub(super) enum Fim<'a> {
+    Limpo,
+    /// Com sucesso, mas sem ler a origem toda. Traz o último erro contado.
+    Parcial(&'a str),
+    Erro(&'a str),
+}
+
 /// O que a rodada terminada (e não parada pelo app) diz das esperas. Uma vez por
 /// rodada, que é reconhecida pela `lixeira` dela.
-pub(super) fn anotar(
-    dados: &Path,
-    id: &str,
-    lixeira: &str,
-    copia: &Copia,
-    erro: Option<&str>,
-    manual: bool,
-) {
+pub(super) fn anotar(dados: &Path, id: &str, lixeira: &str, copia: &Copia, fim: Fim, manual: bool) {
     let agora = now_ms();
     memoria::mudar(dados, id, |memoria| {
         if memoria.rodada == lixeira {
@@ -240,11 +242,39 @@ pub(super) fn anotar(
         }
         memoria.rodada = lixeira.to_string();
         let fora = std::mem::take(&mut memoria.fora);
-        let Some(erro) = erro else {
-            memoria.falhas.retain(|nome, _| fora.contains(nome));
-            memoria.pasta = None;
-            memoria.aviso = aviso(memoria).map(|aviso| (aviso.message, ARQUIVO_FALHOU.into()));
-            return;
+        memoria.parcial = matches!(fim, Fim::Parcial(_));
+        let erro = match fim {
+            Fim::Limpo => {
+                memoria.falhas.retain(|nome, _| fora.contains(nome));
+                memoria.pasta = None;
+                memoria.aviso = aviso(memoria).map(|aviso| (aviso.message, ARQUIVO_FALHOU.into()));
+                return;
+            }
+            Fim::Parcial(erro) if copia.falhas.is_empty() => {
+                // Um arquivo pode não ter sido copiado por estar no que não foi
+                // lido: só sai da espera o que se viu copiar.
+                memoria
+                    .falhas
+                    .retain(|nome, _| fora.contains(nome) || !copia.nomes().contains(nome));
+                memoria.pasta = None;
+                let mut fechadas = memoria.fechadas.clone();
+                if let Some(pasta) = origem::pasta_do_erro(erro) {
+                    if !fechadas.contains(&pasta) {
+                        fechadas.push(pasta);
+                    }
+                }
+                let parte = origem::aviso(&fechadas);
+                let texto = match aviso(memoria) {
+                    Some(arquivos) => crate::idioma::escolhe(
+                        format!("{} Além disso, {parte}.", arquivos.message),
+                        format!("{} Also, {parte}.", arquivos.message),
+                    ),
+                    None => format!("{parte}."),
+                };
+                memoria.aviso = Some((texto, origem::ORIGEM_PARCIAL.into()));
+                return;
+            }
+            Fim::Parcial(erro) | Fim::Erro(erro) => erro,
         };
         let geral = copia.falhas.iter().find(|(_, erro)| e_geral(erro));
         let geral = geral

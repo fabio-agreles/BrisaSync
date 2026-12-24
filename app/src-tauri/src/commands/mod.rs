@@ -7,6 +7,7 @@ mod linhas;
 mod links;
 mod listas;
 mod memoria;
+mod origem;
 mod perfis;
 mod previa;
 mod sincronia;

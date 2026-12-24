@@ -269,22 +269,18 @@ fn varrer(raiz: &Path, filtro: &Filtro, andou: &AtomicU64) -> std::io::Result<Li
     Ok(links)
 }
 
-/// Os links da pasta `raiz` do computador, em caminhos relativos. Erro = a rodada
-/// não pode começar.
-pub(super) async fn procurar(raiz: &str, filters: &[String]) -> AppResult<Links> {
-    let andou = Arc::new(AtomicU64::new(0));
-    let (pasta, filtro, contador) = (PathBuf::from(raiz), Filtro::novo(filters), andou.clone());
-    let mut varredura =
-        std::pin::pin!(fora_do_executor(move || varrer(&pasta, &filtro, &contador)));
+/// Uma varredura de `raiz`, que soma em `andou` a cada pasta lida. Erro = parou de
+/// andar.
+pub(super) async fn enquanto_anda<T: Send + 'static>(
+    raiz: &str,
+    andou: &AtomicU64,
+    varrer: impl FnOnce() -> T + Send + 'static,
+) -> AppResult<T> {
+    let mut varredura = std::pin::pin!(fora_do_executor(varrer));
     let mut antes = 0;
     loop {
         if let Ok(fim) = tokio::time::timeout(PRAZO_SEM_ANDAR, varredura.as_mut()).await {
-            return fim?.map_err(|erro| {
-                AppError::new(crate::idioma::escolhe(
-                    format!("não deu para conferir a pasta que recebe o backup, então ele não começou ({erro}). Confira a permissão dela ou tire-a do backup em Escolher subpastas"),
-                    format!("could not check the folder that receives the backup, so it did not start ({erro}). Check its permission or leave it out in Choose subfolders"),
-                ))
-            });
+            return fim;
         }
         let agora = andou.load(Ordering::Relaxed);
         if agora == antes {
@@ -292,6 +288,20 @@ pub(super) async fn procurar(raiz: &str, filters: &[String]) -> AppResult<Links>
         }
         antes = agora;
     }
+}
+
+/// Os links da pasta `raiz` do computador, em caminhos relativos. Erro = a rodada
+/// não pode começar.
+pub(super) async fn procurar(raiz: &str, filters: &[String]) -> AppResult<Links> {
+    let andou = Arc::new(AtomicU64::new(0));
+    let (pasta, filtro, contador) = (PathBuf::from(raiz), Filtro::novo(filters), andou.clone());
+    let achados = enquanto_anda(raiz, &andou, move || varrer(&pasta, &filtro, &contador)).await?;
+    achados.map_err(|erro| {
+        AppError::new(crate::idioma::escolhe(
+            format!("não deu para conferir a pasta que recebe o backup, então ele não começou ({erro}). Confira a permissão dela ou tire-a do backup em Escolher subpastas"),
+            format!("could not check the folder that receives the backup, so it did not start ({erro}). Check its permission or leave it out in Choose subfolders"),
+        ))
+    })
 }
 
 /// O aviso dos links que ficaram fora de `pasta`. Vazio sem nenhum.

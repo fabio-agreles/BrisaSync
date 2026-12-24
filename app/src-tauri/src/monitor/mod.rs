@@ -773,18 +773,27 @@ async fn concluir_rodada(
         });
     }
 
-    let detail = detalhe_da_rodada(record, success, aviso.as_deref(), &error);
+    let detail = detalhe_da_rodada(record, success, (aviso.as_deref(), novidade), &error);
 
     // Um backup que falha de novo pelo mesmo motivo já está avisado na pasta.
     let moved = Movimento {
         moveu: moved,
+        incompleta: success && aviso.is_some(),
         novidade,
     };
     let silencioso =
         !registrar_na_atividade(state, record, success, moved, &log, &detail, &caminhos).await;
 
     if notify_enabled && !silencioso {
-        notificar(app, record.modo.e_backup(), success, &detail);
+        let titulo = if success && aviso.is_some() {
+            crate::idioma::texto(
+                "BrisaSync — backup incompleto",
+                "BrisaSync — backup incomplete",
+            )
+        } else {
+            titulo_da_notificacao(record.modo.e_backup(), success)
+        };
+        mostrar_notificacao(app, titulo, &detail);
     }
 
     agendar_repeticao(app, state, record, success, &error, auto_retry).await;
@@ -793,6 +802,8 @@ async fn concluir_rodada(
 /// O que torna a rodada digna de uma linha na atividade.
 struct Movimento {
     moveu: bool,
+    /// Terminou bem, mas deixou algo de fora.
+    incompleta: bool,
     /// O erro que ela deixou na pasta não estava lá antes.
     novidade: bool,
 }
@@ -802,7 +813,11 @@ async fn registrar_na_atividade(
     state: &AppState,
     record: &JobRecord,
     success: bool,
-    Movimento { moveu, novidade }: Movimento,
+    Movimento {
+        moveu,
+        incompleta,
+        novidade,
+    }: Movimento,
     log: &str,
     detail: &str,
     caminhos: &(String, String),
@@ -817,7 +832,7 @@ async fn registrar_na_atividade(
     // mostram que o app está acordado. Depois de uma rodada perdida, registra
     // sempre: ela pode ter feito o trabalho que esta encontrou pronto.
     let nada_novo = if success {
-        !moveu && perdida.is_none()
+        !moveu && perdida.is_none() && !(novidade && incompleta)
     } else {
         de_backup.is_some() && !novidade
     };
@@ -835,6 +850,10 @@ async fn registrar_na_atividade(
             (true, false) => (
                 "sync",
                 crate::idioma::texto("Sincronização concluída", "Sync finished"),
+            ),
+            (true, true) if incompleta && novidade => (
+                "error",
+                crate::idioma::texto("Backup incompleto", "Backup incomplete"),
             ),
             (true, true) => (
                 "sync",
@@ -962,9 +981,10 @@ pub(crate) async fn aplicar_se_terminou(state: &AppState, job_id: u64, geracao: 
         if success {
             state.reset_attempts(&record.profile_id).await;
         }
-        let detail = detalhe_da_rodada(&record, success, aviso.as_deref(), &error);
+        let detail = detalhe_da_rodada(&record, success, (aviso.as_deref(), novidade), &error);
         let moved = Movimento {
             moveu: moved,
+            incompleta: success && aviso.is_some(),
             novidade,
         };
         registrar_na_atividade(state, &record, success, moved, &log, &detail, &caminhos).await;
@@ -1164,16 +1184,22 @@ async fn reparar_onedrive(app: &AppHandle, state: &AppState, record: &JobRecord,
 }
 
 /// A linha da atividade e da notificação: "Documentos está em dia · 12 s".
-/// `aviso` = o que um backup não conseguiu copiar.
+/// `aviso` = o que um backup não conseguiu copiar, e se é novidade: repetido a
+/// cada rodada, só a pasta o mostra inteiro.
 fn detalhe_da_rodada(
     record: &JobRecord,
     success: bool,
-    aviso: Option<&str>,
+    (aviso, novidade): (Option<&str>, bool),
     error: &str,
 ) -> String {
     let elapsed = now_ms().saturating_sub(record.started_at) / 1000;
     let nome = &record.profile_name;
-    if let Some(aviso) = aviso {
+    if success && aviso.is_some() && !novidade {
+        crate::idioma::escolhe(
+            format!("{nome}: o que dava para copiar foi copiado. O que ficou de fora está em Pastas"),
+            format!("{nome}: everything that could be copied was copied. What was left out is in Folders"),
+        )
+    } else if let Some(aviso) = aviso {
         format!("{nome}: {aviso}")
     } else if success && elapsed >= 2 {
         crate::idioma::escolhe(
@@ -1198,10 +1224,6 @@ fn detalhe_da_rodada(
     } else {
         format!("{nome}: {error}")
     }
-}
-
-fn notificar(app: &AppHandle, e_backup: bool, success: bool, detail: &str) {
-    mostrar_notificacao(app, titulo_da_notificacao(e_backup, success), detail);
 }
 
 fn titulo_da_notificacao(e_backup: bool, success: bool) -> &'static str {

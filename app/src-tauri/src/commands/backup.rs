@@ -30,9 +30,10 @@
 use super::devolucao::{
     gravar_marca, ler_marca, marcar_que_guardou, resolver_marca, tirar_marca, Marca,
 };
+use super::espera::{self, Fim};
 use super::previa::{erro_do_motor, erro_motor_parou, parar_simulacao, Grupo, Previa};
 use super::sincronia::*;
-use super::{espera, links, memoria, new_id, perfis, provedor_da_conta, snapshot};
+use super::{links, memoria, new_id, origem, perfis, provedor_da_conta, snapshot};
 use crate::{
     error::{AppError, AppResult},
     filtro::Filtro,
@@ -112,6 +113,10 @@ pub(crate) struct Copia {
 }
 
 impl Copia {
+    pub fn nomes(&self) -> &[String] {
+        &self.nomes
+    }
+
     fn anotar_nomes(&mut self, resposta: &Value) {
         let itens = resposta["transferred"].as_array();
         for item in itens.into_iter().flatten() {
@@ -198,6 +203,9 @@ pub(crate) async fn anotar_tarefa(
         }
     }
     let guardou = contagem("renames").unwrap_or(0) > 0;
+    let ultimo_erro = stats
+        .as_ref()
+        .and_then(|stats| Some(stats["lastError"].as_str()?.to_string()));
     let mut copias = state.copias.lock().unwrap_or_else(|e| e.into_inner());
     let copia = copias.entry(record.profile_id.clone()).or_default();
     copia.guardou |= guardou;
@@ -208,10 +216,13 @@ pub(crate) async fn anotar_tarefa(
         copia.anotar_total(&stats);
     }
     if let (true, false, Some(lixeira)) = (terminou, record.parada_pedida, &record.lixeira) {
-        let limpa = status["success"].as_bool() == Some(true) && sem_erro;
-        let erro = (!limpa).then(|| status["error"].as_str().unwrap_or_default());
+        let fim = match status["success"].as_bool() == Some(true) {
+            true if sem_erro => Fim::Limpo,
+            true => Fim::Parcial(ultimo_erro.as_deref().unwrap_or_default()),
+            false => Fim::Erro(status["error"].as_str().unwrap_or_default()),
+        };
         let id = &record.profile_id;
-        espera::anotar(&state.dir, id, lixeira, copia, erro, record.manual);
+        espera::anotar(&state.dir, id, lixeira, copia, fim, record.manual);
     }
     Some(copia.total != Some(0))
 }
@@ -319,6 +330,20 @@ async fn regras_com_links(
     }
     let links = links::procurar(&profile.local_path, filters).await?;
     Ok((links::com_exclusoes(&links.todos, filters), links.avisar))
+}
+
+/// Se a última rodada não leu a origem toda, procura quais pastas não abrem: o
+/// aviso desta diz todas. Sem resposta do disco, ele diz a que o motor disser.
+async fn procurar_fechadas(state: &AppState, profile: &Profile, filters: &[String]) {
+    let parcial = memoria::ler(&state.dir, &profile.id).parcial;
+    let fechadas = if parcial && profile.modo == Modo::ParaNuvem {
+        origem::pastas_fechadas(&profile.local_path, filters).await
+    } else {
+        Ok(Vec::new())
+    };
+    memoria::mudar(&state.dir, &profile.id, |memoria| {
+        memoria.fechadas = fechadas.unwrap_or_default();
+    });
 }
 
 /// Os arquivos que falharam e ficam fora desta rodada (ver `espera`).
@@ -708,6 +733,8 @@ async fn disparar(
     let (com_links, links) =
         enquanto_o_pedido_vale(state, id, pedido, regras_com_links(&profile, &filters)).await??;
     avisar_dos_links(state, &profile, &links).await;
+    let fechadas = procurar_fechadas(state, &profile, &filters);
+    enquanto_o_pedido_vale(state, id, pedido, fechadas).await?;
     let em_espera = arquivos_em_espera(state, &profile, pedido.manual).await?;
     let regras_da_copia = links::com_exclusoes_do_motor(&em_espera, &com_links);
     let (bandwidth, _) = opcoes_da_rodada(state).await;
