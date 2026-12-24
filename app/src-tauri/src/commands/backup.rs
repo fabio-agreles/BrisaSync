@@ -570,19 +570,37 @@ async fn preparar(state: &AppState, id: &str, pedido: Pedido) -> AppResult<Pront
     })
 }
 
+/// A prévia de um backup da nuvem cuja pasta local ainda vai ser criada.
+const PASTA_A_CRIAR: &str = "pasta_a_criar";
+
 /// A pasta do computador existe, e é ela? O backup nunca a cria: ela nasce no
 /// cadastro, e ausente (ou sem o `sinal`) quer dizer disco desconectado.
 async fn conferir_computador(state: &AppState, profile: &Profile, pedido: Pedido) -> AppResult<()> {
     let pasta = PathBuf::from(&profile.local_path);
     let conferir = fora_do_executor(move || pasta_local_disponivel(&pasta, true));
-    tokio::time::timeout(PRAZO_DA_RECONFERENCIA, conferir)
+    let disponivel = tokio::time::timeout(PRAZO_DA_RECONFERENCIA, conferir)
         .await
-        .map_err(|_| erro_pasta_local_sem_resposta(&profile.local_path))???;
+        .map_err(|_| erro_pasta_local_sem_resposta(&profile.local_path))??;
+    // Importada e ainda desativada: a pasta nasce ao ligar (`perfis::editar_pasta`).
+    if disponivel.is_err() && !profile.enabled && perfis::nunca_recebeu(state, profile) {
+        return Err(erro_pasta_a_criar(&profile.local_path));
+    }
+    disponivel?;
     let posto_em = memoria::ler(&state.dir, &profile.id).sinal;
     if sinal::esperado(profile, &posto_em) && !pedido.force_resync {
         sinal::exigir(&profile.local_path, &profile.id).await?;
     }
     Ok(())
+}
+
+fn erro_pasta_a_criar(pasta: &str) -> AppError {
+    AppError::com_codigo(
+        PASTA_A_CRIAR,
+        crate::idioma::escolhe(
+            format!("a pasta {pasta} ainda não existe neste computador. Ela é criada quando você ativar esta pasta."),
+            format!("the folder {pasta} does not exist on this computer yet. It is created when you enable this folder."),
+        ),
+    )
 }
 
 /// Sobreposição que só o provedor decide: `Docs` e `docs` são a mesma pasta no

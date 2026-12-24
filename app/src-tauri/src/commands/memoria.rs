@@ -62,3 +62,15 @@ pub(super) fn mudar<T>(dados: &Path, id: &str, muda: impl FnOnce(&mut Memoria) -
 pub(super) fn esquecer(dados: &Path, id: &str) {
     let _ = std::fs::remove_file(arquivo(dados, id));
 }
+
+/// A configuração da pasta mudou, mas ela continua no mesmo lugar: esquece tudo,
+/// menos que ali já foi posto o arquivo-sinal. Sem isso, um disco desconectado
+/// pareceria uma pasta que ainda não recebeu nada.
+pub(super) fn esquecer_rodadas(dados: &Path, id: &str) {
+    mudar(dados, id, |memoria| {
+        *memoria = Memoria {
+            sinal: std::mem::take(&mut memoria.sinal),
+            ..Memoria::default()
+        };
+    });
+}

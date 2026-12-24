@@ -989,6 +989,13 @@ async fn pasta_importada_roda_no_computador_novo() {
         assert!(!local.exists());
 
         let mut perfil = state.profiles.lock().await[0].clone();
+        // Olhar antes de ligar é natural: a que ainda vai nascer não é um disco
+        // desconectado.
+        if modo == Modo::DaNuvem {
+            let erro = super::previa::prever(&state, &perfil.id).await.unwrap_err();
+            assert_eq!(erro.code.as_deref(), Some("pasta_a_criar"), "{erro}");
+            assert!(!local.exists());
+        }
         perfil.enabled = true;
         let ligada = editar_pasta(&state, perfil, ler()).await.unwrap();
         // Só a que recebe da nuvem: num backup daqui a pasta é a origem.
@@ -1051,6 +1058,21 @@ async fn ligar_so_cria_a_pasta_que_nunca_rodou() {
             pasta.local_path
         );
     }
+    // Mudar outra coisa não faz esquecer que a pasta já recebeu arquivos.
+    let mut editada = interrompida.clone();
+    editada.excluded_folders = vec!["x".into()];
+    let editada = editar_pasta(&state, editada, contas).await.unwrap();
+    assert!(!editada.enabled);
+    editar_pasta(&state, ligar(&editada), contas).await.unwrap();
+    assert!(!Path::new(&editada.local_path).exists());
+    // Noutro lugar, é uma pasta que ainda não recebeu nada.
+    let mut mudada = editada.clone();
+    mudada.enabled = false;
+    mudada.local_path = raiz.join("outro").to_string_lossy().into_owned();
+    let mudada = editar_pasta(&state, mudada, contas).await.unwrap();
+    editar_pasta(&state, ligar(&mudada), contas).await.unwrap();
+    assert!(Path::new(&mudada.local_path).is_dir());
+
     // As mesmas recusas do cadastro, também contra as desativadas.
     assert!(editar_pasta(&state, ligar(&dentro), contas).await.is_err());
     assert!(!Path::new(&dentro.local_path).exists());

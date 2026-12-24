@@ -265,24 +265,26 @@ fn criar_pasta_local(local: &str) -> AppResult<()> {
     })
 }
 
+/// Um backup da nuvem que ainda não gravou nada na pasta do computador: nenhuma
+/// rodada boa, e nenhuma chegou a pôr o `sinal`.
+pub(super) fn nunca_recebeu(state: &AppState, profile: &Profile) -> bool {
+    profile.modo == Modo::DaNuvem
+        && profile.last_sync.is_none()
+        && super::memoria::ler(&state.dir, &profile.id)
+            .sinal
+            .is_empty()
+}
+
 /// A pasta importada de outro computador é cadastrada sem ser criada no disco (ver
 /// `portabilidade`), e a rodada de um backup nunca a cria: ausente, ela é um disco
 /// desconectado (`backup::conferir_computador`). Quem cria, então, é o primeiro
-/// ligar, e só o do backup que grava nela. Se alguma rodada já começou (o
-/// `sinal` foi posto), a pasta existiu e a falta dela é o disco.
+/// ligar, e só o do backup que grava nela (ver `nunca_recebeu`).
 async fn falta_criar_ao_ligar(
     state: &AppState,
     guardada: &Profile,
     nova: &Profile,
 ) -> AppResult<bool> {
-    if guardada.enabled
-        || !nova.enabled
-        || guardada.modo != Modo::DaNuvem
-        || guardada.last_sync.is_some()
-        || !super::memoria::ler(&state.dir, &guardada.id)
-            .sinal
-            .is_empty()
-    {
+    if guardada.enabled || !nova.enabled || !nunca_recebeu(state, guardada) {
         return Ok(false);
     }
     let local = std::path::PathBuf::from(&nova.local_path);
@@ -564,7 +566,11 @@ where
         let falhas = stop_profile_jobs(state, &updated.id).await;
         if mudou {
             super::listas::esquecer_marca(&state.dir, &updated.id);
-            super::memoria::esquecer(&state.dir, &updated.id);
+            if updated.local_path == lugar_antigo {
+                super::memoria::esquecer_rodadas(&state.dir, &updated.id);
+            } else {
+                super::memoria::esquecer(&state.dir, &updated.id);
+            }
         }
         tirar_sinal_antigo(state, &updated, &lugar_antigo).await;
         super::sincronia::avisar_parada_pendente(state, falhas, Some(&updated.id)).await;
