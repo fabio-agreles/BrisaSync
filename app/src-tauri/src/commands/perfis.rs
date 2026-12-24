@@ -79,6 +79,7 @@ fn validar_sem_sobreposicao_em(
     remote_path: &str,
     local_path: &str,
 ) -> AppResult<()> {
+    recusar_dentro_da_lixeira(remote_path)?;
     let local_novo = caminho_normalizado(local_path);
     let sem_diferenciar = nuvem_sem_diferenciar_maiusculas(provedor);
     for outro in profiles {
@@ -99,6 +100,19 @@ fn validar_sem_sobreposicao_em(
         }
     }
     Ok(())
+}
+
+/// A lixeira do app na nuvem não serve de pasta: a limpeza de 30 dias apagaria o
+/// que estivesse nela.
+fn recusar_dentro_da_lixeira(remote_path: &str) -> AppResult<()> {
+    let raiz = remote_path.trim().trim_start_matches('/').split('/').next();
+    if !raiz.is_some_and(|raiz| raiz.eq_ignore_ascii_case(".brisasync-lixeira")) {
+        return Ok(());
+    }
+    Err(AppError::new(crate::idioma::texto(
+        "esta pasta da nuvem é a lixeira do BrisaSync, que apaga sozinha o que tem mais de 30 dias. Escolha outra.",
+        "this cloud folder is the BrisaSync trash, which deletes anything older than 30 days on its own. Choose another one.",
+    )))
 }
 
 /// Validações de uma edição que não dependem das outras pastas: caminho local
@@ -502,6 +516,7 @@ pub async fn delete_profile(
     let falhas = stop_profile_jobs(&state, &id).await;
     super::descartar_guarda(&state.dir, &id);
     super::listas::esquecer_marca(&state.dir, &id);
+    super::memoria::esquecer(&state.dir, &id);
     super::sincronia::avisar_parada_pendente(&state, falhas, None).await;
     // A lixeira dela (no disco e na nuvem) não some na hora: expira em 30
     // dias pela faxina diária, como a de qualquer pasta. Remover por engano

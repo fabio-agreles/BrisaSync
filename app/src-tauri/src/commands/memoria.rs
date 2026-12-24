@@ -1,0 +1,44 @@
+//! O que o app lembra de uma pasta de backup entre as rodadas, além do cadastro:
+//! `<dados>/backups/<id>.json`. Perder o arquivo só repete um aviso ou uma
+//! tentativa.
+
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Memoria {
+    /// O último aviso de links que ficaram de fora (ver `links`).
+    pub links: String,
+}
+
+fn arquivo(dados: &Path, id: &str) -> PathBuf {
+    dados.join("backups").join(format!("{id}.json"))
+}
+
+pub(super) fn ler(dados: &Path, id: &str) -> Memoria {
+    std::fs::read(arquivo(dados, id))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+/// Muda e grava, se mudou algo.
+pub(super) fn mudar<T>(dados: &Path, id: &str, muda: impl FnOnce(&mut Memoria) -> T) -> T {
+    let antes = ler(dados, id);
+    let mut memoria = ler(dados, id);
+    let resultado = muda(&mut memoria);
+    if memoria != antes {
+        let gravado = std::fs::create_dir_all(dados.join("backups"))
+            .and_then(|()| Ok(serde_json::to_vec(&memoria)?))
+            .and_then(|bytes| crate::state::write_bytes(&arquivo(dados, id), &bytes));
+        if let Err(erro) = gravado {
+            eprintln!("backup: não foi possível gravar a memória da pasta {id}: {erro}");
+        }
+    }
+    resultado
+}
+
+pub(super) fn esquecer(dados: &Path, id: &str) {
+    let _ = std::fs::remove_file(arquivo(dados, id));
+}

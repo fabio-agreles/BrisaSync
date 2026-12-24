@@ -4,10 +4,10 @@
 //! sem nenhum erro ou depois da devolução, que copia da lixeira da rodada o que
 //! falta no destino, sem passar por cima de nada (ver `backup`).
 
-use super::backup::copiar_ate_o_fim;
+use super::backup::{alguns_nomes, copiar_ate_o_fim, erro_destino_vazio, DESTINO_VAZIO};
 use super::previa::{erro_motor_parou, parar_simulacao};
 use super::sincronia::*;
-use super::tipo_na_nuvem;
+use super::{links, tipo_na_nuvem};
 use crate::{
     error::{AppError, AppResult},
     models::{Modo, Profile},
@@ -16,7 +16,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     future::Future,
     io::ErrorKind,
     path::{Path, PathBuf},
@@ -41,6 +41,9 @@ pub(crate) struct Marca {
     /// Grupo da tarefa no motor (ver `grupo_da_rodada`).
     #[serde(default)]
     pub grupo: String,
+    /// A rodada chegou a mandar alguma versão para a lixeira, até onde se viu.
+    #[serde(default)]
+    pub guardou: bool,
 }
 
 impl Marca {
@@ -86,6 +89,19 @@ pub(super) fn tirar_marca(dados: &Path, id: &str, lixeira: &str) {
     if let Ok(Some(marca)) = ler_marca(dados, id) {
         if marca.lixeira == lixeira {
             apagar_marca(dados, id);
+        }
+    }
+}
+
+/// Anota que a rodada da `lixeira` já tirou algo do destino: se a lixeira sumir
+/// antes da devolução, a pessoa precisa saber.
+pub(super) fn marcar_que_guardou(dados: &Path, id: &str, lixeira: &str) {
+    if let Ok(Some(mut marca)) = ler_marca(dados, id) {
+        if marca.lixeira == lixeira && !marca.guardou {
+            marca.guardou = true;
+            if let Err(erro) = gravar_marca(dados, id, &marca) {
+                eprintln!("backup: não foi possível completar a marca da rodada: {erro}");
+            }
         }
     }
 }
@@ -140,10 +156,148 @@ pub(super) fn dia_pendente(dados: &Path, conta: &str, base: &str, dia: &str) -> 
 
 // --------------------------------------------------------------- devolução ---
 
+/// O que há a devolver, visto antes de copiar.
+struct ADevolver {
+    /// A lixeira da rodada tem alguma coisa.
+    tem: bool,
+    /// O que não pode voltar porque há outra coisa no lugar.
+    ocupados: Vec<String>,
+}
+
+/// Os arquivos em `raiz`, em caminhos relativos com `/`.
+fn arquivos_em(raiz: &Path) -> std::io::Result<Vec<String>> {
+    let mut arquivos = Vec::new();
+    let mut fila = vec![(raiz.to_path_buf(), String::new())];
+    while let Some((pasta, relativo)) = fila.pop() {
+        let entradas = match std::fs::read_dir(&pasta) {
+            Err(erro) if erro.kind() == ErrorKind::NotFound && relativo.is_empty() => break,
+            entradas => entradas?,
+        };
+        for entrada in entradas {
+            let entrada = entrada?;
+            let caminho = format!("{relativo}{}", entrada.file_name().to_string_lossy());
+            if entrada.file_type()?.is_dir() {
+                fila.push((entrada.path(), format!("{caminho}/")));
+            } else {
+                arquivos.push(caminho);
+            }
+        }
+    }
+    arquivos.sort();
+    Ok(arquivos)
+}
+
+/// `relativo` não tem como voltar a `pasta`: no caminho há um link ou um arquivo,
+/// ou no lugar dele há uma pasta ou um link.
+fn ocupado_no_computador(pasta: &Path, relativo: &str) -> bool {
+    let mut atual = pasta.to_path_buf();
+    let partes: Vec<&str> = relativo.split('/').collect();
+    for (i, parte) in partes.iter().enumerate() {
+        atual.push(parte);
+        let Ok(tipo) = std::fs::symlink_metadata(&atual).map(|m| m.file_type()) else {
+            return false;
+        };
+        let ultimo = i + 1 == partes.len();
+        if tipo.is_symlink() || tipo.is_dir() == ultimo {
+            return true;
+        }
+    }
+    false
+}
+
+/// Confere a pasta do computador antes de devolver a ela. Com a lixeira da rodada
+/// cheia e a pasta vazia, o mais provável é um disco desmontado.
+fn conferir_no_computador(marca: &Marca, insistir: bool) -> AppResult<ADevolver> {
+    let pasta = Path::new(&marca.computador);
+    // Ausente, a cópia criaria a pasta no disco do sistema.
+    pasta_local_disponivel(pasta, true)?;
+    let arquivos = arquivos_em(Path::new(&marca.lixeira))?;
+    let vazia = std::fs::read_dir(pasta)?
+        .flatten()
+        .all(|entrada| e_lixo_do_sistema(&entrada.file_name().to_string_lossy()));
+    if vazia && !arquivos.is_empty() && !insistir {
+        return Err(erro_destino_vazio(&marca.computador));
+    }
+    let tem = !arquivos.is_empty();
+    let ocupados = arquivos
+        .into_iter()
+        .filter(|relativo| ocupado_no_computador(pasta, relativo))
+        .collect();
+    Ok(ADevolver { tem, ocupados })
+}
+
+/// Lista `remoto` de `fs`: nome (ou caminho, com `tudo`) e se é pasta. `None` = não
+/// existe.
+async fn listar(
+    state: &AppState,
+    fs: &str,
+    remoto: &str,
+    tudo: bool,
+) -> AppResult<Option<Vec<(String, bool)>>> {
+    let params = json!({
+        "fs": fs,
+        "remote": remoto,
+        "opt": { "recurse": tudo, "filesOnly": tudo, "noModTime": true },
+    });
+    let prazo = Duration::from_secs(if tudo { 600 } else { 60 });
+    let resposta = match state.rclone.call("operations/list", params, prazo).await {
+        Ok(resposta) => resposta,
+        Err(erro) if erro.message.contains("directory not found") => return Ok(None),
+        Err(erro) => return Err(erro),
+    };
+    let campo = if tudo { "Path" } else { "Name" };
+    let itens = resposta["list"].as_array().cloned().unwrap_or_default();
+    Ok(Some(
+        itens
+            .iter()
+            .filter_map(|item| {
+                let nome = item[campo].as_str()?.to_string();
+                Some((nome, item["IsDir"].as_bool().unwrap_or(false)))
+            })
+            .collect(),
+    ))
+}
+
+/// O que não tem como voltar à nuvem porque há uma pasta no lugar de um arquivo,
+/// ou o contrário. Custa uma listagem por pasta: só depois de a cópia falhar.
+async fn ocupados_na_nuvem(state: &AppState, marca: &Marca) -> AppResult<Vec<String>> {
+    let guardados = listar(state, &marca.lixeira, "", true).await?;
+    let mut vistas: HashMap<String, Option<HashMap<String, bool>>> = HashMap::new();
+    let mut ocupados = Vec::new();
+    for (relativo, _) in guardados.unwrap_or_default() {
+        let partes: Vec<&str> = relativo.split('/').collect();
+        for i in 0..partes.len() {
+            let pasta = partes[..i].join("/");
+            if !vistas.contains_key(&pasta) {
+                let itens = listar(state, &marca.nuvem, &pasta, false).await?;
+                vistas.insert(
+                    pasta.clone(),
+                    itens.map(|itens| itens.into_iter().collect()),
+                );
+            }
+            let Some(e_pasta) = vistas[&pasta].as_ref().and_then(|v| v.get(partes[i])) else {
+                break;
+            };
+            if *e_pasta == (i + 1 == partes.len()) {
+                ocupados.push(relativo);
+                break;
+            }
+        }
+    }
+    Ok(ocupados)
+}
+
 /// Copia de volta ao destino o que a rodada da `marca` tirou e não repôs, e tira
-/// a marca. Só com a vez e a pasta reservada. Sem filtros (o que foi tirado
-/// passou por eles) e sem tocar no que já está lá.
-async fn devolver<F, Fut>(state: &AppState, id: &str, marca: &Marca, conferir: F) -> AppResult<()>
+/// a marca. Só com a vez e a pasta reservada. Não usa os filtros da pasta (o que
+/// foi tirado passou por eles), não toca no que já está lá nem passa por links.
+/// `insistir` = a pessoa mandou seguir com a pasta do computador vazia.
+async fn devolver<F, Fut>(
+    state: &AppState,
+    id: &str,
+    marca: &Marca,
+    insistir: bool,
+    conferir: F,
+) -> AppResult<()>
 where
     F: Fn() -> Fut,
     Fut: Future<Output = AppResult<()>>,
@@ -158,51 +312,107 @@ where
             return Err(erro_motor_parou());
         }
     }
-    let existe = if marca.modo == Modo::ParaNuvem {
+    let sobe = marca.modo == Modo::ParaNuvem;
+    let (mut a_devolver, links) = if sobe {
         let (conta, caminho) = marca.lixeira.split_once(':').unwrap_or_default();
-        tipo_na_nuvem(state, &format!("{conta}:"), caminho)
-            .await?
-            .is_some()
+        let lixeira = tipo_na_nuvem(state, &format!("{conta}:"), caminho).await?;
+        let a_devolver = ADevolver {
+            tem: lixeira.is_some(),
+            ocupados: Vec::new(),
+        };
+        (a_devolver, Vec::new())
     } else {
-        let (pasta, lixeira) = (
-            PathBuf::from(&marca.computador),
-            PathBuf::from(&marca.lixeira),
-        );
-        let no_disco = fora_do_executor(move || {
-            // Disco desmontado: a cópia criaria a pasta no do sistema.
-            pasta_local_disponivel(&pasta, true)?;
-            AppResult::Ok(lixeira.try_exists()?)
-        });
-        tokio::time::timeout(PRAZO_DA_RECONFERENCIA, no_disco)
+        let da_marca = marca.clone();
+        let no_disco = fora_do_executor(move || conferir_no_computador(&da_marca, insistir));
+        let a_devolver = tokio::time::timeout(PRAZO_DA_RECONFERENCIA, no_disco)
             .await
-            .map_err(|_| erro_pasta_local_sem_resposta(&marca.computador))???
+            .map_err(|_| erro_pasta_local_sem_resposta(&marca.computador))???;
+        (a_devolver, links::procurar(&marca.computador, &[]).await?)
     };
-    // Sem lixeira da rodada, ela não tirou nada.
-    if existe {
-        let params = json!({
-            "srcFs": marca.lixeira,
-            "dstFs": marca.destino(),
-            "_async": true,
-            "_config": { "IgnoreExisting": true },
-        });
-        let copia = copiar_ate_o_fim(state, id, params, conferir).await?;
-        let voltaram = copia.total.unwrap_or(0);
-        if voltaram > 0 {
-            state
-                .push_activity(
-                    "info",
-                    crate::idioma::texto("Versões devolvidas", "Versions put back"),
-                    &crate::idioma::escolhe(
-                        format!("A última cópia parou no meio. {voltaram} arquivo(s) que ela ainda não tinha trocado voltaram para {}.", marca.destino()),
-                        format!("The last copy stopped midway. {voltaram} file(s) it had not replaced yet were put back in {}.", marca.destino()),
-                    ),
-                    Some(id),
-                )
-                .await;
-        }
+    if a_devolver.tem {
+        let copiar = |ocupados: &[String]| {
+            let regras = links::com_exclusoes(&links, &links::com_exclusoes(ocupados, &[]));
+            let params = json!({
+                "srcFs": marca.lixeira,
+                "dstFs": marca.destino(),
+                "_async": true,
+                "_filter": { "FilterRule": regras },
+                "_config": { "IgnoreExisting": true },
+            });
+            copiar_ate_o_fim(state, id, params, &conferir)
+        };
+        let copia = match copiar(&a_devolver.ocupados).await {
+            Err(erro) if sobe => {
+                conferir().await?;
+                a_devolver.ocupados = ocupados_na_nuvem(state, marca).await?;
+                // Rede, espaço, autorização: a marca fica.
+                if a_devolver.ocupados.is_empty() {
+                    return Err(erro);
+                }
+                copiar(&a_devolver.ocupados).await?
+            }
+            copia => copia?,
+        };
+        contar_devolucao(state, id, marca, copia.total.unwrap_or(0)).await;
+    } else if marca.guardou {
+        avisar_da_lixeira_vazia(state, id, marca).await;
+    }
+    if !a_devolver.ocupados.is_empty() {
+        avisar_dos_ocupados(state, id, marca, &a_devolver.ocupados).await;
     }
     tirar_marca(&state.dir, id, &marca.lixeira);
     Ok(())
+}
+
+async fn contar_devolucao(state: &AppState, id: &str, marca: &Marca, voltaram: u64) {
+    if voltaram == 0 {
+        return;
+    }
+    let destino = marca.destino();
+    state
+        .push_activity(
+            "info",
+            crate::idioma::texto("Versões devolvidas", "Versions put back"),
+            &crate::idioma::escolhe(
+                format!("A última cópia parou no meio. {voltaram} arquivo(s) que ela ainda não tinha trocado voltaram para {destino}."),
+                format!("The last copy stopped midway. {voltaram} file(s) it had not replaced yet were put back in {destino}."),
+            ),
+            Some(id),
+        )
+        .await;
+}
+
+async fn avisar_da_lixeira_vazia(state: &AppState, id: &str, marca: &Marca) {
+    let destino = marca.destino();
+    state
+        .push_activity(
+            "error",
+            crate::idioma::texto("Confira o seu backup", "Check your backup"),
+            &crate::idioma::escolhe(
+                format!("A última cópia para {destino} parou no meio e a lixeira foi esvaziada antes de as versões anteriores voltarem. Alguns arquivos podem faltar lá. O próximo backup repõe os que ainda existem na origem."),
+                format!("The last copy to {destino} stopped midway and the trash was emptied before the previous versions were put back. Some files may be missing there. The next backup restores the ones that still exist at the source."),
+            ),
+            Some(id),
+        )
+        .await;
+}
+
+async fn avisar_dos_ocupados(state: &AppState, id: &str, marca: &Marca, ocupados: &[String]) {
+    let (destino, nomes) = (marca.destino(), alguns_nomes(ocupados));
+    state
+        .push_activity(
+            "error",
+            crate::idioma::texto(
+                "Versões guardadas na lixeira",
+                "Versions kept in the trash",
+            ),
+            &crate::idioma::escolhe(
+                format!("Não voltaram para {destino} porque já há outra coisa no lugar (uma pasta, um arquivo ou um link): {nomes}. As versões anteriores ficam na lixeira por 30 dias."),
+                format!("Not put back in {destino} because something else is in their place (a folder, a file or a link): {nomes}. The previous versions stay in the trash for 30 days."),
+            ),
+            Some(id),
+        )
+        .await;
 }
 
 fn erro_marca_ilegivel(erro: &std::io::Error) -> AppError {
@@ -220,6 +430,7 @@ fn erro_marca_ilegivel(erro: &std::io::Error) -> AppError {
 pub(super) async fn resolver_marca<F, Fut>(
     state: &AppState,
     profile: &Profile,
+    insistir: bool,
     conferir: F,
 ) -> AppResult<bool>
 where
@@ -230,7 +441,7 @@ where
     let Some(marca) = ler_marca(&state.dir, id).map_err(|e| erro_marca_ilegivel(&e))? else {
         return Ok(false);
     };
-    let Err(erro) = devolver(state, id, &marca, &conferir).await else {
+    let Err(erro) = devolver(state, id, &marca, insistir, &conferir).await else {
         return Ok(true);
     };
     // Pausa, pasta desativada, cancelamento: não é a devolução que falhou.
@@ -242,6 +453,9 @@ where
         avisar_que_ficou_na_lixeira(state, id, Some(marca.destino()), &erro).await;
         tirar_marca(&state.dir, id, &marca.lixeira);
         return Ok(true);
+    }
+    if erro.code.as_deref() == Some(DESTINO_VAZIO) {
+        return Err(erro);
     }
     let destino = marca.destino();
     Err(AppError::com_codigo(
@@ -321,7 +535,7 @@ pub(crate) async fn devolver_em_segundo_plano(state: &AppState) -> bool {
         }
         // Uma rodada pode ter passado na frente e trocado a marca.
         let resultado = if ler_marca(&state.dir, &id).ok().flatten().as_ref() == Some(&marca) {
-            devolver(state, &id, &marca, conferir).await
+            devolver(state, &id, &marca, false, conferir).await
         } else {
             Ok(())
         };
@@ -379,7 +593,7 @@ pub(super) async fn devolver_ou_avisar(state: &AppState, id: &str) {
         };
         // Relida com a pasta reservada: uma rodada pode ter terminado limpa.
         let feito = match ler_marca(&state.dir, id) {
-            Ok(Some(marca)) => devolver(state, id, &marca, conferir).await,
+            Ok(Some(marca)) => devolver(state, id, &marca, false, conferir).await,
             Ok(None) => Ok(()),
             Err(erro) => Err(erro_marca_ilegivel(&erro)),
         };
@@ -409,6 +623,7 @@ mod tests {
             computador: "/x".into(),
             lixeira: "A:.brisasync-lixeira/p/2026-12-23/r2".into(),
             grupo: String::new(),
+            guardou: false,
         };
         gravar_marca(&dados, "p", &marca).unwrap();
         tirar_marca(&dados, "p", "A:.brisasync-lixeira/p/2026-12-23/r1");

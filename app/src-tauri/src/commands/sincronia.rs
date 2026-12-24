@@ -164,7 +164,7 @@ fn pasta_local_tem_arquivo(dir: &Path, relativo: &str, filtro: &Filtro) -> bool 
 
 /// Arquivos que o sistema ou o editor criam sozinhos: não são conteúdo do
 /// usuário, então uma pasta só com eles continua “vazia” para a trava de segurança.
-fn e_lixo_do_sistema(nome: &str) -> bool {
+pub(super) fn e_lixo_do_sistema(nome: &str) -> bool {
     // Sem diferenciar maiúsculas: no Windows aparece `Desktop.ini`, `THUMBS.DB` etc.
     [".DS_Store", "desktop.ini", "Thumbs.db", ".brisasync_check"]
         .iter()

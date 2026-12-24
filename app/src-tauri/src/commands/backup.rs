@@ -18,10 +18,12 @@
 //! interrupção e a devolução. Um motor morto pode deixar um `.partial` no
 //! destino, que o app não apaga.
 
-use super::devolucao::{gravar_marca, ler_marca, resolver_marca, tirar_marca, Marca};
+use super::devolucao::{
+    gravar_marca, ler_marca, marcar_que_guardou, resolver_marca, tirar_marca, Marca,
+};
 use super::previa::{erro_do_motor, erro_motor_parou, parar_simulacao, Grupo, Previa};
 use super::sincronia::*;
-use super::{new_id, perfis, provedor_da_conta, snapshot};
+use super::{links, memoria, new_id, perfis, provedor_da_conta, snapshot};
 use crate::{
     error::{AppError, AppResult},
     filtro::Filtro,
@@ -46,6 +48,8 @@ const LIMITE_DE_NOMES: usize = 80;
 /// Falhas seguidas ao consultar a tarefa antes de desistir dela.
 const FALHAS_TOLERADAS: u32 = 5;
 const PRAZO_DA_CONSULTA: Duration = Duration::from_secs(5);
+/// Conferência dos dois lados com a vez nas mãos, depois de uma devolução.
+const PRAZO_DOS_LADOS_NA_VEZ: Duration = Duration::from_secs(60);
 
 /// Começo do nome da pasta de cada rodada na lixeira.
 const RODADA: &str = ".brisasync-rodada-";
@@ -87,6 +91,8 @@ pub(crate) struct Copia {
     pub total: Option<u64>,
     /// `None` = não deu para saber.
     bytes: Option<u64>,
+    /// A lixeira da rodada já recebeu alguma versão.
+    guardou: bool,
 }
 
 impl Copia {
@@ -119,14 +125,9 @@ impl Copia {
     }
 }
 
-/// Lê o andamento do `grupo`: os nomes e, no fim, o total. Devolve os erros que
-/// o rclone contou. Sem a trava das cópias: são chamadas ao motor.
-async fn ler_grupo(
-    state: &AppState,
-    geracao: u64,
-    grupo: &str,
-    terminou: bool,
-) -> (Option<Value>, Option<Value>) {
+/// Lê o andamento do `grupo`: os nomes e as contagens. Sem a trava das cópias:
+/// são chamadas ao motor.
+async fn ler_grupo(state: &AppState, geracao: u64, grupo: &str) -> (Option<Value>, Option<Value>) {
     let ler = |metodo: &'static str| async move {
         let params = json!({ "group": grupo });
         let resposta = state
@@ -135,13 +136,7 @@ async fn ler_grupo(
             .await;
         resposta.ok()
     };
-    let nomes = ler("core/transferred").await;
-    let total = if terminou {
-        ler("core/stats").await
-    } else {
-        None
-    };
-    (nomes, total)
+    (ler("core/transferred").await, ler("core/stats").await)
 }
 
 /// Chamada a cada leitura da tarefa, pelo monitor ou por quem a parou. `None` =
@@ -160,21 +155,32 @@ pub(crate) async fn anotar_tarefa(
     }
     let terminou = status["finished"].as_bool() == Some(true);
     let grupo = status["group"].as_str().unwrap_or_default();
-    let (nomes, stats) = ler_grupo(state, geracao, grupo, terminou).await;
-    let sem_erro = stats
-        .as_ref()
-        .is_none_or(|stats| stats["errors"].as_u64().unwrap_or(0) == 0);
-    if terminou && status["success"].as_bool() == Some(true) && sem_erro {
-        if let Some(lixeira) = &record.lixeira {
+    let (nomes, stats) = ler_grupo(state, geracao, grupo).await;
+    let contagem = |campo: &str| stats.as_ref().and_then(|stats| stats[campo].as_u64());
+    let sem_erro = contagem("errors").unwrap_or(0) == 0;
+    if let Some(lixeira) = &record.lixeira {
+        if terminou && status["success"].as_bool() == Some(true) && sem_erro {
             tirar_marca(&state.dir, &record.profile_id, lixeira);
+        } else if contagem("renames").unwrap_or(0) > 0 {
+            let ja_anotou = state
+                .copias
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&record.profile_id)
+                .is_some_and(|copia| copia.guardou);
+            if !ja_anotou {
+                marcar_que_guardou(&state.dir, &record.profile_id, lixeira);
+            }
         }
     }
+    let guardou = contagem("renames").unwrap_or(0) > 0;
     let mut copias = state.copias.lock().unwrap_or_else(|e| e.into_inner());
     let copia = copias.entry(record.profile_id).or_default();
+    copia.guardou |= guardou;
     if let Some(nomes) = nomes {
         copia.anotar_nomes(&nomes);
     }
-    if let Some(stats) = stats {
+    if let Some(stats) = stats.filter(|_| terminou) {
         copia.anotar_total(&stats);
     }
     Some(copia.total != Some(0))
@@ -240,6 +246,59 @@ pub(crate) fn parametros(profile: &Profile, filters: &[String], lixeira: &str) -
     })
 }
 
+/// Os primeiros `nomes`, e quantos faltam.
+pub(super) fn alguns_nomes(nomes: &[String]) -> String {
+    const MOSTRAR: usize = 3;
+    let lista: Vec<String> = nomes
+        .iter()
+        .take(MOSTRAR)
+        .map(|nome| format!("“{nome}”"))
+        .collect();
+    let lista = lista.join(", ");
+    match nomes.len().saturating_sub(MOSTRAR) {
+        0 => lista,
+        mais => crate::idioma::escolhe(
+            format!("{lista} e mais {mais}"),
+            format!("{lista} and {mais} more"),
+        ),
+    }
+}
+
+/// As regras da cópia: antes das da pasta, as que tiram dela os links do destino,
+/// se ele fica no computador. Devolve também os links.
+async fn regras_com_links(
+    profile: &Profile,
+    filters: &[String],
+) -> AppResult<(Vec<String>, Vec<String>)> {
+    if profile.modo == Modo::ParaNuvem {
+        return Ok((filters.to_vec(), Vec::new()));
+    }
+    let links = links::procurar(&profile.local_path, filters).await?;
+    Ok((links::com_exclusoes(&links, filters), links))
+}
+
+/// Conta na atividade quantos links ficaram de fora, só quando eles mudam.
+async fn avisar_dos_links(state: &AppState, profile: &Profile, links: &[String]) {
+    let aviso = links::aviso(&profile.local_path, links);
+    let (dados, id, novo) = (state.dir.clone(), profile.id.clone(), aviso.clone());
+    let mudou = fora_do_executor(move || {
+        memoria::mudar(&dados, &id, |memoria| {
+            std::mem::replace(&mut memoria.links, novo.clone()) != novo
+        })
+    })
+    .await;
+    if mudou.unwrap_or(false) && !aviso.is_empty() {
+        state
+            .push_activity(
+                "info",
+                crate::idioma::texto("Links fora do backup", "Links left out of the backup"),
+                &aviso,
+                Some(&profile.id),
+            )
+            .await;
+    }
+}
+
 /// Uma cópia que não é rodada (prévia ou devolução), do pedido ao fim. Só com a
 /// vez. `conferir` é consultada o tempo todo: no primeiro erro dela a tarefa é
 /// parada.
@@ -283,10 +342,10 @@ where
             Ok(status) => {
                 falhas = 0;
                 let terminou = status["finished"].as_bool() == Some(true);
-                let (nomes, stats) = ler_grupo(state, geracao, &grupo, terminou).await;
+                let (nomes, stats) = ler_grupo(state, geracao, &grupo).await;
                 copia.anotar_nomes(&nomes.unwrap_or_default());
-                copia.anotar_total(&stats.unwrap_or_default());
                 if terminou {
+                    copia.anotar_total(&stats.unwrap_or_default());
                     break Ok(status);
                 }
             }
@@ -478,7 +537,7 @@ fn erro_origem_vazia(sobe: bool) -> AppError {
     AppError::com_codigo(ORIGEM_VAZIA, mensagem)
 }
 
-fn erro_destino_vazio(pasta: &str) -> AppError {
+pub(super) fn erro_destino_vazio(pasta: &str) -> AppError {
     AppError::com_codigo(
         DESTINO_VAZIO,
         crate::idioma::escolhe(
@@ -509,7 +568,7 @@ async fn disparar(
     reiniciar_se_o_proxy_mudou(state).await;
     state.rclone.ensure().await?;
     let conferir = || conferir_espera(state, id, pedido);
-    let devolveu = resolver_marca(state, &pronta.profile, conferir).await?;
+    let devolveu = resolver_marca(state, &pronta.profile, pedido.force_resync, conferir).await?;
     let Pronta {
         profile,
         regras,
@@ -529,20 +588,28 @@ async fn disparar(
                 .map_err(|_| erro_pasta_local_sem_resposta(&profile.local_path))??;
                 AppResult::Ok(agora == antes || !agora)
             }
-            _ => conferir_lados(state, &profile, &filters, pedido.force_resync)
-                .await
-                .map(|_| true),
+            _ => {
+                let lados = conferir_lados(state, &profile, &filters, pedido.force_resync);
+                tokio::time::timeout(PRAZO_DOS_LADOS_NA_VEZ, lados)
+                    .await
+                    .map_err(|_| erro_pasta_local_sem_resposta(&profile.local_path))?
+                    .map(|_| true)
+            }
         }
     };
     if !enquanto_o_pedido_vale(state, id, pedido, na_vez).await?? {
         return Ok(None);
     }
+    // Por último: um link novo que ela não veja passaria.
+    let (com_links, links) =
+        enquanto_o_pedido_vale(state, id, pedido, regras_com_links(&profile, &filters)).await??;
+    avisar_dos_links(state, &profile, &links).await;
     let (bandwidth, _) = opcoes_da_rodada(state).await;
     aplicar_bwlimit(state, &bandwidth).await;
 
     let lixeira = lixeira_da_rodada(&state.dir, &profile);
     let grupo = grupo_da_rodada(&profile.id, now_ms());
-    let mut params = parametros(&profile, &filters, &lixeira);
+    let mut params = parametros(&profile, &com_links, &lixeira);
     params["_group"] = json!(grupo);
     let marca = Marca {
         modo: profile.modo.clone(),
@@ -550,6 +617,7 @@ async fn disparar(
         computador: profile.local_path.clone(),
         lixeira: lixeira.clone(),
         grupo: grupo.clone(),
+        guardou: false,
     };
 
     // Da última conferência ao registro da tarefa, ninguém grava a pasta nem
@@ -649,7 +717,14 @@ pub(super) async fn prever(state: &AppState, id: &str, pedido: Pedido) -> AppRes
     state.rclone.ensure().await?;
     let profile = &pronta.profile;
     let lixeira = lixeira_da_rodada(&state.dir, profile);
-    let mut params = parametros(profile, &pronta.filters, &lixeira);
+    let regras = enquanto_o_pedido_vale(
+        state,
+        id,
+        pedido,
+        regras_com_links(profile, &pronta.filters),
+    );
+    let (regras, _) = regras.await??;
+    let mut params = parametros(profile, &regras, &lixeira);
     params["_config"]["DryRun"] = json!(true);
     let copia = copiar_ate_o_fim(state, id, params, || async {
         conferir_espera(state, id, pedido).await?;

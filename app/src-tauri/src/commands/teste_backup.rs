@@ -2,7 +2,7 @@
 //! nada some nem é trocado no destino sem estar na lixeira ou voltar dela, e
 //! nada é escrito na origem.
 
-use super::backup::ORIGEM_VAZIA;
+use super::backup::{DESTINO_VAZIO, ORIGEM_VAZIA};
 use super::devolucao::{devolver_em_segundo_plano, devolver_ou_avisar, ler_marca};
 use super::files::{
     esvaziar_lixeira_da_nuvem, esvaziar_lixeira_local, separar_lixeira_local, varrer_lixeira,
@@ -533,6 +533,9 @@ fn mudados(c: &Cena, quantos: usize) -> Arvore {
         escrever_em(c.origem(), &format!("g{i:02}.bin"), &vec![b'N'; MB], 50);
         escrever_em(c.destino(), &format!("g{i:02}.bin"), &vec![b'V'; MB], 90);
     }
+    // O destino nunca fica vazio: vazio é disco desconectado.
+    escrever_em(c.origem(), "fica.txt", b"fica", 90);
+    escrever_em(c.destino(), "fica.txt", b"fica", 90);
     arvore(c.destino())
 }
 
@@ -655,6 +658,8 @@ async fn origem_alterada_durante_a_copia_devolve_a_antiga() {
         };
         escrever_em(c.origem(), "muda.bin", &vec![b'N'; 6 * MB], 50);
         escrever_em(c.destino(), "muda.bin", &vec![b'V'; 6 * MB], 90);
+        escrever_em(c.origem(), "fica.txt", b"fica", 90);
+        escrever_em(c.destino(), "fica.txt", b"fica", 90);
         c.lento("3M").await;
         start_profile(&c.state, "p", false).await.unwrap();
         tokio::time::sleep(Duration::from_millis(800)).await;
@@ -696,7 +701,7 @@ async fn devolucao_nao_passa_por_cima_do_que_ja_esta_la() {
         assert!(devolver_em_segundo_plano(&c.state).await);
         let agora = arvore(c.destino());
         assert_eq!(agora[&falta], b"feito agora");
-        assert_eq!(agora.len(), 12);
+        assert_eq!(agora.len(), 13);
         c.encerrar().await;
     }
 }
@@ -829,7 +834,7 @@ async fn destino_trocado_recebe_de_volta_ou_avisa() {
         }
         c.rodar().await.unwrap();
         assert!(!c.tem_marca());
-        assert_eq!(walk(&novo).len(), 12);
+        assert_eq!(walk(&novo).len(), 13);
         if existe {
             conferir_volta(&c, &antes);
         } else {
@@ -1090,6 +1095,273 @@ async fn motor_orfao_sai_antes_da_devolucao() {
         assert_eq!(arvore(c.destino())["g.bin"], b"editado agora");
         assert!(programa.is_err(), "o motor antigo seguia vivo");
         reaberto.rclone.stop().await;
+        c.encerrar().await;
+    }
+}
+
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+
+/// O motor não vê um link do destino ao listar e grava através dele, sem lixeira.
+/// Todo link fica fora da rodada, com o que há debaixo dele.
+#[cfg(unix)]
+#[tokio::test]
+async fn link_no_destino_fica_fora_da_rodada() {
+    let Some(c) = Cena::nova("link", &Modo::DaNuvem).await else {
+        return;
+    };
+    let fora = c.raiz.join("fora");
+    escrever_em(&fora, "f.txt", b"unico da pessoa", 300);
+    escrever_em(&fora, "alvo.txt", b"unico tambem", 300);
+    // Um leva à própria origem.
+    escrever_em(&c.nuvem, "b/f.txt", b"b da origem", 300);
+    let pastas = [
+        "sub",
+        "x/y/fundo",
+        "a{b}*[c]? é 🌊",
+        "fim ",
+        "}} {{",
+        "\u{ff1a}",
+    ];
+    for nome in pastas {
+        let link = c.local.join(nome);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        symlink(&fora, &link).unwrap();
+        escrever_em(&c.nuvem, &format!("{nome}/f.txt"), b"novo", 50);
+    }
+    symlink(c.nuvem.join("b"), c.local.join("volta")).unwrap();
+    escrever_em(&c.nuvem, "volta/f.txt", b"novo", 50);
+    symlink(fora.join("alvo.txt"), c.local.join("arq.txt")).unwrap();
+    escrever_em(&c.nuvem, "arq.txt", b"novo", 50);
+    symlink(c.raiz.join("sumiu"), c.local.join("quebrado")).unwrap();
+    escrever_em(&c.nuvem, "quebrado", b"novo", 50);
+    // Parecidos com os links, mas comuns.
+    for nome in [
+        "subir/f.txt",
+        "x/sub/f.txt",
+        "arq.txt.bak",
+        "axbyyc é/f.txt",
+    ] {
+        escrever_em(&c.nuvem, nome, b"comum", 50);
+    }
+    // Nome que não é texto válido.
+    use std::os::unix::ffi::OsStrExt;
+    let invalido = std::ffi::OsStr::from_bytes(b"inv\xff\xfe");
+    symlink(&fora, c.local.join(invalido)).unwrap();
+    fs::create_dir(c.nuvem.join(invalido)).unwrap();
+    fs::write(c.nuvem.join(invalido).join("f.txt"), b"novo").unwrap();
+    let (origem, de_fora) = (arvore(&c.nuvem), arvore(&fora));
+    let previa = prever(&c.state, "p").await.unwrap();
+    assert_eq!(previa.baixar.quantos, 5, "{:?}", previa.baixar.nomes);
+    for rodada in 0..2 {
+        c.rodar().await.unwrap();
+        assert_eq!(c.erro().await, (None, None));
+        assert_eq!(arvore(&fora), de_fora, "gravou através do link");
+        assert_eq!(arvore(&c.nuvem), origem, "gravou na origem");
+        for nome in pastas.iter().chain(&["volta", "arq.txt", "quebrado"]) {
+            let tipo = fs::symlink_metadata(c.local.join(nome)).unwrap();
+            assert!(tipo.is_symlink(), "{nome} deixou de ser link");
+        }
+        for nome in [
+            "subir/f.txt",
+            "x/sub/f.txt",
+            "arq.txt.bak",
+            "axbyyc é/f.txt",
+        ] {
+            assert_eq!(fs::read(c.local.join(nome)).unwrap(), b"comum");
+        }
+        // Avisa uma vez só.
+        let atividade = c.state.activity.lock().await.clone();
+        let avisos: Vec<_> = atividade
+            .iter()
+            .filter(|e| e.detail.contains("10 link"))
+            .collect();
+        assert_eq!(avisos.len(), 1, "rodada {rodada}: {atividade:?}");
+        assert_eq!(avisos[0].profile.as_deref(), Some("p"));
+    }
+    c.encerrar().await;
+}
+
+/// O que a pessoa excluiu da pasta não é varrido, nem conta como link de fora.
+#[cfg(unix)]
+#[tokio::test]
+async fn link_excluido_pela_pessoa_nao_vira_aviso() {
+    let Some(c) = Cena::nova("linkexc", &Modo::DaNuvem).await else {
+        return;
+    };
+    c.state.profiles.lock().await[0].excluded_folders = vec!["Fora".into()];
+    fs::create_dir(c.local.join("Fora")).unwrap();
+    symlink(&c.raiz, c.local.join("Fora/link")).unwrap();
+    escrever_em(&c.nuvem, "a.txt", b"a", 50);
+    c.rodar().await.unwrap();
+    let atividade = c.state.activity.lock().await.clone();
+    assert!(atividade.iter().all(|e| !e.detail.contains("link(s)")));
+    c.encerrar().await;
+}
+
+/// Entre a parada e a devolução a pasta virou um link: nada passa por ele.
+#[cfg(unix)]
+#[tokio::test]
+async fn devolucao_nao_grava_atraves_de_link() {
+    let Some(c) = Cena::nova("linkdev", &Modo::DaNuvem).await else {
+        return;
+    };
+    for i in 0..12 {
+        escrever_em(&c.nuvem, &format!("s/g{i:02}"), &vec![b'N'; MB], 50);
+        escrever_em(&c.local, &format!("s/g{i:02}"), &vec![b'V'; MB], 90);
+    }
+    escrever_em(&c.local, "fica.txt", b"fica", 90);
+    c.comecar_devagar().await;
+    stop_profile_jobs(&c.state, "p").await;
+    let fora = c.raiz.join("fora");
+    fs::rename(c.local.join("s"), c.raiz.join("s-antiga")).unwrap();
+    fs::create_dir(&fora).unwrap();
+    symlink(&fora, c.local.join("s")).unwrap();
+    assert!(devolver_em_segundo_plano(&c.state).await);
+    assert!(walk(&fora).is_empty(), "gravou através do link");
+    assert!(!c.tem_marca());
+    let aviso = c.state.activity.lock().await[0].clone();
+    assert!(aviso.detail.contains("s/g"), "{aviso:?}");
+    assert!(aviso.detail.contains("lixeira"), "{aviso:?}");
+    c.encerrar().await;
+}
+
+/// Disco desmontado com devolução pendente: o ponto de montagem vazio não recebe
+/// nada, e a marca espera o disco. "Mesmo assim" libera.
+#[tokio::test]
+async fn devolucao_nao_vai_para_o_ponto_de_montagem_vazio() {
+    let Some(c) = Cena::nova("ponto", &Modo::DaNuvem).await else {
+        return;
+    };
+    let antes = doze_mudados(&c).await;
+    c.comecar_devagar().await;
+    stop_profile_jobs(&c.state, "p").await;
+    let disco = c.raiz.join("disco");
+    fs::rename(&c.local, &disco).unwrap();
+    fs::create_dir(&c.local).unwrap();
+    devolver_em_segundo_plano(&c.state).await;
+    let erro = c.rodar().await.unwrap_err();
+    assert_eq!(erro.code.as_deref(), Some(DESTINO_VAZIO), "{erro}");
+    assert!(c.tem_marca() && walk(&c.local).is_empty());
+    // O disco voltou.
+    fs::remove_dir(&c.local).unwrap();
+    fs::rename(&disco, &c.local).unwrap();
+    c.rodar().await.unwrap();
+    assert!(!c.tem_marca());
+    conferir_volta(&c, &antes);
+    c.encerrar().await;
+
+    let Some(c) = Cena::nova("mesmo", &Modo::DaNuvem).await else {
+        return;
+    };
+    doze_mudados(&c).await;
+    c.comecar_devagar().await;
+    stop_profile_jobs(&c.state, "p").await;
+    fs::rename(&c.local, c.raiz.join("disco")).unwrap();
+    fs::create_dir(&c.local).unwrap();
+    start_profile(&c.state, "p", true).await.unwrap();
+    c.concluir().await;
+    assert!(!c.tem_marca());
+    assert_eq!(arvore(&c.local), arvore(&c.nuvem));
+    c.encerrar().await;
+}
+
+/// No lugar de um arquivo que falta há uma pasta, e o contrário: o resto volta, a
+/// pessoa sabe quais ficaram na lixeira e o backup segue.
+#[tokio::test]
+async fn lugar_ocupado_por_outro_tipo_nao_trava_o_backup() {
+    for modo in &MODOS {
+        let Some(c) = Cena::nova("ocupado", modo).await else {
+            return;
+        };
+        for i in 0..12 {
+            let nome = format!("d{}/g{i:02}", i % 4);
+            escrever_em(c.origem(), &nome, &vec![b'N'; MB], 50);
+            escrever_em(c.destino(), &nome, &vec![b'V'; MB], 90);
+        }
+        escrever_em(c.destino(), "fica.txt", b"fica", 90);
+        let antes = arvore(c.destino());
+        c.comecar_devagar_com(12).await;
+        stop_profile_jobs(&c.state, "p").await;
+        let faltam: Vec<_> = antes
+            .keys()
+            .filter(|nome| !c.destino().join(nome).exists())
+            .cloned()
+            .collect();
+        // Um arquivo que virou pasta, e uma pasta que virou arquivo.
+        let virou_pasta = faltam[0].clone();
+        escrever_em(c.destino(), &format!("{virou_pasta}/dentro"), b"dela", 5);
+        let virou_arquivo = faltam
+            .iter()
+            .map(|nome| nome.split_once('/').unwrap().0)
+            .find(|pasta| !virou_pasta.starts_with(pasta))
+            .unwrap();
+        fs::remove_dir_all(c.destino().join(virou_arquivo)).unwrap();
+        escrever_em(c.destino(), virou_arquivo, b"dela tambem", 5);
+        assert!(devolver_em_segundo_plano(&c.state).await);
+        assert!(!c.tem_marca(), "{:?}", c.erro().await);
+        let agora = arvore(c.destino());
+        for nome in &faltam {
+            let ocupado = *nome == virou_pasta || nome.starts_with(virou_arquivo);
+            assert_eq!(agora.contains_key(nome), !ocupado, "{nome}");
+        }
+        assert_eq!(agora[&format!("{virou_pasta}/dentro")], b"dela");
+        assert_eq!(agora[virou_arquivo], b"dela tambem");
+        assert!(c.na_lixeira().contains(&antes[&virou_pasta]));
+        let atividade = c.state.activity.lock().await.clone();
+        let aviso = atividade
+            .iter()
+            .find(|e| e.title == "Versões guardadas na lixeira")
+            .unwrap_or_else(|| panic!("{atividade:?}"));
+        // Os primeiros nomes, e quantos mais.
+        assert!(faltam
+            .iter()
+            .any(|nome| aviso.detail.contains(nome.as_str())));
+        // As rodadas seguintes começam.
+        c.rodar().await.unwrap();
+        c.encerrar().await;
+    }
+}
+
+/// A lixeira da rodada foi esvaziada por fora antes da devolução: não há o que
+/// devolver, e a pessoa é avisada.
+#[tokio::test]
+async fn lixeira_esvaziada_por_fora_vira_aviso() {
+    for modo in &MODOS {
+        let Some(c) = Cena::nova("porfora", modo).await else {
+            return;
+        };
+        doze_mudados(&c).await;
+        c.comecar_devagar().await;
+        stop_profile_jobs(&c.state, "p").await;
+        fs::remove_dir_all(c.lixeira()).unwrap();
+        c.state.activity.lock().await.clear();
+        assert!(devolver_em_segundo_plano(&c.state).await);
+        assert!(!c.tem_marca());
+        let atividade = c.state.activity.lock().await.clone();
+        assert!(
+            atividade
+                .iter()
+                .any(|e| e.kind == "error" && e.detail.contains("esvaziada")),
+            "{atividade:?}"
+        );
+        c.encerrar().await;
+    }
+}
+
+/// A limpeza de 30 dias apagaria um backup guardado dentro da lixeira do app.
+#[tokio::test]
+async fn pasta_dentro_da_lixeira_da_nuvem_e_recusada() {
+    for modo in &MODOS {
+        let Some(c) = Cena::nova("dentro", modo).await else {
+            return;
+        };
+        escrever_em(c.origem(), "a.txt", b"a", 50);
+        for remoto in [".brisasync-lixeira", ".BrisaSync-Lixeira/outra"] {
+            c.state.profiles.lock().await[0].remote_path = remoto.into();
+            escrever_em(&c.base.join(remoto), "2020-01-01/a.txt", b"a", 50);
+            assert!(c.rodar().await.is_err(), "{remoto}");
+        }
         c.encerrar().await;
     }
 }
