@@ -1245,8 +1245,8 @@ async fn iniciar_automatica(
 /// o intervalo pede a rodada.
 fn deve_restaurar(error: &crate::error::AppError) -> bool {
     use crate::commands::{
-        AUTOMATICO_DESLIGADO, ESCOLHA_PENDENTE, PASTA_ALTERADA, PASTA_SINCRONIZANDO, PAUSADA,
-        RESSINCRONIZAR_PENDENTE,
+        AUTOMATICO_DESLIGADO, EM_ESPERA, ESCOLHA_PENDENTE, PASTA_ALTERADA, PASTA_SINCRONIZANDO,
+        PAUSADA, RESSINCRONIZAR_PENDENTE,
     };
     !matches!(
         error.code.as_deref(),
@@ -1257,6 +1257,7 @@ fn deve_restaurar(error: &crate::error::AppError) -> bool {
                 | RESSINCRONIZAR_PENDENTE
                 | ESCOLHA_PENDENTE
                 | AUTOMATICO_DESLIGADO
+                | EM_ESPERA
         )
     )
 }

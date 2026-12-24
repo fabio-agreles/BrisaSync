@@ -509,6 +509,13 @@ pub(crate) fn friendly_error(error: &str) -> String {
             "sync was blocked because all files on one side changed at once. Tap the notice to confirm the changes or resync.".to_string(),
         );
     }
+    if lower.contains("file too big for remaining disk space") {
+        return crate::idioma::escolhe(
+            "não há espaço livre no disco de destino. Libere espaço e tente de novo.".to_string(),
+            "there is no free space on the destination disk. Free up space and try again."
+                .to_string(),
+        );
+    }
     if lower.contains("prior lock file found") || lower.contains("is locked by") {
         // Trava deixada por uma execução interrompida (app fechado no meio). O app
         // remove sozinho na próxima tentativa; a mensagem não deve mandar o usuário
@@ -631,6 +638,9 @@ pub(crate) fn codigo_do_erro(error: &str) -> Option<&'static str> {
         "quota exceeded",
         "storage full",
         "no space left",
+        // O rclone reserva o tamanho antes de gravar no computador.
+        "file too big for remaining disk space",
+        "not enough space on the disk",
     ]) {
         return Some("espaco");
     }

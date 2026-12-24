@@ -739,8 +739,12 @@ async fn concluir_rodada(
 
     // Rodada de configuração antiga: nada dela (atividade, aviso, nova
     // tentativa) pode recair sobre a pasta editada.
-    let Some((caminhos, conta)) =
-        atualizar_perfil(state, record, success, &raw_error, &error, itens).await
+    let Some(Gravado {
+        caminhos,
+        conta,
+        novidade,
+        aviso,
+    }) = atualizar_perfil(state, record, success, &raw_error, &error, itens).await
     else {
         return;
     };
@@ -769,8 +773,13 @@ async fn concluir_rodada(
         });
     }
 
-    let detail = detalhe_da_rodada(record, success, &error);
+    let detail = detalhe_da_rodada(record, success, aviso.as_deref(), &error);
 
+    // Um backup que falha de novo pelo mesmo motivo já está avisado na pasta.
+    let moved = Movimento {
+        moveu: moved,
+        novidade,
+    };
     let silencioso =
         !registrar_na_atividade(state, record, success, moved, &log, &detail, &caminhos).await;
 
@@ -781,12 +790,19 @@ async fn concluir_rodada(
     agendar_repeticao(app, state, record, success, &error, auto_retry).await;
 }
 
+/// O que torna a rodada digna de uma linha na atividade.
+struct Movimento {
+    moveu: bool,
+    /// O erro que ela deixou na pasta não estava lá antes.
+    novidade: bool,
+}
+
 /// Põe a rodada na atividade. `false` = não havia o que contar.
 async fn registrar_na_atividade(
     state: &AppState,
     record: &JobRecord,
     success: bool,
-    moved: bool,
+    Movimento { moveu, novidade }: Movimento,
     log: &str,
     detail: &str,
     caminhos: &(String, String),
@@ -800,7 +816,19 @@ async fn registrar_na_atividade(
     // dispara notificação — o cartão da pasta e “última verificação” já
     // mostram que o app está acordado. Depois de uma rodada perdida, registra
     // sempre: ela pode ter feito o trabalho que esta encontrou pronto.
-    let silencioso = success && !record.manual && !moved && perdida.is_none();
+    let nada_novo = if success {
+        !moveu && perdida.is_none()
+    } else {
+        de_backup.is_some() && !novidade
+    };
+    let silencioso = nada_novo && !record.manual;
+    if silencioso && !success {
+        // O que ela copiou aparece na próxima que tiver o que contar.
+        for perdida in perdida.into_iter().chain(de_backup.flatten()) {
+            state.guardar_rodada_perdida(&record.profile_id, perdida);
+        }
+        return false;
+    }
 
     if !silencioso {
         let (kind, title) = match (success, de_backup.is_some()) {
@@ -924,20 +952,39 @@ pub(crate) async fn aplicar_se_terminou(state: &AppState, job_id: u64, geracao: 
     }
     let bruto = erro_da_rodada(&error, &log);
     let error = friendly_error(&bruto);
-    if let Some((caminhos, _)) =
-        atualizar_perfil(state, &record, success, &bruto, &error, itens).await
+    if let Some(Gravado {
+        caminhos,
+        novidade,
+        aviso,
+        ..
+    }) = atualizar_perfil(state, &record, success, &bruto, &error, itens).await
     {
         if success {
             state.reset_attempts(&record.profile_id).await;
         }
-        let detail = detalhe_da_rodada(&record, success, &error);
+        let detail = detalhe_da_rodada(&record, success, aviso.as_deref(), &error);
+        let moved = Movimento {
+            moveu: moved,
+            novidade,
+        };
         registrar_na_atividade(state, &record, success, moved, &log, &detail, &caminhos).await;
     }
     true
 }
 
-/// Grava o resultado na pasta e devolve os caminhos (nuvem, local) e a conta
-/// dela, para a atividade e o reparo do OneDrive.
+/// O que ficou gravado na pasta depois de uma rodada.
+struct Gravado {
+    /// (nuvem, local), para a atividade.
+    caminhos: (String, String),
+    /// Para o reparo do OneDrive.
+    conta: String,
+    /// O erro dela mudou.
+    novidade: bool,
+    /// O que um backup não conseguiu copiar, também quando terminou bem.
+    aviso: Option<String>,
+}
+
+/// Grava o resultado na pasta.
 async fn atualizar_perfil(
     state: &AppState,
     record: &JobRecord,
@@ -945,7 +992,7 @@ async fn atualizar_perfil(
     raw_error: &str,
     error: &str,
     itens: Option<u64>,
-) -> Option<((String, String), String)> {
+) -> Option<Gravado> {
     let mut profiles = state.profiles.lock().await;
     // Pasta removida durante a rodada: não há onde gravar, e atividade, aviso
     // ou nova tentativa seriam de uma pasta que não existe mais.
@@ -954,13 +1001,25 @@ async fn atualizar_perfil(
         .find(|item| item.id == record.profile_id)?;
     let caminhos = (profile.remote(), profile.local_path.clone());
     let conta = profile.account.clone();
+    let antes = profile.last_error.clone();
     if !aplicar_resultado(profile, record, success, raw_error, error, itens) {
         return None;
     }
+    let aviso = crate::commands::aviso_da_rodada(state, record).map(|(texto, codigo)| {
+        profile.last_error = Some(texto.clone());
+        profile.last_error_code = Some(codigo).filter(|codigo| !codigo.is_empty());
+        texto
+    });
+    let novidade = profile.last_error != antes;
     if let Err(erro) = state.save_profiles(&profiles) {
         eprintln!("monitor: não foi possível salvar as pastas: {erro}");
     }
-    Some((caminhos, conta))
+    Some(Gravado {
+        caminhos,
+        conta,
+        novidade,
+        aviso,
+    })
 }
 
 /// Aplica o resultado de uma rodada à pasta. Se o usuário trocou conta ou
@@ -1105,10 +1164,18 @@ async fn reparar_onedrive(app: &AppHandle, state: &AppState, record: &JobRecord,
 }
 
 /// A linha da atividade e da notificação: "Documentos está em dia · 12 s".
-fn detalhe_da_rodada(record: &JobRecord, success: bool, error: &str) -> String {
+/// `aviso` = o que um backup não conseguiu copiar.
+fn detalhe_da_rodada(
+    record: &JobRecord,
+    success: bool,
+    aviso: Option<&str>,
+    error: &str,
+) -> String {
     let elapsed = now_ms().saturating_sub(record.started_at) / 1000;
     let nome = &record.profile_name;
-    if success && elapsed >= 2 {
+    if let Some(aviso) = aviso {
+        format!("{nome}: {aviso}")
+    } else if success && elapsed >= 2 {
         crate::idioma::escolhe(
             format!("{nome} está em dia · {elapsed} s"),
             format!("{nome} is up to date · {elapsed} s"),
@@ -1180,6 +1247,8 @@ async fn agendar_repeticao(
     let used = state.attempts_used(&record.profile_id).await;
     if success {
         state.reset_attempts(&record.profile_id).await;
+    } else if crate::commands::em_espera(state, record) {
+        // A próxima automática é depois da espera.
     } else if let Some((attempt, wait)) = crate::retry::next_attempt(false, error, auto_retry, used)
     {
         // Falha transitória: repete sozinho, com espera crescente, sem passar de

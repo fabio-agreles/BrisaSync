@@ -23,7 +23,7 @@ use super::devolucao::{
 };
 use super::previa::{erro_do_motor, erro_motor_parou, parar_simulacao, Grupo, Previa};
 use super::sincronia::*;
-use super::{links, memoria, new_id, perfis, provedor_da_conta, snapshot};
+use super::{espera, links, memoria, new_id, perfis, provedor_da_conta, snapshot};
 use crate::{
     error::{AppError, AppResult},
     filtro::Filtro,
@@ -32,6 +32,7 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::{
+    collections::BTreeMap,
     future::Future,
     path::{Path, PathBuf},
     time::Duration,
@@ -45,6 +46,8 @@ pub(crate) const DESTINO_VAZIO: &str = "destino_vazio";
 
 /// Nomes guardados por rodada; o total é sempre o de todos.
 const LIMITE_DE_NOMES: usize = 80;
+/// Arquivos com falha lembrados por rodada. Passando disso, espera a pasta.
+const LIMITE_DE_FALHAS: usize = 200;
 /// Falhas seguidas ao consultar a tarefa antes de desistir dela.
 const FALHAS_TOLERADAS: u32 = 5;
 const PRAZO_DA_CONSULTA: Duration = Duration::from_secs(5);
@@ -92,23 +95,34 @@ pub(crate) struct Copia {
     /// `None` = não deu para saber.
     bytes: Option<u64>,
     /// A lixeira da rodada já recebeu alguma versão.
-    guardou: bool,
+    pub guardou: bool,
+    /// Os arquivos que falharam, com o erro do rclone, até onde deu para ver.
+    pub falhas: BTreeMap<String, String>,
+    /// Quantos erros ele contou.
+    pub erros: u64,
 }
 
 impl Copia {
     fn anotar_nomes(&mut self, resposta: &Value) {
         let itens = resposta["transferred"].as_array();
         for item in itens.into_iter().flatten() {
-            if self.nomes.len() >= LIMITE_DE_NOMES {
-                return;
-            }
-            let copiado = item["what"] == "transferring"
-                && item["checked"] == false
-                && item["error"].as_str().unwrap_or_default().is_empty();
-            if let (true, Some(nome)) = (copiado, item["name"].as_str()) {
-                if !self.nomes.iter().any(|visto| visto == nome) {
-                    self.nomes.push(nome.to_string());
+            let Some(nome) = item["name"].as_str() else {
+                continue;
+            };
+            let erro = item["error"].as_str().unwrap_or_default();
+            if !erro.is_empty() {
+                // Cancelado não é falha dele: a rodada foi parada.
+                if !erro.contains("context canceled") && self.falhas.len() < LIMITE_DE_FALHAS {
+                    self.falhas.insert(nome.to_string(), erro.to_string());
                 }
+                continue;
+            }
+            if item["what"] == "transferring"
+                && item["checked"] == false
+                && self.nomes.len() < LIMITE_DE_NOMES
+                && !self.nomes.iter().any(|visto| visto == nome)
+            {
+                self.nomes.push(nome.to_string());
             }
         }
     }
@@ -117,6 +131,7 @@ impl Copia {
     fn anotar_total(&mut self, stats: &Value) {
         if let Some(total) = stats["transfers"].as_u64() {
             self.total = Some(total.max(self.total.unwrap_or(0)));
+            self.erros = self.erros.max(stats["errors"].as_u64().unwrap_or(0));
             // Uma simulação soma também o tamanho das versões que iriam para a
             // lixeira, sem dizer quanto: aí o tamanho fica desconhecido.
             let simulou_trocas = stats["renames"].as_u64() > stats["serverSideMoves"].as_u64();
@@ -175,7 +190,7 @@ pub(crate) async fn anotar_tarefa(
     }
     let guardou = contagem("renames").unwrap_or(0) > 0;
     let mut copias = state.copias.lock().unwrap_or_else(|e| e.into_inner());
-    let copia = copias.entry(record.profile_id).or_default();
+    let copia = copias.entry(record.profile_id.clone()).or_default();
     copia.guardou |= guardou;
     if let Some(nomes) = nomes {
         copia.anotar_nomes(&nomes);
@@ -183,7 +198,24 @@ pub(crate) async fn anotar_tarefa(
     if let Some(stats) = stats.filter(|_| terminou) {
         copia.anotar_total(&stats);
     }
+    if let (true, false, Some(lixeira)) = (terminou, record.parada_pedida, &record.lixeira) {
+        let limpa = status["success"].as_bool() == Some(true) && sem_erro;
+        let erro = (!limpa).then(|| status["error"].as_str().unwrap_or_default());
+        let id = &record.profile_id;
+        espera::anotar(&state.dir, id, lixeira, copia, erro, record.manual);
+    }
     Some(copia.total != Some(0))
+}
+
+/// O aviso que a rodada deixou para a pasta, se deixou: `(texto, código)`.
+pub(crate) fn aviso_da_rodada(state: &AppState, record: &JobRecord) -> Option<(String, String)> {
+    let lixeira = record.lixeira.as_ref()?;
+    espera::aviso_da_rodada(&state.dir, &record.profile_id, lixeira)
+}
+
+/// As rodadas automáticas da pasta estão em espera, depois de uma falha?
+pub(crate) fn em_espera(state: &AppState, record: &JobRecord) -> bool {
+    record.modo.e_backup() && espera::pasta_em_espera(&state.dir, &record.profile_id)
 }
 
 /// O que a rodada copiou, para a atividade; some da memória. `None` = não é um
@@ -278,6 +310,21 @@ async fn regras_com_links(
     }
     let links = links::procurar(&profile.local_path, filters).await?;
     Ok((links::com_exclusoes(&links, filters), links))
+}
+
+/// Os arquivos que falharam e ficam fora desta rodada (ver `espera`).
+async fn arquivos_em_espera(
+    state: &AppState,
+    profile: &Profile,
+    manual: bool,
+) -> AppResult<Vec<String>> {
+    let (dados, id) = (state.dir.clone(), profile.id.clone());
+    let origem = (profile.modo == Modo::ParaNuvem).then(|| PathBuf::from(&profile.local_path));
+    let conferir =
+        fora_do_executor(move || espera::de_fora(&dados, &id, origem.as_deref(), manual));
+    tokio::time::timeout(PRAZO_DA_RECONFERENCIA, conferir)
+        .await
+        .map_err(|_| erro_pasta_local_sem_resposta(&profile.local_path))?
 }
 
 /// Conta na atividade quantos links ficaram de fora, só quando eles mudam.
@@ -398,6 +445,11 @@ pub(super) async fn iniciar(state: &AppState, id: &str, pedido: Pedido) -> AppRe
         confirmar_exclusoes: false,
         ..pedido
     };
+    // Com uma devolução pendente segue até ela, que não gasta a lixeira.
+    if deve_esperar(state, id, pedido) && matches!(ler_marca(&state.dir, id), Ok(None)) {
+        state.end_start(id).await;
+        return Err(espera::erro_em_espera());
+    }
     let mut pode_refazer = true;
     loop {
         let (pronta, vez) =
@@ -412,6 +464,10 @@ pub(super) async fn iniciar(state: &AppState, id: &str, pedido: Pedido) -> AppRe
         drop(vez);
         return resultado?.ok_or_else(erro_pasta_alterada);
     }
+}
+
+fn deve_esperar(state: &AppState, id: &str, pedido: Pedido) -> bool {
+    !pedido.manual && espera::pasta_em_espera(&state.dir, id)
 }
 
 async fn preparar(state: &AppState, id: &str, pedido: Pedido) -> AppResult<Pronta> {
@@ -534,7 +590,13 @@ async fn nuvem_vazia(state: &AppState, profile: &Profile, filters: &[String]) ->
             }
             Ok(true)
         }
-        Err(erro) => Err(erro),
+        Err(mut erro) => {
+            // A dica é a do botão dos dois sentidos.
+            for dica in DICA_DE_RESSINCRONIZAR {
+                erro.message = erro.message.replace(dica, "");
+            }
+            Err(erro)
+        }
     }
 }
 
@@ -598,6 +660,9 @@ async fn disparar(
     state.rclone.ensure().await?;
     let conferir = || conferir_espera(state, id, pedido);
     let devolveu = resolver_marca(state, &pronta.profile, pedido.force_resync, conferir).await?;
+    if deve_esperar(state, id, pedido) {
+        return Err(espera::erro_em_espera());
+    }
     let Pronta {
         profile,
         regras,
@@ -633,12 +698,14 @@ async fn disparar(
     let (com_links, links) =
         enquanto_o_pedido_vale(state, id, pedido, regras_com_links(&profile, &filters)).await??;
     avisar_dos_links(state, &profile, &links).await;
+    let em_espera = arquivos_em_espera(state, &profile, pedido.manual).await?;
+    let regras_da_copia = links::com_exclusoes(&em_espera, &com_links);
     let (bandwidth, _) = opcoes_da_rodada(state).await;
     aplicar_bwlimit(state, &bandwidth).await;
 
     let lixeira = lixeira_da_rodada(&state.dir, &profile);
     let grupo = grupo_da_rodada(&profile.id, now_ms());
-    let mut params = parametros(&profile, &com_links, &lixeira);
+    let mut params = parametros(&profile, &regras_da_copia, &lixeira);
     params["_group"] = json!(grupo);
     let marca = Marca {
         modo: profile.modo.clone(),

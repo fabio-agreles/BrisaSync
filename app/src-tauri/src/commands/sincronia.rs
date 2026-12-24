@@ -305,6 +305,12 @@ const PRAZO_DA_LISTAGEM_DO_TOPO: Duration = Duration::from_secs(120);
 /// trava de lado vazio não tem como opinar, e o bisync não começa.
 pub(crate) const LISTAGEM_ADIADA: &str = "listagem_adiada";
 
+/// A saída da pasta de dois sentidos que não se deixa conferir. Num backup não vale.
+pub(super) const DICA_DE_RESSINCRONIZAR: [&str; 2] = [
+    ". Se persistir numa pasta muito grande, \"Ressincronizar\" dispensa a conferência e nunca apaga",
+    ". If it persists on a very large folder, \"Resync\" skips the check and never deletes",
+];
+
 /// Erro da rodada adiada. Leva o texto bruto do rclone: `invalid_grant` segue
 /// pedindo nova autorização e erros de rede seguem transitórios (`retry`).
 pub(crate) fn erro_listagem_adiada(bruto: Option<&AppError>) -> AppError {
@@ -323,8 +329,8 @@ pub(crate) fn erro_listagem_adiada(bruto: Option<&AppError>) -> AppError {
     AppError::com_codigo(
         LISTAGEM_ADIADA,
         crate::idioma::escolhe(
-            format!("não foi possível conferir a pasta na nuvem; a rodada foi adiada e nada foi apagado. Se persistir numa pasta muito grande, \"Ressincronizar\" dispensa a conferência e nunca apaga: {bruto}"),
-            format!("could not check the cloud folder; the run was postponed and nothing was deleted. If it persists on a very large folder, \"Resync\" skips the check and never deletes: {bruto}"),
+            format!("não foi possível conferir a pasta na nuvem; a rodada foi adiada e nada foi apagado{}: {bruto}", DICA_DE_RESSINCRONIZAR[0]),
+            format!("could not check the cloud folder; the run was postponed and nothing was deleted{}: {bruto}", DICA_DE_RESSINCRONIZAR[1]),
         ),
     )
 }
@@ -3489,6 +3495,7 @@ pub(crate) fn falha_de_retomada(error: &AppError, pausado_agora: bool) -> bool {
                     | RESSINCRONIZAR_PENDENTE
                     | ESCOLHA_PENDENTE
                     | AUTOMATICO_DESLIGADO
+                    | super::espera::EM_ESPERA
             )
         )
 }

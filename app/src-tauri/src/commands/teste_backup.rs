@@ -134,6 +134,15 @@ impl Cena {
         arvore(&self.lixeira()).into_values().collect()
     }
 
+    /// O que ainda vai voltar da lixeira da rodada pendente.
+    fn lixeira_da_marca(&self) -> Arvore {
+        match ler_marca(&self.state.dir, "p").unwrap() {
+            None => Arvore::new(),
+            Some(marca) if self.modo == Modo::DaNuvem => arvore(Path::new(&marca.lixeira)),
+            Some(marca) => arvore(&self.base.join(marca.lixeira.split_once(':').unwrap().1)),
+        }
+    }
+
     fn tem_marca(&self) -> bool {
         ler_marca(&self.state.dir, "p").unwrap().is_some()
     }
@@ -1488,6 +1497,242 @@ async fn remover_nao_deixa_marca_orfa_nem_religa_o_motor() {
     c.encerrar().await;
 }
 
+/// Um arquivo da origem que não para de mudar, enquanto isto existir: a cópia
+/// dele sempre falha, para qualquer usuário do sistema.
+struct Inquieto {
+    pare: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    escritor: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Inquieto {
+    fn novo(caminho: PathBuf) -> Self {
+        use std::io::Write;
+        fs::write(&caminho, vec![b'N'; 3 * MB]).unwrap();
+        let pare = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let parar = pare.clone();
+        let escritor = std::thread::spawn(move || {
+            let mut arquivo = fs::File::options().append(true).open(caminho).unwrap();
+            while !parar.load(Ordering::SeqCst) {
+                arquivo.write_all(b"z").unwrap();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        Self {
+            pare,
+            escritor: Some(escritor),
+        }
+    }
+}
+
+impl Drop for Inquieto {
+    fn drop(&mut self) {
+        self.pare.store(true, Ordering::SeqCst);
+        let _ = self.escritor.take().unwrap().join();
+    }
+}
+
+/// Faz as esperas da pasta vencerem agora.
+fn vencer_esperas(c: &Cena) {
+    super::memoria::mudar(&c.state.dir, "p", |memoria| {
+        for falha in memoria.falhas.values_mut().chain(&mut memoria.pasta) {
+            falha.ate = 0;
+        }
+    });
+}
+
+fn minutos_de_espera(c: &Cena, nome: &str) -> Option<u64> {
+    let memoria = super::memoria::ler(&c.state.dir, "p");
+    memoria.falhas.get(nome).map(|falha| falha.minutos)
+}
+
+/// Sem a espera, cada rodada mandaria a versão boa para a lixeira, falharia e a
+/// devolveria: uma cópia a mais por rodada, durante 30 dias.
+#[tokio::test]
+async fn arquivo_que_falha_nao_enche_a_lixeira() {
+    for modo in &MODOS {
+        let Some(c) = Cena::nova("inquieto", modo).await else {
+            return;
+        };
+        escrever_em(c.destino(), "d/viva.pst", b"a versao boa", 900);
+        escrever_em(c.destino(), "fica.txt", b"fica", 900);
+        fs::create_dir_all(c.origem().join("d")).unwrap();
+        let inquieto = Inquieto::novo(c.origem().join("d/viva.pst"));
+        for rodada in 0..10 {
+            escrever_em(c.origem(), &format!("outro{rodada}.txt"), b"novo", 50);
+            automatica(&c.state).await;
+            devolver_em_segundo_plano(&c.state).await;
+            // O resto segue sendo copiado, e a pasta segue avisando.
+            assert!(c.destino().join(format!("outro{rodada}.txt")).exists());
+            let (texto, codigo) = c.erro().await;
+            assert_eq!(codigo.as_deref(), Some("arquivo_falhou"), "{texto:?}");
+            let texto = texto.unwrap();
+            assert!(texto.contains("d/viva.pst"), "{texto}");
+            assert!(texto.contains("mudou durante a cópia"), "{texto}");
+            assert_eq!(arvore(c.destino())["d/viva.pst"], b"a versao boa");
+            assert!(!c.tem_marca());
+        }
+        assert!(c.na_lixeira().len() <= 1, "{} cópias", c.na_lixeira().len());
+        let atividade = c.state.activity.lock().await.clone();
+        let falhas = atividade.iter().filter(|e| e.kind == "error").count();
+        assert_eq!(falhas, 1, "{atividade:?}");
+        let devolvidas = |linhas: &[crate::models::ActivityEntry]| {
+            let iguais = linhas.iter().filter(|e| e.title == "Versões devolvidas");
+            iguais.count()
+        };
+        assert_eq!(devolvidas(&atividade), 1);
+        assert_eq!(minutos_de_espera(&c, "d/viva.pst"), Some(30));
+
+        // Vencida, tenta de novo; falhando, espera o dobro, sem repetir avisos.
+        vencer_esperas(&c);
+        automatica(&c.state).await;
+        devolver_em_segundo_plano(&c.state).await;
+        assert_eq!(minutos_de_espera(&c, "d/viva.pst"), Some(60));
+        let atividade = c.state.activity.lock().await.clone();
+        assert_eq!(atividade.iter().filter(|e| e.kind == "error").count(), 1);
+        assert_eq!(devolvidas(&atividade), 1);
+
+        // O pedido da pessoa não espera.
+        drop(inquieto);
+        c.rodar().await.unwrap();
+        assert_eq!(
+            arvore(c.destino()),
+            arvore(c.origem())
+                .into_iter()
+                .chain([("fica.txt".to_string(), b"fica".to_vec())])
+                .collect()
+        );
+        assert_eq!(c.erro().await, (None, None));
+        assert_eq!(minutos_de_espera(&c, "d/viva.pst"), None);
+        c.encerrar().await;
+    }
+}
+
+/// Com a origem no computador, vencida a espera, o arquivo só volta à rodada se
+/// abrir; e se a pessoa o apagou, o aviso sai.
+#[cfg(unix)]
+#[tokio::test]
+async fn arquivo_que_nao_abre_nao_volta_a_rodada() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(c) = Cena::nova("fechado", &Modo::ParaNuvem).await else {
+        return;
+    };
+    let fechado = c.local.join("s.txt");
+    escrever_em(&c.local, "s.txt", b"novo secreto", 50);
+    escrever_em(&c.nuvem, "s.txt", b"velho", 90);
+    fs::set_permissions(&fechado, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&fechado).is_ok() {
+        eprintln!("usuário root lê tudo: teste pulado");
+        return c.encerrar().await;
+    }
+    for _ in 0..4 {
+        automatica(&c.state).await;
+        devolver_em_segundo_plano(&c.state).await;
+        vencer_esperas(&c);
+    }
+    let texto = c.erro().await.0.unwrap();
+    assert!(
+        texto.contains("s.txt") && texto.contains("permissão"),
+        "{texto}"
+    );
+    assert_eq!(c.na_lixeira().len(), 1);
+    assert_eq!(arvore(&c.nuvem)["s.txt"], b"velho");
+    fs::remove_file(&fechado).unwrap();
+    escrever_em(&c.local, "b.txt", b"b", 50);
+    vencer_esperas(&c);
+    automatica(&c.state).await;
+    assert_eq!(c.erro().await, (None, None));
+    c.encerrar().await;
+}
+
+/// Só a origem trocou um arquivo por uma pasta, e uma pasta por um arquivo: o
+/// aviso diz qual e o que fazer, e o resto é copiado.
+#[tokio::test]
+async fn arquivo_que_virou_pasta_na_origem_e_explicado() {
+    for modo in &MODOS {
+        let Some(c) = Cena::nova("virou", modo).await else {
+            return;
+        };
+        escrever_em(c.origem(), "x", b"era arquivo", 90);
+        escrever_em(c.origem(), "y/a", b"era pasta", 90);
+        c.rodar().await.unwrap();
+        fs::remove_file(c.origem().join("x")).unwrap();
+        fs::remove_dir_all(c.origem().join("y")).unwrap();
+        escrever_em(c.origem(), "x/a", b"pasta", 50);
+        escrever_em(c.origem(), "y", b"arquivo", 50);
+        for i in 0..3 {
+            escrever_em(c.origem(), "k", format!("k{i}").as_bytes(), 40 - i);
+            automatica(&c.state).await;
+            assert_eq!(arvore(c.destino())["k"], format!("k{i}").as_bytes());
+        }
+        let (texto, codigo) = c.erro().await;
+        let texto = texto.unwrap();
+        assert_eq!(codigo.as_deref(), Some("arquivo_falhou"));
+        assert!(texto.contains("“x/a”"), "{texto}");
+        assert!(
+            texto.contains("e mais 1") && texto.contains("Renomeie"),
+            "{texto}"
+        );
+        let atividade = c.state.activity.lock().await.clone();
+        assert_eq!(atividade.iter().filter(|e| e.kind == "error").count(), 1);
+        assert_eq!(arvore(c.destino())["x"], b"era arquivo");
+        c.encerrar().await;
+    }
+}
+
+/// Destino cheio: nenhum arquivo é o culpado, então a pasta toda espera, com a
+/// versão antiga no lugar e um aviso em português.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn destino_cheio_faz_a_pasta_esperar() {
+    let Some(c) = Cena::nova("cheio", &Modo::DaNuvem).await else {
+        return;
+    };
+    let montar = std::process::Command::new("mount")
+        .args(["-t", "tmpfs", "-o", "size=6m", "tmpfs"])
+        .arg(&c.local)
+        .status();
+    if !montar.is_ok_and(|fim| fim.success()) {
+        eprintln!("sem permissão para montar um disco pequeno: teste pulado");
+        return c.encerrar().await;
+    }
+    for i in 0..4 {
+        escrever_em(&c.nuvem, &format!("f{i}"), &vec![b'N'; 3 * MB], 50);
+        escrever_em(&c.local, &format!("f{i}"), &vec![b'V'; MB], 90);
+    }
+    let antes = arvore(&c.local);
+    let mut copias = Vec::new();
+    for _ in 0..4 {
+        automatica(&c.state).await;
+        devolver_em_segundo_plano(&c.state).await;
+        copias.push(c.na_lixeira().len());
+    }
+    let (texto, codigo) = c.erro().await;
+    let agora = arvore(&c.local);
+    let _ = std::process::Command::new("umount")
+        .arg("-l")
+        .arg(&c.local)
+        .status();
+    assert!(
+        copias[0] <= 4 && copias.iter().all(|n| *n == copias[0]),
+        "{copias:?}"
+    );
+    // Conforme o que coube, falta espaço para a nova ou até para devolver.
+    let texto = texto.unwrap();
+    match codigo.as_deref() {
+        Some("espaco") => assert!(texto.contains("“f"), "{texto}"),
+        codigo => assert_eq!(codigo, Some("devolucao_pendente"), "{texto}"),
+    }
+    assert!(texto.contains("não há espaço livre"), "{texto}");
+    let lixeira = c.na_lixeira();
+    for (nome, velho) in &antes {
+        assert!(
+            agora.contains_key(nome) || lixeira.contains(velho),
+            "{nome}"
+        );
+    }
+    c.encerrar().await;
+}
+
 /// Gerador simples e repetível.
 #[cfg(unix)]
 struct Sorte(u64);
@@ -1529,6 +1774,17 @@ async fn ao_acaso_nada_se_perde_e_a_origem_nunca_muda() {
             v.resize(v.len() + sorte.ate(500_000), b'.');
             v
         };
+        // No destino do computador, uma pasta e um arquivo são links.
+        let fora = c.raiz.join("fora");
+        escrever_em(&fora, "f0", b"so da pessoa", 900);
+        let com_links = *modo == Modo::DaNuvem;
+        if com_links {
+            fs::create_dir_all(c.local.join("d1")).unwrap();
+            symlink(&fora, c.local.join("d1/ln")).unwrap();
+            symlink(fora.join("f0"), c.local.join("d1/arq")).unwrap();
+        }
+        let atras_de_link = |nome: &str| nome.starts_with("d1/ln/") || nome == "d1/arq";
+        let mut esvaziou = 0;
         for passo in 0..45 {
             // A pessoa mexe nos dois lados; no destino, o que ela tira é com ela.
             for _ in 0..4 {
@@ -1564,7 +1820,26 @@ async fn ao_acaso_nada_se_perde_e_a_origem_nunca_muda() {
                     }
                 }
             }
+            for nome in ["d1/ln/f0", "d1/ln/f9", "d1/arq"] {
+                if sorte.ate(8) == 0 {
+                    escrever_em(c.origem(), nome, &novo(&mut sorte), 60);
+                }
+            }
             ja_no_destino.extend(inteiros(&c));
+            // Esvaziar é escolha dela, mas o que ainda vai voltar fica.
+            if sorte.ate(6) == 0 {
+                esvaziou += 1;
+                let devidos = c.lixeira_da_marca();
+                let conta = c.state.profiles.lock().await[0].account.clone();
+                let _ = esvaziar_lixeira_local(&c.state).await;
+                esvaziar_lixeira_da_nuvem(&c.state, &conta, "alias")
+                    .await
+                    .unwrap();
+                assert_eq!(c.lixeira_da_marca(), devidos, "passo {passo}");
+                let ficou = c.na_lixeira();
+                let destino = inteiros(&c);
+                ja_no_destino.retain(|v| destino.contains(v) || ficou.contains(v));
+            }
             let origem = arvore(c.origem());
             let datas = |dir: &Path| -> Vec<_> {
                 walk(dir)
@@ -1574,6 +1849,17 @@ async fn ao_acaso_nada_se_perde_e_a_origem_nunca_muda() {
             };
             let datas_da_origem = datas(c.origem());
 
+            // Um arquivo da origem que não se deixa ler (menos para o root).
+            let fechado = origem.keys().nth(sorte.ate(origem.len().max(1)));
+            let fechado = fechado.filter(|_| sorte.ate(3) == 0);
+            let fechado = fechado.map(|nome| c.origem().join(nome));
+            let permissao = |modo: u32| {
+                use std::os::unix::fs::PermissionsExt;
+                if let Some(fechado) = &fechado {
+                    fs::set_permissions(fechado, fs::Permissions::from_mode(modo)).unwrap();
+                }
+            };
+            permissao(0o000);
             let sorteio = sorte.ate(5);
             c.lento(if sorteio < 3 { "4M" } else { "" }).await;
             let comecou = start_profile(&c.state, "p", true).await;
@@ -1590,7 +1876,10 @@ async fn ao_acaso_nada_se_perde_e_a_origem_nunca_muda() {
             if c.tem_marca() && sorte.ate(2) == 0 && c.state.rclone.is_running().await {
                 devolver_em_segundo_plano(&c.state).await;
             }
+            permissao(0o644);
 
+            assert_eq!(arvore(&fora).len(), 1, "passo {passo}: gravou pelo link");
+            assert_eq!(fs::read(fora.join("f0")).unwrap(), b"so da pessoa");
             assert_eq!(arvore(c.origem()), origem, "passo {passo}: a origem mudou");
             assert_eq!(datas(c.origem()), datas_da_origem, "passo {passo}");
             let destino: Vec<_> = arvore(c.destino()).into_values().collect();
@@ -1605,6 +1894,7 @@ async fn ao_acaso_nada_se_perde_e_a_origem_nunca_muda() {
             ja_no_destino.extend(inteiros(&c));
         }
         assert!(interrompidas >= 5, "o acaso quase não interrompeu nada");
+        assert!(esvaziou >= 2, "o acaso quase não esvaziou nada");
         // Uma rodada limpa no fim: tudo o que está na origem está no destino.
         c.lento("").await;
         start_profile(&c.state, "p", true).await.unwrap();
@@ -1612,6 +1902,9 @@ async fn ao_acaso_nada_se_perde_e_a_origem_nunca_muda() {
         assert!(!c.tem_marca());
         let destino = arvore(c.destino());
         for (nome, conteudo) in arvore(c.origem()) {
+            if com_links && atras_de_link(&nome) {
+                continue;
+            }
             assert_eq!(destino.get(&nome), Some(&conteudo), "{nome}");
         }
         c.encerrar().await;

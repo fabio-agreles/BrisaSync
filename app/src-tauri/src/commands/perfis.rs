@@ -492,6 +492,7 @@ pub async fn update_profile(
         let falhas = stop_profile_jobs(&state, &updated.id).await;
         if mudou {
             super::listas::esquecer_marca(&state.dir, &updated.id);
+            super::memoria::esquecer(&state.dir, &updated.id);
         }
         super::sincronia::avisar_parada_pendente(&state, falhas, Some(&updated.id)).await;
     }

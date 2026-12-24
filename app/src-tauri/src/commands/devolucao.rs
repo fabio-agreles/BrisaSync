@@ -7,7 +7,7 @@
 use super::backup::{alguns_nomes, copiar_ate_o_fim, erro_destino_vazio, DESTINO_VAZIO};
 use super::previa::{erro_motor_parou, parar_simulacao};
 use super::sincronia::*;
-use super::{links, tipo_na_nuvem};
+use super::{links, memoria, tipo_na_nuvem};
 use crate::{
     error::{AppError, AppResult},
     models::{Modo, Profile},
@@ -369,17 +369,26 @@ async fn contar_devolucao(state: &AppState, id: &str, marca: &Marca, voltaram: u
         return;
     }
     let destino = marca.destino();
-    state
-        .push_activity(
-            "info",
-            crate::idioma::texto("Versões devolvidas", "Versions put back"),
-            &crate::idioma::escolhe(
-                format!("A última cópia parou no meio. {voltaram} arquivo(s) que ela ainda não tinha trocado voltaram para {destino}."),
-                format!("The last copy stopped midway. {voltaram} file(s) it had not replaced yet were put back in {destino}."),
-            ),
-            Some(id),
-        )
-        .await;
+    let titulo = crate::idioma::texto("Versões devolvidas", "Versions put back");
+    let detalhe = crate::idioma::escolhe(
+        format!("A última cópia não terminou. {voltaram} arquivo(s) que ela ainda não tinha trocado voltaram para {destino}."),
+        format!("The last copy did not finish. {voltaram} file(s) it had not replaced yet were put back in {destino}."),
+    );
+    // Um arquivo que falha sempre repetiria a mesma linha a cada tentativa.
+    let falha_sempre = !memoria::ler(&state.dir, id).falhas.is_empty();
+    let repetida = falha_sempre
+        && state
+            .activity
+            .lock()
+            .await
+            .iter()
+            .find(|linha| linha.profile.as_deref() == Some(id) && linha.title == titulo)
+            .is_some_and(|linha| linha.detail == detalhe);
+    if !repetida {
+        state
+            .push_activity("info", titulo, &detalhe, Some(id))
+            .await;
+    }
 }
 
 async fn avisar_da_lixeira_vazia(state: &AppState, id: &str, marca: &Marca) {

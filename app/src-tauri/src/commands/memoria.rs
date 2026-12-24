@@ -2,14 +2,28 @@
 //! `<dados>/backups/<id>.json`. Perder o arquivo só repete um aviso ou uma
 //! tentativa.
 
+use super::espera::Falha;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Memoria {
     /// O último aviso de links que ficaram de fora (ver `links`).
     pub links: String,
+    /// Arquivos que falharam e estão em espera (ver `espera`).
+    pub falhas: BTreeMap<String, Falha>,
+    /// A pasta inteira em espera.
+    pub pasta: Option<Falha>,
+    /// Os que ficaram fora da rodada em curso.
+    pub fora: Vec<String>,
+    /// A última rodada anotada, pela lixeira dela, e o aviso que ela deixou:
+    /// `(texto, código)`.
+    pub rodada: String,
+    pub aviso: Option<(String, String)>,
 }
 
 fn arquivo(dados: &Path, id: &str) -> PathBuf {
