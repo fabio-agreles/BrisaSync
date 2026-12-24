@@ -1082,6 +1082,59 @@ async fn esvaziar_nao_alcanca_o_que_uma_rodada_guardou_depois() {
     c.encerrar().await;
 }
 
+/// Sem espaço nem para uma pasta nova, esvaziar é justamente o que a pessoa
+/// precisa: apaga direto, e o que está em uso continua.
+#[tokio::test]
+async fn esvaziar_sem_poder_separar_apaga_direto() {
+    let Some(c) = Cena::nova("cheio", &Modo::DaNuvem).await else {
+        return;
+    };
+    let raiz = c.state.dir.join("lixeira");
+    escrever(&raiz, "dois/a/velha.txt", "velha");
+    escrever(&raiz, "solta.txt", "velha");
+    escrever(&raiz, "p/2020-01-01/r/fica.txt", "ainda volta");
+    // Um arquivo no lugar da pasta: criá-la falha como num disco cheio.
+    escrever(&raiz, ".brisasync-esvaziando", "x");
+    let marca = Marca {
+        modo: Modo::DaNuvem,
+        nuvem: "x:nuvem".into(),
+        computador: c.local.to_string_lossy().into(),
+        lixeira: raiz.join("p/2020-01-01/r").to_string_lossy().into(),
+        grupo: String::new(),
+        guardou: true,
+    };
+    gravar_marca(&c.state.dir, "p", &marca).unwrap();
+    let erro = esvaziar_lixeira_local(&c.state).await.unwrap_err();
+    assert_eq!(erro.code.as_deref(), Some("pasta_sincronizando"), "{erro}");
+    assert_eq!(walk(&raiz).len(), 1, "{:?}", walk(&raiz));
+    assert!(raiz.join("p/2020-01-01/r/fica.txt").exists());
+    c.encerrar().await;
+}
+
+/// Duas vezes Esvaziar: a segunda não fica esperando a primeira, é recusada.
+#[tokio::test]
+async fn esvaziar_de_novo_durante_o_primeiro_e_recusado() {
+    let Some(c) = Cena::nova("duasvezes", &Modo::DaNuvem).await else {
+        return;
+    };
+    escrever(&c.state.dir, "lixeira/dois/velha.txt", "velha");
+    // Segura o primeiro no meio.
+    let guarda = c.state.lixeira_trava.lock().await;
+    let mut primeiro = Box::pin(esvaziar_lixeira_local(&c.state));
+    let espera = tokio::time::timeout(Duration::from_millis(100), &mut primeiro).await;
+    assert!(espera.is_err());
+    let curto = Duration::from_secs(2);
+    let segundo = tokio::time::timeout(curto, esvaziar_lixeira_local(&c.state)).await;
+    let erro = segundo.expect("ficou esperando").unwrap_err();
+    assert_eq!(erro.code.as_deref(), Some("lixeira_esvaziando"));
+    drop(guarda);
+    primeiro.as_mut().await.unwrap();
+    drop(primeiro);
+    assert!(walk(&c.state.dir.join("lixeira")).is_empty());
+    esvaziar_lixeira_local(&c.state).await.unwrap();
+    c.encerrar().await;
+}
+
 /// O app morreu e o motor dele seguiu copiando: reaberto, ele não pode passar por
 /// cima do que a pessoa editou depois.
 #[cfg(target_os = "linux")]

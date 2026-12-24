@@ -2254,7 +2254,8 @@ const DE_SAIDA: &str = ".brisasync-esvaziando";
 
 /// Renomeia para `DE_SAIDA` o conteúdo da lixeira local `root`, menos a subpasta
 /// de cada pasta em `ocupadas` (a rodada dela pode estar guardando arquivos lá
-/// agora). Devolve `true` se pulou alguma coisa. Um erro num item não para o
+/// agora). O que não dá para renomear (sem espaço nem para a pasta nova) é
+/// apagado ali mesmo. Devolve `true` se pulou alguma coisa. Um erro num item não para o
 /// resto; o primeiro é devolvido no fim. De um link, sai só o link.
 fn separar_lixeira_em(root: &Path, ocupadas: &[String]) -> AppResult<bool> {
     let entradas = match std::fs::read_dir(root) {
@@ -2264,7 +2265,7 @@ fn separar_lixeira_em(root: &Path, ocupadas: &[String]) -> AppResult<bool> {
         Err(erro) => return Err(erro_esvaziar_lixeira(&erro)),
     };
     let destino = root.join(DE_SAIDA).join(super::new_id());
-    std::fs::create_dir_all(&destino).map_err(|erro| erro_esvaziar_lixeira(&erro))?;
+    let separa = std::fs::create_dir_all(&destino).is_ok();
     let mut pulou = false;
     let mut primeiro_erro = None;
     for entrada in entradas {
@@ -2278,7 +2279,13 @@ fn separar_lixeira_em(root: &Path, ocupadas: &[String]) -> AppResult<bool> {
                 pulou = true;
                 return Ok(());
             }
-            std::fs::rename(entrada.path(), destino.join(nome))
+            if separa && std::fs::rename(entrada.path(), destino.join(nome)).is_ok() {
+                Ok(())
+            } else if pasta {
+                std::fs::remove_dir_all(entrada.path())
+            } else {
+                remover_link(&entrada.path())
+            }
         });
         if let Err(erro) = separada {
             primeiro_erro.get_or_insert(erro);
@@ -2290,9 +2297,25 @@ fn separar_lixeira_em(root: &Path, ocupadas: &[String]) -> AppResult<bool> {
     }
 }
 
+/// Apaga um arquivo ou um link, sem tocar no que o link aponta. No Windows, o link
+/// para pasta sai como pasta.
+fn remover_link(caminho: &Path) -> std::io::Result<()> {
+    std::fs::remove_file(caminho).or_else(|erro| match cfg!(windows) {
+        true => std::fs::remove_dir(caminho).map_err(|_| erro),
+        false => Err(erro),
+    })
+}
+
 /// Apaga o que `separar_lixeira_em` tirou, desta vez ou de uma interrompida.
 fn apagar_o_que_saiu(root: &Path) -> std::io::Result<()> {
-    match std::fs::remove_dir_all(root.join(DE_SAIDA)) {
+    let de_saida = root.join(DE_SAIDA);
+    let pasta = std::fs::symlink_metadata(&de_saida).is_ok_and(|m| m.is_dir());
+    let resultado = if pasta {
+        std::fs::remove_dir_all(de_saida)
+    } else {
+        std::fs::remove_file(de_saida)
+    };
+    match resultado {
         Err(erro) if erro.kind() != std::io::ErrorKind::NotFound => Err(erro),
         _ => Ok(()),
     }
@@ -2327,6 +2350,15 @@ pub(super) async fn separar_lixeira_local(
 }
 
 pub(super) async fn esvaziar_lixeira_local(state: &AppState) -> AppResult<()> {
+    let Ok(_unico) = state.esvaziando.try_lock() else {
+        return Err(AppError::com_codigo(
+            "lixeira_esvaziando",
+            crate::idioma::texto(
+                "a lixeira já está sendo esvaziada. Espere terminar",
+                "the trash is already being emptied. Wait for it to finish",
+            ),
+        ));
+    };
     let guarda = state.lixeira_trava.lock().await;
     let separada = separar_lixeira_local(state, &guarda).await;
     let dir = state.dir.clone();

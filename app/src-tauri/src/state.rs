@@ -99,6 +99,8 @@ pub struct AppState {
     /// descarte da resolução de conflitos. Sem ela, duas leituras-e-escritas
     /// do índice ao mesmo tempo perdiam entradas.
     pub lixeira_trava: Mutex<()>,
+    /// Um Esvaziar da lixeira local está em curso: o segundo é recusado.
+    pub esvaziando: Mutex<()>,
     /// Atualização (ou saída) em curso: nenhuma rodada começa e a pausa não
     /// pode ser desfeita nem trocada até a atualização falhar e devolver o
     /// estado anterior (`commands::system::PausaAnterior`).
@@ -515,6 +517,7 @@ impl AppState {
             niveis_de_cota: Mutex::new(niveis_de_cota.unwrap_or_default()),
             conexao: Mutex::new(()),
             lixeira_trava: Mutex::new(()),
+            esvaziando: Mutex::new(()),
             conflitos_incompletos: Mutex::new(Vec::new()),
             varredura_conflitos: Mutex::new(()),
             tamanho_em_curso: Mutex::new(None),
