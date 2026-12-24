@@ -849,7 +849,7 @@ async fn destino_trocado_recebe_de_volta_ou_avisa() {
         }
         c.rodar().await.unwrap();
         assert!(!c.tem_marca());
-        assert_eq!(walk(&novo).len(), 13);
+        assert_eq!(arvore(&novo).len(), 13);
         if existe {
             conferir_volta(&c, &antes);
         } else {

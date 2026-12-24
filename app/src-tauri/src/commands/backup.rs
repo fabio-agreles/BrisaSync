@@ -110,6 +110,16 @@ pub(crate) struct Copia {
 }
 
 impl Copia {
+    #[cfg(test)]
+    pub fn com_falha(nome: &str, erro: &str, guardou: bool) -> Self {
+        Self {
+            guardou,
+            erros: 1,
+            falhas: [(nome.to_string(), erro.to_string())].into(),
+            ..Self::default()
+        }
+    }
+
     pub fn nomes(&self) -> &[String] {
         &self.nomes
     }
@@ -219,7 +229,15 @@ pub(crate) async fn anotar_tarefa(
             false => Fim::Erro(status["error"].as_str().unwrap_or_default()),
         };
         let id = &record.profile_id;
-        espera::anotar(&state.dir, id, lixeira, copia, fim, record.manual);
+        espera::anotar(
+            &state.dir,
+            id,
+            lixeira,
+            copia,
+            fim,
+            record.manual,
+            &record.alvo.1,
+        );
     }
     Some(copia.total != Some(0))
 }

@@ -58,6 +58,43 @@ impl Falha {
             ate: agora.saturating_add(minutos * 60_000),
         }
     }
+
+    /// Nunca espera mais que o próprio intervalo: o relógio podia estar adiantado
+    /// na hora da falha.
+    fn encurtar(&mut self, agora: u64) {
+        self.ate = self.ate.min(agora.saturating_add(self.minutos * 60_000));
+    }
+}
+
+/// O erro sem o caminho do arquivo: `IMG 503.jpg` não é o servidor fora do ar.
+/// `nome` = o arquivo, se se sabe qual; `raiz` = a pasta do computador.
+pub(crate) fn sem_caminhos(erro: &str, nome: Option<&str>, raiz: &str) -> String {
+    // A troca não muda o tamanho: as posições valem para o texto original.
+    let texto = erro.replace('\\', "/");
+    let raiz = raiz.replace('\\', "/");
+    let na_raiz = texto.find(&raiz).filter(|_| !raiz.is_empty());
+    let inteiro = |parte: &str| {
+        let inicio = |(i, _): &(usize, &str)| *i == 0 || texto[..*i].ends_with(['/', '"']);
+        texto.rmatch_indices(parte).find(inicio).map(|(i, _)| i)
+    };
+    let do_nome = nome.filter(|nome| !nome.is_empty()).and_then(|nome| {
+        let ultimo = nome.rsplit('/').next().unwrap_or(nome);
+        inteiro(ultimo).map(|i| {
+            let comeco = inteiro(nome).map_or(i, |inicio| inicio.min(i));
+            (comeco, i + ultimo.len())
+        })
+    });
+    let (comeco, resto) = match (do_nome, na_raiz) {
+        (Some((comeco, fim)), _) => {
+            let causa = erro[fim..].split_once(": ").map(|(_, causa)| causa);
+            (na_raiz.map_or(comeco, |i| i.min(comeco)), causa)
+        }
+        (None, Some(i)) => (i, erro[i..].rsplit_once(": ").map(|(_, causa)| causa)),
+        (None, None) => return erro.to_string(),
+    };
+    let antes = erro[..comeco].rsplit_once(": ").map(|(antes, _)| antes);
+    let partes: Vec<&str> = antes.into_iter().chain(resto).collect();
+    partes.join(": ")
 }
 
 /// O que deu errado com um arquivo e o que fazer, sem o texto do rclone quando a
@@ -155,9 +192,13 @@ fn aviso(memoria: &Memoria) -> Option<AppError> {
 
 /// A pasta inteira espera? Só vale para as rodadas automáticas.
 pub(super) fn pasta_em_espera(dados: &Path, id: &str) -> bool {
-    memoria::ler(dados, id)
-        .pasta
-        .is_some_and(|falha| falha.ate > now_ms())
+    let agora = now_ms();
+    memoria::mudar(dados, id, |memoria| {
+        memoria.pasta.as_mut().is_some_and(|falha| {
+            falha.encurtar(agora);
+            falha.ate > agora
+        })
+    })
 }
 
 pub(super) fn erro_em_espera() -> AppError {
@@ -201,6 +242,7 @@ pub(super) fn de_fora(dados: &Path, id: &str, origem: Option<&Path>, manual: boo
     let agora = now_ms();
     memoria::mudar(dados, id, |memoria| {
         memoria.falhas.retain(|nome, falha| {
+            falha.encurtar(agora);
             let espera = !manual && falha.ate > agora;
             match origem
                 .filter(|_| !espera)
@@ -234,7 +276,15 @@ pub(super) enum Fim<'a> {
 
 /// O que a rodada terminada (e não parada pelo app) diz das esperas. Uma vez por
 /// rodada, que é reconhecida pela `lixeira` dela.
-pub(super) fn anotar(dados: &Path, id: &str, lixeira: &str, copia: &Copia, fim: Fim, manual: bool) {
+pub(super) fn anotar(
+    dados: &Path,
+    id: &str,
+    lixeira: &str,
+    copia: &Copia,
+    fim: Fim,
+    manual: bool,
+    raiz: &str,
+) {
     let agora = now_ms();
     memoria::mudar(dados, id, |memoria| {
         if memoria.rodada == lixeira {
@@ -276,19 +326,27 @@ pub(super) fn anotar(dados: &Path, id: &str, lixeira: &str, copia: &Copia, fim: 
             }
             Fim::Parcial(erro) | Fim::Erro(erro) => erro,
         };
-        let geral = copia.falhas.iter().find(|(_, erro)| e_geral(erro));
+        // O da tarefa costuma repetir o de um arquivo, que já diz qual é.
+        let repetido = copia.falhas.values().any(|falha| erro.contains(falha));
+        let da_tarefa = sem_caminhos(erro, None, raiz);
+        let falhas: Vec<(&String, String)> = copia
+            .falhas
+            .iter()
+            .map(|(nome, erro)| (nome, sem_caminhos(erro, Some(nome), raiz)))
+            .collect();
+        let geral = falhas.iter().find(|(_, erro)| e_geral(erro));
         let geral = geral
-            .map(|(nome, erro)| (Some(nome), erro.as_str()))
-            .or_else(|| e_geral(erro).then_some((None, erro)));
+            .map(|(nome, erro)| (Some(*nome), erro.as_str()))
+            .or_else(|| (!repetido && e_geral(&da_tarefa)).then_some((None, da_tarefa.as_str())));
         let mut dos_arquivos = 0;
         // Sem uma regra que case só ele, quem espera é a pasta.
         let sem_regra = copia.falhas.keys().find(|nome| links::ilegivel(nome));
-        for (nome, erro) in copia.falhas.iter().filter(|(_, erro)| !e_geral(erro)) {
+        for (nome, erro) in falhas.iter().filter(|(_, erro)| !e_geral(erro)) {
             if links::ilegivel(nome) {
                 continue;
             }
-            let falha = Falha::de_novo(memoria.falhas.get(nome), erro, manual, agora);
-            memoria.falhas.insert(nome.clone(), falha);
+            let falha = Falha::de_novo(memoria.falhas.get(*nome), erro, manual, agora);
+            memoria.falhas.insert(nome.to_string(), falha);
             dos_arquivos += 1;
         }
         let sem_nome = sem_regra.is_some()
@@ -302,7 +360,7 @@ pub(super) fn anotar(dados: &Path, id: &str, lixeira: &str, copia: &Copia, fim: 
         }
         // Só o que foi para a lixeira custa espaço a cada tentativa.
         memoria.pasta = (copia.guardou && (geral.is_some() || sem_nome))
-            .then(|| Falha::de_novo(memoria.pasta.as_ref(), erro, manual, agora));
+            .then(|| Falha::de_novo(memoria.pasta.as_ref(), &da_tarefa, manual, agora));
         memoria.aviso = match geral {
             Some((nome, erro)) => Some(aviso_geral(nome, erro)),
             None if sem_regra.is_some() => sem_regra.map(|nome| {
@@ -371,5 +429,87 @@ mod tests {
             "The process cannot access the file because it is being used by another process.";
         let tres = Falha::de_novo(Some(&dois), aberto, false, 0);
         assert!(tres.motivo.contains("outro programa"), "{}", tres.motivo);
+    }
+
+    fn pasta_de_dados(nome: &str) -> std::path::PathBuf {
+        let dados = std::env::temp_dir().join(format!("brisasync-{nome}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dados);
+        std::fs::create_dir_all(&dados).unwrap();
+        dados
+    }
+
+    /// O nome do arquivo não diz a causa: `IMG 503.jpg` não é o servidor fora do ar.
+    #[test]
+    fn a_causa_nao_vem_do_nome_do_arquivo() {
+        let raiz = "/home/ana/rate limit 429";
+        let nomes = [
+            "Fotos/IMG 503.jpg",
+            "Obra 502/planta.pdf",
+            "Contas/i-o timeout e rate limit.txt",
+            "connection refused/a",
+            "no space left on device: 1.txt",
+            "a: timeout: b.txt",
+            "a",
+        ];
+        for (i, nome) in nomes.into_iter().enumerate() {
+            let dados = pasta_de_dados("causa");
+            let no_windows = nome.replace('/', "\\");
+            for (j, erro) in [
+                format!("failed to open source object: open {raiz}/{nome}: permission denied"),
+                format!("open \\\\?\\C:\\x 503\\{no_windows}: Access is denied."),
+                format!("rename {raiz}/{nome}.1a2b3c4d.partial {raiz}/{nome}: permission denied"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let copia = Copia::com_falha(nome, &erro, true);
+                let rodada = format!("{i}-{j}");
+                anotar(&dados, "p", &rodada, &copia, Fim::Erro(&erro), false, raiz);
+                let memoria = memoria::ler(&dados, "p");
+                assert_eq!(memoria.falhas[nome].causa, "permissao", "{erro}");
+                assert_eq!(memoria.pasta, None, "{erro}");
+                assert_eq!(memoria.aviso.unwrap().1, ARQUIVO_FALHOU, "{erro}");
+            }
+            // A causa de verdade continua valendo.
+            let erro = format!("write {raiz}/{nome}.1a2b.partial: no space left on device");
+            let copia = Copia::com_falha(nome, &erro, false);
+            anotar(&dados, "p", "fim", &copia, Fim::Erro(&erro), false, raiz);
+            assert_eq!(
+                memoria::ler(&dados, "p").aviso.unwrap().1,
+                "espaco",
+                "{erro}"
+            );
+            let _ = std::fs::remove_dir_all(&dados);
+        }
+    }
+
+    #[test]
+    fn sem_o_nome_do_arquivo_vale_o_que_vem_depois_da_pasta() {
+        let limpo = |erro| sem_caminhos(erro, None, "/r");
+        let erro = "failed to open: open /r/timeout 503/x: permission denied";
+        assert_eq!(limpo(erro), "failed to open: permission denied");
+        for igual in ["Get \"https://x/y\": i/o timeout", "", "status 503"] {
+            assert_eq!(limpo(igual), igual);
+        }
+    }
+
+    /// O relógio estava adiantado na hora da falha: a espera não vai até lá.
+    #[test]
+    fn espera_no_futuro_distante_e_encurtada() {
+        let dados = pasta_de_dados("relogio");
+        let longe = now_ms() + 5 * 365 * 86_400_000;
+        memoria::mudar(&dados, "p", |memoria| {
+            let mut falha = Falha::de_novo(None, "permission denied", false, 0);
+            falha.ate = longe;
+            memoria.pasta = Some(falha.clone());
+            memoria.falhas.insert("a".into(), falha);
+        });
+        assert!(pasta_em_espera(&dados, "p"));
+        assert_eq!(de_fora(&dados, "p", None, false), ["a"]);
+        let memoria = memoria::ler(&dados, "p");
+        let limite = now_ms() + 30 * 60_000;
+        assert!(memoria.pasta.unwrap().ate <= limite);
+        assert!(memoria.falhas["a"].ate <= limite);
+        let _ = std::fs::remove_dir_all(&dados);
     }
 }

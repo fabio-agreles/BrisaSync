@@ -734,8 +734,7 @@ async fn concluir_rodada(
         ..
     } = resultado;
     // "bisync aborted" sozinho não diz a causa: junta o motivo do log.
-    let raw_error = erro_da_rodada(&error, &log);
-    let error = friendly_error(&raw_error);
+    let (raw_error, error) = erros_da_rodada(record, &error, &log);
 
     // Rodada de configuração antiga: nada dela (atividade, aviso, nova
     // tentativa) pode recair sobre a pasta editada.
@@ -796,7 +795,29 @@ async fn concluir_rodada(
         mostrar_notificacao(app, titulo, &detail);
     }
 
-    agendar_repeticao(app, state, record, success, &error, auto_retry).await;
+    // O texto de um backup pode trazer um nome de arquivo que imite um erro.
+    let causa = if record.modo.e_backup() {
+        &raw_error
+    } else {
+        &error
+    };
+    agendar_repeticao(app, state, record, success, causa, auto_retry).await;
+}
+
+/// O erro que diz a causa e o que se mostra. O de um backup é classificado sem o
+/// caminho do arquivo, mas, desconhecido, aparece inteiro.
+fn erros_da_rodada(record: &JobRecord, erro: &str, log: &str) -> (String, String) {
+    let bruto = erro_da_rodada(erro, log);
+    if !record.modo.e_backup() {
+        let amigavel = friendly_error(&bruto);
+        return (bruto, amigavel);
+    }
+    let causa = crate::commands::sem_caminhos(&bruto, None, &record.alvo.1);
+    let amigavel = match friendly_error(&causa) {
+        igual if igual == causa => bruto,
+        conhecido => conhecido,
+    };
+    (causa, amigavel)
 }
 
 /// O que torna a rodada digna de uma linha na atividade.
@@ -969,8 +990,7 @@ pub(crate) async fn aplicar_se_terminou(state: &AppState, job_id: u64, geracao: 
         }
         Conclusao::Nada => return true,
     }
-    let bruto = erro_da_rodada(&error, &log);
-    let error = friendly_error(&bruto);
+    let (bruto, error) = erros_da_rodada(&record, &error, &log);
     if let Some(Gravado {
         caminhos,
         novidade,
