@@ -2019,6 +2019,9 @@ fn collect_trash_items(
             continue;
         }
         let path = entry.path();
+        if dir == root && entry.file_name() == DE_SAIDA {
+            continue;
+        }
         if tipo.is_dir() {
             // O que ainda vai voltar ao destino de um backup não vence.
             let pendente = pendentes.contains(&path);
@@ -2136,6 +2139,9 @@ pub(super) fn varrer_lixeira(dir_do_app: &Path, agora: u64) -> Vec<TrashItem> {
 /// `let _g = state.lixeira_trava.lock().await;` antes do `spawn_blocking` e
 /// solto só depois do `.await` dele; a função não trava sozinha.
 pub(crate) fn purgar_lixeira_vencida(state: &AppState) {
+    if let Err(erro) = apagar_o_que_saiu(&state.dir.join("lixeira")) {
+        eprintln!("lixeira local: sobrou o que já tinha sido esvaziado: {erro}");
+    }
     varrer_lixeira(&state.dir, now_ms());
 }
 
@@ -2241,57 +2247,55 @@ pub(super) async fn restaurar_item(
     Ok(target.to_string_lossy().to_string())
 }
 
-/// Apaga o conteúdo da lixeira local `root`, menos a subpasta de cada pasta em
-/// `ocupadas` (o bisync dela pode estar guardando arquivos lá agora). A
-/// própria `root` fica. Devolve `true` se pulou alguma coisa. Um erro ao
-/// apagar um item não para o resto; o primeiro é devolvido no fim.
-fn esvaziar_lixeira_em(root: &Path, ocupadas: &[String]) -> AppResult<bool> {
+/// Pasta, dentro da lixeira local, do que já saiu dela e falta apagar. Fica no
+/// mesmo disco, para o renomear valer, e não aparece na lista. O que sobrar de
+/// uma queda sai na limpeza seguinte.
+const DE_SAIDA: &str = ".brisasync-esvaziando";
+
+/// Renomeia para `DE_SAIDA` o conteúdo da lixeira local `root`, menos a subpasta
+/// de cada pasta em `ocupadas` (a rodada dela pode estar guardando arquivos lá
+/// agora). Devolve `true` se pulou alguma coisa. Um erro num item não para o
+/// resto; o primeiro é devolvido no fim. De um link, sai só o link.
+fn separar_lixeira_em(root: &Path, ocupadas: &[String]) -> AppResult<bool> {
     let entradas = match std::fs::read_dir(root) {
         Ok(entradas) => entradas,
         // Sem lixeira ainda: nada a esvaziar.
         Err(erro) if erro.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(erro) => return Err(erro_esvaziar_lixeira(&erro)),
     };
+    let destino = root.join(DE_SAIDA).join(super::new_id());
+    std::fs::create_dir_all(&destino).map_err(|erro| erro_esvaziar_lixeira(&erro))?;
     let mut pulou = false;
     let mut primeiro_erro = None;
     for entrada in entradas {
-        let entrada = match entrada {
-            Ok(entrada) => entrada,
-            Err(erro) => {
-                primeiro_erro.get_or_insert(erro);
-                continue;
+        let separada = entrada.and_then(|entrada| {
+            let nome = entrada.file_name();
+            if nome == DE_SAIDA {
+                return Ok(());
             }
-        };
-        let tipo = match entrada.file_type() {
-            Ok(tipo) => tipo,
-            Err(erro) => {
-                primeiro_erro.get_or_insert(erro);
-                continue;
+            let pasta = entrada.file_type()?.is_dir() && !e_link(&entrada);
+            if pasta && ocupadas.iter().any(|id| nome == id.as_str()) {
+                pulou = true;
+                return Ok(());
             }
-        };
-        let caminho = entrada.path();
-        let link = e_link(&entrada);
-        let nome = entrada.file_name().to_string_lossy().to_string();
-        if tipo.is_dir() && !link && ocupadas.contains(&nome) {
-            pulou = true;
-            continue;
-        }
-        // Link: apaga só o link, nunca o que ele aponta.
-        let apagou = if link {
-            std::fs::remove_file(&caminho).or_else(|_| std::fs::remove_dir(&caminho))
-        } else if tipo.is_dir() {
-            std::fs::remove_dir_all(&caminho)
-        } else {
-            std::fs::remove_file(&caminho)
-        };
-        if let Err(erro) = apagou {
+            std::fs::rename(entrada.path(), destino.join(nome))
+        });
+        if let Err(erro) = separada {
             primeiro_erro.get_or_insert(erro);
         }
     }
-    if let Some(erro) = primeiro_erro {
-        return Err(erro_esvaziar_lixeira(&erro));
+    match primeiro_erro {
+        Some(erro) => Err(erro_esvaziar_lixeira(&erro)),
+        None => Ok(pulou),
     }
-    Ok(pulou)
+}
+
+/// Apaga o que `separar_lixeira_em` tirou, desta vez ou de uma interrompida.
+fn apagar_o_que_saiu(root: &Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(root.join(DE_SAIDA)) {
+        Err(erro) if erro.kind() != std::io::ErrorKind::NotFound => Err(erro),
+        _ => Ok(()),
+    }
 }
 
 fn erro_esvaziar_lixeira(erro: &std::io::Error) -> AppError {
@@ -2306,19 +2310,32 @@ pub async fn empty_trash(state: State<'_, AppState>) -> AppResult<()> {
     esvaziar_lixeira_local(&state).await
 }
 
-pub(super) async fn esvaziar_lixeira_local(state: &AppState) -> AppResult<()> {
-    let _guarda = state.lixeira_trava.lock().await;
+/// Tira da lixeira local tudo o que não está em uso, só renomeando. Sob a
+/// admissão: uma rodada que comece depois já grava numa pasta nova. Peça a
+/// guarda de `lixeira_trava`. Devolve se pulou alguma pasta.
+pub(super) async fn separar_lixeira_local(
+    state: &AppState,
+    _guarda: &tokio::sync::MutexGuard<'_, ()>,
+) -> AppResult<bool> {
+    let _admissao = state.admissao.lock().await;
     // Quem só espera a vez na fila ainda não usa a lixeira.
     let mut ocupadas = state.pastas_rodando().await;
     // Nem o que ainda vai voltar ao destino de um backup.
     ocupadas.extend(super::devolucao::pastas_com_devolucao(&state.dir));
+    let root = state.dir.join("lixeira");
+    em_segundo_plano(move || separar_lixeira_em(&root, &ocupadas)).await
+}
+
+pub(super) async fn esvaziar_lixeira_local(state: &AppState) -> AppResult<()> {
+    let guarda = state.lixeira_trava.lock().await;
+    let separada = separar_lixeira_local(state, &guarda).await;
     let dir = state.dir.clone();
-    let pulou = em_segundo_plano(move || {
-        let resultado = esvaziar_lixeira_em(&dir.join("lixeira"), &ocupadas);
+    let apagada = em_segundo_plano(move || {
+        let root = dir.join("lixeira");
+        let resultado = apagar_o_que_saiu(&root);
         // O índice acompanha o que ficou (nada, ou a lixeira das pastas
         // puladas), mesmo que algum item não tenha saído.
         let index_path = indice_lixeira_em(&dir);
-        let root = dir.join("lixeira");
         let mut indice = carregar_indice_lixeira(&index_path);
         indice
             .retain(|rel, _| std::fs::symlink_metadata(root.join(rel)).is_ok_and(|m| m.is_file()));
@@ -2327,9 +2344,11 @@ pub(super) async fn esvaziar_lixeira_local(state: &AppState) -> AppResult<()> {
         } else {
             let _ = crate::state::write_json(&index_path, &indice);
         }
-        resultado
+        resultado.map_err(|erro| erro_esvaziar_lixeira(&erro))
     })
-    .await?;
+    .await;
+    let pulou = separada?;
+    apagada?;
     if pulou {
         return Err(AppError::com_codigo(
             "pasta_sincronizando",
@@ -3632,6 +3651,12 @@ mod tests {
             vec!["p1/novo.txt".to_string()]
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn esvaziar_lixeira_em(root: &Path, ocupadas: &[String]) -> AppResult<bool> {
+        let pulou = separar_lixeira_em(root, ocupadas)?;
+        apagar_o_que_saiu(root)?;
+        Ok(pulou)
     }
 
     #[test]

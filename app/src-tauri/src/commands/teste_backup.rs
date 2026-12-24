@@ -4,7 +4,9 @@
 
 use super::backup::ORIGEM_VAZIA;
 use super::devolucao::{devolver_em_segundo_plano, devolver_ou_avisar, ler_marca};
-use super::files::{esvaziar_lixeira_da_nuvem, esvaziar_lixeira_local, varrer_lixeira};
+use super::files::{
+    esvaziar_lixeira_da_nuvem, esvaziar_lixeira_local, separar_lixeira_local, varrer_lixeira,
+};
 use super::previa::prever;
 use super::sincronia::*;
 use super::teste_bisync::{
@@ -1017,6 +1019,46 @@ fn inteiros(c: &Cena) -> Vec<Vec<u8>> {
         .filter(|(nome, _)| !nome.ends_with(".partial"))
         .map(|(_, conteudo)| conteudo)
         .collect()
+}
+
+/// Uma rodada começa e termina enquanto a lixeira antiga ainda é apagada: o que
+/// ela guardou fica, em todos os modos.
+#[tokio::test]
+async fn esvaziar_nao_alcanca_o_que_uma_rodada_guardou_depois() {
+    let Some(c) = Cena::nova("corrida", &Modo::DaNuvem).await else {
+        return;
+    };
+    escrever(&c.state.dir, "lixeira/p/velha.txt", "velha");
+    escrever(&c.state.dir, "lixeira/dois/velha.txt", "velha");
+    escrever(&c.state.dir, "lixeira/conflitos/1/velha.txt", "velha");
+    escrever_em(&c.nuvem, "a.txt", b"v2", 50);
+    escrever_em(&c.local, "a.txt", b"v1", 90);
+    // O começo do Esvaziar; a exclusão de uma lixeira grande leva segundos.
+    let guarda = c.state.lixeira_trava.lock().await;
+    let pulou = separar_lixeira_local(&c.state, &guarda).await.unwrap();
+    assert!(!pulou);
+    drop(guarda);
+    c.rodar().await.unwrap();
+    escrever(&c.state.dir, "lixeira/dois/nova.txt", "guardada depois");
+    // Nem a lista mostra o que está de saída.
+    let nomes = |c: &Cena| -> Vec<String> {
+        let mut nomes: Vec<_> = varrer_lixeira(&c.state.dir, super::now_ms())
+            .into_iter()
+            .map(|item| item.relative_path)
+            .collect();
+        nomes.sort();
+        nomes
+    };
+    assert_eq!(nomes(&c), ["dois/nova.txt", "p/a.txt"]);
+    // O app caiu antes de apagar: a limpeza da próxima abertura termina.
+    super::files::purgar_lixeira_vencida(&c.state);
+    assert_eq!(c.na_lixeira(), [b"v1".to_vec()]);
+    let raiz = c.state.dir.join("lixeira");
+    let sobrou = walk(&raiz).len();
+    assert_eq!(sobrou, 2, "ficou lixo escondido: {:?}", walk(&raiz));
+    esvaziar_lixeira_local(&c.state).await.unwrap();
+    assert!(walk(&raiz).is_empty());
+    c.encerrar().await;
 }
 
 /// Gerador simples e repetível.
