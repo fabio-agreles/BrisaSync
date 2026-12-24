@@ -2362,6 +2362,11 @@ impl Sorte {
     }
 }
 
+#[cfg(unix)]
+const LINKS_DE_PASTA: [&str; 4] = ["d1/ln", "cache.tmp", "d1/Pasta：1", "d1/nova\nlinha"];
+#[cfg(unix)]
+const LINKS_DE_ARQUIVO: [&str; 3] = ["d1/arq", "d1/Aula：2", "solto.tmp"];
+
 /// Ações ao acaso dos dois lados, com rodadas paradas e motor morto: todo
 /// conteúdo que já esteve no destino está nele ou na lixeira, a não ser o que a
 /// própria pessoa trocou lá; e a origem só muda pela mão dela.
@@ -2389,16 +2394,39 @@ async fn ao_acaso_nada_se_perde_e_a_origem_nunca_muda() {
             v.resize(v.len() + sorte.ate(500_000), b'.');
             v
         };
-        // No destino do computador, uma pasta e um arquivo são links.
+        // Metade dos nomes é das que o motor mostra de outro jeito ou vizinha deles.
+        let nome_do_arquivo = |n: usize| {
+            let dificeis = [
+                "Aula–2",
+                "Aula:2",
+                "Aulaé2",
+                "linha\nnova",
+                "linha␊nova",
+                "（é）",
+            ];
+            dificeis.get(n).map_or(format!("f{n}"), |n| n.to_string())
+        };
+        c.state.settings.lock().await.ignore_rules = vec!["*.tmp".into()];
+        // No destino do computador há links para pastas e para um arquivo.
         let fora = c.raiz.join("fora");
         escrever_em(&fora, "f0", b"so da pessoa", 900);
         let com_links = *modo == Modo::DaNuvem;
         if com_links {
             fs::create_dir_all(c.local.join("d1")).unwrap();
-            symlink(&fora, c.local.join("d1/ln")).unwrap();
-            symlink(fora.join("f0"), c.local.join("d1/arq")).unwrap();
+            for pasta in LINKS_DE_PASTA {
+                symlink(&fora, c.local.join(pasta)).unwrap();
+            }
+            for arquivo in LINKS_DE_ARQUIVO {
+                symlink(fora.join("f0"), c.local.join(arquivo)).unwrap();
+            }
         }
-        let atras_de_link = |nome: &str| nome.starts_with("d1/ln/") || nome == "d1/arq";
+        let atras_de_link = |nome: &str| {
+            LINKS_DE_ARQUIVO.contains(&nome)
+                || LINKS_DE_PASTA.iter().any(|pasta| {
+                    let resto = nome.strip_prefix(pasta);
+                    resto.is_some_and(|resto| resto.starts_with('/'))
+                })
+        };
         let mut esvaziou = 0;
         for passo in 0..45 {
             // A pessoa mexe nos dois lados; no destino, o que ela tira é com ela.
@@ -2408,7 +2436,7 @@ async fn ao_acaso_nada_se_perde_e_a_origem_nunca_muda() {
                 } else {
                     c.origem()
                 };
-                let nome = format!("d{}/f{}", sorte.ate(3), sorte.ate(12));
+                let nome = format!("d{}/{}", sorte.ate(3), nome_do_arquivo(sorte.ate(12)));
                 let caminho = lado.join(&nome);
                 let no_destino = lado == c.destino();
                 let antigo = fs::read(&caminho).ok();
@@ -2435,9 +2463,17 @@ async fn ao_acaso_nada_se_perde_e_a_origem_nunca_muda() {
                     }
                 }
             }
-            for nome in ["d1/ln/f0", "d1/ln/f9", "d1/arq"] {
-                if sorte.ate(8) == 0 {
-                    escrever_em(c.origem(), nome, &novo(&mut sorte), 60);
+            let dentro = LINKS_DE_PASTA.iter().flat_map(|pasta| {
+                let nome = |arquivo| format!("{pasta}/{arquivo}");
+                [nome("f0"), nome("f9")]
+            });
+            let atras: Vec<String> = dentro
+                .chain(LINKS_DE_ARQUIVO.iter().map(|nome| nome.to_string()))
+                .collect();
+            for nome in atras {
+                // Uma regra da pessoa tira `solto.tmp` nos dois modos.
+                if sorte.ate(12) == 0 && nome != "solto.tmp" {
+                    escrever_em(c.origem(), &nome, &novo(&mut sorte), 60);
                 }
             }
             ja_no_destino.extend(inteiros(&c));
