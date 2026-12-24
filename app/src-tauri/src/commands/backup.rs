@@ -107,6 +107,8 @@ pub(crate) struct Copia {
     pub falhas: BTreeMap<String, String>,
     /// Quantos erros ele contou.
     pub erros: u64,
+    /// Quantos arquivos ele viu dos dois lados e comparou.
+    pub comparados: u64,
 }
 
 impl Copia {
@@ -153,6 +155,7 @@ impl Copia {
         if let Some(total) = stats["transfers"].as_u64() {
             self.total = Some(total.max(self.total.unwrap_or(0)));
             self.erros = self.erros.max(stats["errors"].as_u64().unwrap_or(0));
+            self.comparados = self.comparados.max(stats["checks"].as_u64().unwrap_or(0));
             // Uma simulação soma também o tamanho das versões que iriam para a
             // lixeira, sem dizer quanto: aí o tamanho fica desconhecido.
             let simulou_trocas = stats["renames"].as_u64() > stats["serverSideMoves"].as_u64();

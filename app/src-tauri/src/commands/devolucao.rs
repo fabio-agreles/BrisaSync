@@ -4,7 +4,7 @@
 //! sem nenhum erro ou depois da devolução, que copia da lixeira da rodada o que
 //! falta no destino, sem passar por cima de nada (ver `backup`).
 
-use super::backup::{alguns_nomes, copiar_ate_o_fim};
+use super::backup::{alguns_nomes, copiar_ate_o_fim, Copia};
 use super::previa::{erro_motor_parou, parar_simulacao};
 use super::sincronia::*;
 use super::{links, memoria, sinal, tipo_na_nuvem};
@@ -213,17 +213,27 @@ fn ocupado_no_computador(pasta: &Path, relativo: &Path) -> bool {
     false
 }
 
-/// O que está na lixeira da rodada e não chegou a `computador` nem está em
-/// `ocupados`.
-fn faltam_no_computador(marca: &Marca, ocupados: &[String]) -> std::io::Result<Vec<String>> {
+/// O que a comparação das listas não achou no destino, dentre os `total` itens da
+/// lixeira da rodada.
+struct Conferencia {
+    total: u64,
+    ausentes: Vec<String>,
+}
+
+fn conferir_as_listas_no_computador(
+    marca: &Marca,
+    ocupados: &[String],
+) -> std::io::Result<Conferencia> {
     let pasta = Path::new(&marca.computador);
     let arquivos = arquivos_em(Path::new(&marca.lixeira))?;
-    let faltam = arquivos.into_iter().filter(|relativo| {
+    let total = arquivos.len() as u64;
+    let ausentes = arquivos.into_iter().filter(|relativo| {
         let voltou = std::fs::symlink_metadata(pasta.join(relativo)).is_ok_and(|m| m.is_file())
             && !ocupado_no_computador(pasta, relativo);
         !voltou && !ocupados.contains(&com_barras(relativo))
     });
-    Ok(faltam.map(|relativo| com_barras(&relativo)).collect())
+    let ausentes = ausentes.map(|relativo| com_barras(&relativo)).collect();
+    Ok(Conferencia { total, ausentes })
 }
 
 /// Confere a pasta do computador antes de devolver a ela.
@@ -292,11 +302,14 @@ fn erro_nome_ilegivel(nome: &str) -> AppError {
 async fn conferir_na_nuvem(
     state: &AppState,
     marca: &Marca,
-) -> AppResult<(Vec<String>, Vec<String>)> {
-    let guardados = listar(state, &marca.lixeira, "", true).await?;
+) -> AppResult<(Vec<String>, Conferencia)> {
+    let guardados = listar(state, &marca.lixeira, "", true)
+        .await?
+        .unwrap_or_default();
+    let total = guardados.len() as u64;
     let mut vistas: HashMap<String, Option<HashMap<String, bool>>> = HashMap::new();
     let (mut ocupados, mut ausentes) = (Vec::new(), Vec::new());
-    for (relativo, _) in guardados.unwrap_or_default() {
+    for (relativo, _) in guardados {
         let partes: Vec<&str> = relativo.split('/').collect();
         let mut voltou = false;
         for i in 0..partes.len() {
@@ -323,31 +336,38 @@ async fn conferir_na_nuvem(
             ausentes.push(relativo);
         }
     }
-    Ok((ocupados, ausentes))
+    Ok((ocupados, Conferencia { total, ausentes }))
 }
 
-/// O que não voltou à nuvem nem está em `ocupados`.
-async fn faltam_na_nuvem(
+async fn conferir_as_listas_na_nuvem(
     state: &AppState,
     marca: &Marca,
     ocupados: &[String],
-) -> AppResult<Vec<String>> {
-    let (agora_ocupados, ausentes) = conferir_na_nuvem(state, marca).await?;
-    let mut faltam: Vec<String> = agora_ocupados
+) -> AppResult<Conferencia> {
+    let (agora_ocupados, mut conferencia) = conferir_na_nuvem(state, marca).await?;
+    let novos = agora_ocupados
         .into_iter()
-        .filter(|nome| !ocupados.contains(nome))
-        .collect();
-    let (conta, base) = marca.nuvem.split_once(':').unwrap_or_default();
-    for nome in ausentes {
-        // Há nuvem em que `A.txt` e `a.txt` são o mesmo arquivo: quem sabe é ela.
-        let caminho = format!("{base}/{nome}");
-        let caminho = caminho.trim_start_matches('/');
-        let tipo = tipo_na_nuvem(state, &format!("{conta}:"), caminho).await?;
-        if tipo.is_none() {
-            faltam.push(nome);
-        }
+        .filter(|nome| !ocupados.contains(nome));
+    conferencia.ausentes.extend(novos);
+    Ok(conferencia)
+}
+
+/// O que ainda falta, pelo critério do motor: para ele, um nome com o acento junto da
+/// letra ou separado dela é o mesmo, e em algumas nuvens a caixa também não conta.
+/// `simulada` = a mesma devolução, em simulação. Nada a copiar não basta: um arquivo
+/// que as regras excluíssem por engano não apareceria. Por isso ele tem de ter
+/// comparado todos os que não estão em `ocupados`.
+fn faltam_para_o_motor(conferencia: Conferencia, ocupados: usize, simulada: &Copia) -> Vec<String> {
+    let esperados = conferencia.total.saturating_sub(ocupados as u64);
+    let nada_falta =
+        simulada.total == Some(0) && simulada.erros == 0 && simulada.comparados >= esperados;
+    if nada_falta {
+        Vec::new()
+    } else if simulada.nomes().is_empty() {
+        conferencia.ausentes
+    } else {
+        simulada.nomes().to_vec()
     }
-    Ok(faltam)
 }
 
 fn erro_nao_voltaram(faltam: &[String]) -> AppError {
@@ -369,8 +389,9 @@ async fn pasta_e_sinal(pasta: &str, id: &str) -> AppResult<()> {
 }
 
 /// Copia de volta ao destino o que a rodada da `marca` tirou e não repôs, e tira
-/// a marca, depois de conferir cada item. Só com a vez e a pasta reservada. Não usa os filtros da pasta (o que
-/// foi tirado passou por eles), não toca no que já está lá nem passa por links.
+/// a marca, depois de conferir cada item. Só com a vez e a pasta reservada. Não usa
+/// os filtros da pasta (o que foi tirado passou por eles), não toca no que já está lá
+/// nem passa por links.
 /// `insistir` = a pessoa mandou seguir sem o `sinal` na pasta do computador.
 async fn devolver<F, Fut>(
     state: &AppState,
@@ -389,7 +410,7 @@ where
     // O motor não confirmou o começo dela (`RODADA_INCERTA`) e ela pode estar
     // copiando ainda, sem registro.
     let geracao = state.rclone.geracao();
-    if let Some(job) = procurar_rodada_do_grupo(state, &marca.grupo, geracao).await? {
+    if let Some(job) = procurar_rodada_viva(state, &marca.grupo, geracao).await? {
         if !parar_simulacao(state, job, geracao).await {
             return Err(erro_motor_parou());
         }
@@ -426,7 +447,7 @@ where
         )
     };
     if a_devolver.tem {
-        let copiar = |ocupados: &[String]| {
+        let copiar = |ocupados: &[String], simular: bool| {
             let regras = if sobe {
                 links::com_exclusoes_do_motor(ocupados, &[])
             } else {
@@ -437,11 +458,11 @@ where
                 "dstFs": marca.destino(),
                 "_async": true,
                 "_filter": { "FilterRule": regras },
-                "_config": { "IgnoreExisting": true },
+                "_config": { "IgnoreExisting": true, "DryRun": simular },
             });
             copiar_ate_o_fim(state, id, params, &conferir)
         };
-        let copia = match copiar(&a_devolver.ocupados).await {
+        let copia = match copiar(&a_devolver.ocupados, false).await {
             Err(erro) if sobe => {
                 conferir().await?;
                 a_devolver.ocupados = conferir_na_nuvem(state, marca).await?.0;
@@ -452,16 +473,23 @@ where
                 if let Some(nome) = a_devolver.ocupados.iter().find(|n| links::ilegivel(n)) {
                     return Err(erro_nome_ilegivel(nome));
                 }
-                copiar(&a_devolver.ocupados).await?
+                copiar(&a_devolver.ocupados, false).await?
             }
             copia => copia?,
         };
         let ocupados = &a_devolver.ocupados;
-        let faltam = if sobe {
-            faltam_na_nuvem(state, marca, ocupados).await?
+        let conferencia = if sobe {
+            conferir_as_listas_na_nuvem(state, marca, ocupados).await?
         } else {
             let (da_marca, ocupados) = (marca.clone(), ocupados.clone());
-            fora_do_executor(move || faltam_no_computador(&da_marca, &ocupados)).await??
+            fora_do_executor(move || conferir_as_listas_no_computador(&da_marca, &ocupados))
+                .await??
+        };
+        let faltam = if conferencia.ausentes.is_empty() {
+            Vec::new()
+        } else {
+            let simulada = copiar(ocupados, true).await?;
+            faltam_para_o_motor(conferencia, ocupados.len(), &simulada)
         };
         contar_devolucao(state, id, marca, copia.total.unwrap_or(0)).await;
         if !faltam.is_empty() {
@@ -585,7 +613,10 @@ where
         tirar_marca(&state.dir, id, &marca.lixeira);
         return Ok(true);
     }
-    if erro.code.as_deref() == Some(sinal::DESTINO_TROCADO) {
+    if matches!(
+        erro.code.as_deref(),
+        Some(sinal::DESTINO_TROCADO | sinal::SINAL_OCUPADO)
+    ) {
         return Err(erro);
     }
     let destino = marca.destino();
@@ -625,10 +656,22 @@ async fn avisar_que_ficou_na_lixeira(
 /// Lixeiras cuja devolução já foi tentada fora de uma rodada: uma vez cada. A
 /// rodada seguinte da pasta tenta de novo.
 static TENTADAS: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+/// As que esperam o motor anterior e já disseram isso.
+static A_ESPERA: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
-fn ja_tentada(lixeira: &str) -> bool {
-    let tentadas = TENTADAS.lock().unwrap_or_else(|e| e.into_inner());
-    tentadas.as_ref().is_some_and(|t| t.contains(lixeira))
+type Lixeiras = Mutex<Option<HashSet<String>>>;
+
+fn esta_em(lixeiras: &Lixeiras, lixeira: &str) -> bool {
+    let lixeiras = lixeiras.lock().unwrap_or_else(|e| e.into_inner());
+    lixeiras.as_ref().is_some_and(|l| l.contains(lixeira))
+}
+
+/// `false` = já estava.
+fn por_em(lixeiras: &Lixeiras, lixeira: &str) -> bool {
+    let mut lixeiras = lixeiras.lock().unwrap_or_else(|e| e.into_inner());
+    lixeiras
+        .get_or_insert_with(HashSet::new)
+        .insert(lixeira.to_string())
 }
 
 /// As devoluções que ainda não foram tentadas.
@@ -636,7 +679,7 @@ fn a_tentar(state: &AppState) -> Vec<(String, Marca)> {
     marcas(&state.dir)
         .into_iter()
         .filter_map(|(id, marca)| Some((id, marca?)))
-        .filter(|(_, marca)| !ja_tentada(&marca.lixeira))
+        .filter(|(_, marca)| !esta_em(&TENTADAS, &marca.lixeira))
         .collect()
 }
 
@@ -666,6 +709,10 @@ pub(crate) async fn devolver_em_segundo_plano(state: &AppState) -> bool {
         if conferir().await.is_err() {
             break;
         }
+        // Ainda à espera: nem toma a vez.
+        if esta_em(&A_ESPERA, &marca.lixeira) && state.rclone.sem_motor_anterior().await.is_err() {
+            continue;
+        }
         let Some(vez) = vez_livre(state).await else {
             break;
         };
@@ -686,12 +733,12 @@ pub(crate) async fn devolver_em_segundo_plano(state: &AppState) -> bool {
         }
         let espera = |e: &AppError| e.code.as_deref() == Some(MOTOR_ANTERIOR);
         // À espera do motor anterior nada foi tentado: volta no próximo ciclo.
-        if !resultado.as_ref().is_err_and(espera) {
-            TENTADAS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get_or_insert_with(HashSet::new)
-                .insert(marca.lixeira.clone());
+        if resultado.as_ref().is_err_and(espera) {
+            if !por_em(&A_ESPERA, &marca.lixeira) {
+                continue;
+            }
+        } else {
+            por_em(&TENTADAS, &marca.lixeira);
         }
         if pararam() {
             break;
@@ -797,5 +844,32 @@ mod tests {
         tirar_marca(&dados, "p", &marca.lixeira);
         assert_eq!(ler_marca(&dados, "p").unwrap(), None);
         let _ = std::fs::remove_dir_all(&dados);
+    }
+
+    /// Nada a copiar só prova que tudo voltou se o motor viu cada item.
+    #[test]
+    fn item_que_o_motor_nao_comparou_continua_faltando() {
+        let conferir = |total: u64, ocupados: usize, simulada: Copia| {
+            let ausentes = vec!["vizinho".to_string()];
+            faltam_para_o_motor(Conferencia { total, ausentes }, ocupados, &simulada)
+        };
+        let copia = |total, erros, comparados| {
+            let mut copia = Copia::default();
+            copia.total = total;
+            copia.erros = erros;
+            copia.comparados = comparados;
+            copia
+        };
+        assert!(conferir(3, 0, copia(Some(0), 0, 3)).is_empty());
+        assert!(conferir(3, 1, copia(Some(0), 0, 2)).is_empty());
+        // Excluído por engano, a copiar, com erro ou sem resposta.
+        for simulada in [
+            copia(Some(0), 0, 2),
+            copia(Some(1), 0, 2),
+            copia(Some(0), 1, 3),
+            copia(None, 0, 0),
+        ] {
+            assert_eq!(conferir(3, 0, simulada), ["vizinho"]);
+        }
     }
 }

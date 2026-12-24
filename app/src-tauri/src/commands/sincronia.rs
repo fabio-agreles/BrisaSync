@@ -999,12 +999,33 @@ const PRAZO_DA_CONSULTA_DO_GRUPO: Duration = Duration::from_secs(5);
 /// Teto da busca inteira (as duas tentativas e todas as consultas).
 const PRAZO_DA_BUSCA_DO_GRUPO: Duration = Duration::from_secs(10);
 
-/// Procura, entre as tarefas do daemon que o app não registrou, a do `grupo`.
-/// `Ok(None)` = a rodada não começou; `Err` = não deu para saber.
+/// Procura, entre as tarefas do daemon que o app não registrou, a do `grupo`, também
+/// a que já terminou: quem acabou de pedir uma rodada e não recebeu o id precisa
+/// saber que ela houve. `Ok(None)` = não começou; `Err` = não deu para saber.
 pub(super) async fn procurar_rodada_do_grupo(
     state: &AppState,
     grupo: &str,
     geracao: u64,
+) -> AppResult<Option<u64>> {
+    procurar_no_motor(state, grupo, geracao, "jobids").await
+}
+
+/// Só entre as que ainda rodam: basta a quem vai pará-la. Cada consulta é uma tarefa
+/// nova no motor, e consultar as terminadas fica mais caro a cada busca.
+pub(super) async fn procurar_rodada_viva(
+    state: &AppState,
+    grupo: &str,
+    geracao: u64,
+) -> AppResult<Option<u64>> {
+    procurar_no_motor(state, grupo, geracao, "runningIds").await
+}
+
+/// `campo` = a lista do `job/list` a consultar.
+async fn procurar_no_motor(
+    state: &AppState,
+    grupo: &str,
+    geracao: u64,
+    campo: &str,
 ) -> AppResult<Option<u64>> {
     // No daemon que recebeu o pedido: num daemon novo a rodada não existe.
     let lista = state
@@ -1022,7 +1043,9 @@ pub(super) async fn procurar_rodada_do_grupo(
         .map(|(id, _)| *id)
         .collect();
     let ids: Vec<u64> = lista
-        .get("jobids")
+        .get(campo)
+        // Um rclone que não informa quais rodam.
+        .or_else(|| lista.get("jobids"))
         .and_then(Value::as_array)
         .map(|ids| ids.iter().filter_map(Value::as_u64).collect())
         .unwrap_or_default();

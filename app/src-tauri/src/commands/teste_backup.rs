@@ -1480,10 +1480,20 @@ async fn duvida_do_motor_anterior_segura_so_o_backup() {
         guardou: false,
     };
     gravar_marca(&c.state.dir, "p", &marca).unwrap();
-    for _ in 0..2 {
-        devolver_em_segundo_plano(&c.state).await;
-        assert!(c.tem_marca());
+    // Nem repete o aviso ou a releitura da tela a cada tique, também para a marca de
+    // uma pasta que não está mais cadastrada.
+    let solta = Marca {
+        lixeira: format!("{conta}:.brisasync-lixeira/solta/2026-12-24/duvida"),
+        ..marca.clone()
+    };
+    gravar_marca(&c.state.dir, "solta", &solta).unwrap();
+    assert!(devolver_em_segundo_plano(&c.state).await);
+    let linhas = c.state.activity.lock().await.len();
+    for _ in 0..3 {
+        let mudou = devolver_em_segundo_plano(&c.state).await;
+        assert!(!mudou && c.tem_marca());
     }
+    assert_eq!(c.state.activity.lock().await.len(), linhas);
     assert!(antigo.try_wait().unwrap().is_none(), "matou na dúvida");
     antigo.kill().unwrap();
     antigo.wait().unwrap();
@@ -1749,6 +1759,116 @@ async fn devolucao_so_termina_com_cada_item_no_lugar_ou_avisado() {
     }
 }
 
+/// O destino tem o acento separado da letra (veio de um Mac) e a origem, junto, ou o
+/// contrário: para o motor é o mesmo arquivo. A conferência da devolução não pode
+/// prender o backup por isso.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn acento_escrito_de_outro_jeito_nao_prende_a_marca() {
+    let (junto, separado) = ("Relat\u{f3}rio.docx", "Relato\u{301}rio.docx");
+    for modo in &MODOS {
+        for (na_origem, no_destino) in [(junto, separado), (separado, junto)] {
+            for parada in [false, true] {
+                let caso = format!("{modo:?} {na_origem:?} parada={parada}");
+                let Some(c) = Cena::nova("acento", modo).await else {
+                    return;
+                };
+                escrever_em(c.origem(), "semente", b"s", 90);
+                c.rodar().await.unwrap();
+                escrever_em(c.origem(), na_origem, b"versao nova", 50);
+                escrever_em(c.destino(), no_destino, b"versao velha", 90);
+                if parada {
+                    for i in 0..12 {
+                        let nome = format!("zz{i}");
+                        escrever_em(c.origem(), &nome, &vec![b'N'; MB], 50);
+                        escrever_em(c.destino(), &nome, &vec![b'V'; MB], 90);
+                    }
+                    c.lento("4M").await;
+                    start_profile(&c.state, "p", false).await.unwrap();
+                    for _ in 0..400 {
+                        if c.destino().join(na_origem).exists() {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    stop_profile_jobs(&c.state, "p").await;
+                    c.lento("").await;
+                } else {
+                    // Outro arquivo falha na mesma rodada.
+                    escrever_em(c.origem(), "x", b"arquivo", 50);
+                    escrever_em(c.destino(), "x/a", b"pasta", 90);
+                    c.rodar().await.unwrap();
+                }
+                assert!(c.tem_marca(), "{caso}: o cenário não deixou marca");
+                devolver_em_segundo_plano(&c.state).await;
+                assert!(!c.tem_marca(), "{caso}: {:?}", c.erro().await);
+                let _ = fs::remove_dir_all(c.destino().join("x"));
+                for i in 0..3 {
+                    let nome = format!("depois{i}");
+                    escrever_em(c.origem(), &nome, b"d", 5);
+                    c.rodar().await.unwrap_or_else(|e| panic!("{caso}: {e}"));
+                    assert!(c.destino().join(nome).exists(), "{caso}");
+                }
+                let destino = inteiros(&c);
+                assert!(destino.contains(&b"versao nova".to_vec()), "{caso}");
+                c.encerrar().await;
+            }
+        }
+    }
+}
+
+/// A busca pela rodada que o app não registrou consulta só o que está rodando: cada
+/// consulta é uma tarefa nova no motor. Ao começar uma rodada, a que já terminou
+/// também tem de ser achada.
+#[tokio::test]
+async fn busca_da_rodada_antiga_nao_consulta_as_terminadas() {
+    let Some(c) = Cena::nova("busca", &Modo::ParaNuvem).await else {
+        return;
+    };
+    c.state.rclone.ensure().await.unwrap();
+    let geracao = c.state.rclone.geracao();
+    let chamar = |metodo: &'static str, params: serde_json::Value| {
+        let state = &c.state;
+        async move {
+            let prazo = Duration::from_secs(10);
+            state.rclone.call(metodo, params, prazo).await.unwrap()
+        }
+    };
+    let tarefas = || async {
+        let lista = chamar("job/list", serde_json::json!({})).await;
+        lista["jobids"].as_array().unwrap().len()
+    };
+    let copiar = |grupo: &'static str| {
+        let params = serde_json::json!({
+            "srcFs": c.local.to_string_lossy(), "dstFs": c.nuvem.to_string_lossy(),
+            "_async": true, "_group": grupo,
+        });
+        chamar("sync/copy", params)
+    };
+    escrever_em(&c.local, "a.txt", b"a", 5);
+    let id = copiar("terminada").await["jobid"].as_u64().unwrap();
+    while !c.nuvem.join("a.txt").exists() || tarefas().await == 0 {}
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    for _ in 0..100 {
+        chamar("core/stats", serde_json::json!({})).await;
+    }
+    let antes = tarefas().await;
+    let rodando = procurar_rodada_viva(&c.state, "terminada", geracao).await;
+    assert_eq!(rodando.unwrap(), None);
+    let novas = tarefas().await - antes;
+    assert!(novas < 10, "consultou {novas} tarefas terminadas");
+    let achada = procurar_rodada_do_grupo(&c.state, "terminada", geracao).await;
+    assert_eq!(achada.unwrap(), Some(id), "perdeu a que já terminou");
+
+    c.lento("1M").await;
+    escrever_em(&c.local, "g.bin", &vec![b'x'; 9 * MB], 5);
+    let id = copiar("viva").await["jobid"].as_u64().unwrap();
+    let viva = procurar_rodada_viva(&c.state, "viva", geracao).await;
+    assert_eq!(viva.unwrap(), Some(id));
+    c.lento("").await;
+    c.encerrar().await;
+}
+
 /// O arquivo em espera não leva junto os de nome parecido.
 #[cfg(target_os = "linux")]
 #[tokio::test]
@@ -1839,6 +1959,7 @@ async fn pasta_da_origem_que_nao_abre_nao_fica_em_dia() {
             assert_eq!(texto.contains("“s.txt”"), arquivo, "{i}: {texto}");
             if i > 0 {
                 assert_eq!(codigo.as_deref(), Some("origem_parcial"), "{texto}");
+                assert!(arquivo || texto.starts_with("Parte da origem"), "{texto}");
                 let uma = texto.contains("“pasta”") || texto.contains("“q/outra”");
                 assert!(uma, "{texto}");
             }
@@ -1903,7 +2024,10 @@ async fn so_grava_na_pasta_que_tem_o_sinal() {
         &|| fs::create_dir(&c.local).unwrap(),
         &|| escrever(&c.local, "sobra.txt", "x"),
         &|| escrever(&c.local, SINAL, "outra-pasta"),
-        &|| fs::create_dir_all(c.local.join(SINAL)).unwrap(),
+        &|| {
+            fs::create_dir(&c.local).unwrap();
+            fs::write(c.local.join(SINAL), "").unwrap()
+        },
     ];
     for (i, trocar) in trocas.iter().enumerate() {
         let _ = fs::remove_dir_all(&c.local);
@@ -1920,6 +2044,16 @@ async fn so_grava_na_pasta_que_tem_o_sinal() {
     let atividade = c.state.activity.lock().await.clone();
     let avisos = atividade.iter().filter(|a| a.kind == "error").count();
     assert_eq!(avisos, 1, "{atividade:?}");
+
+    // Uma pasta com o nome dele: diz o que tirar, com e sem "mesmo assim".
+    fs::remove_dir_all(&c.local).unwrap();
+    escrever(&c.local, ".brisasync-backup/da-pessoa.txt", "x");
+    for insistir in [false, true] {
+        let erro = start_profile(&c.state, "p", insistir).await.unwrap_err();
+        assert_eq!(erro.code.as_deref(), Some("sinal_ocupado"), "{erro}");
+        assert!(erro.message.contains(SINAL) && !erro.message.contains("os error"));
+    }
+    assert_eq!(walk(&c.local).len(), 1);
 
     // "Mesmo assim" adota a pasta, e as seguintes seguem sozinhas.
     fs::remove_dir_all(&c.local).unwrap();
@@ -2395,7 +2529,15 @@ async fn ao_acaso_nada_se_perde_e_a_origem_nunca_muda() {
             v
         };
         // Metade dos nomes é das que o motor mostra de outro jeito ou vizinha deles.
-        let nome_do_arquivo = |n: usize| {
+        // O acento vem junto da letra na origem e separado no destino, ou o contrário.
+        let com_acento = |no_destino: bool| match no_destino == semente.is_multiple_of(2) {
+            true => "Relat\u{f3}rio",
+            false => "Relato\u{301}rio",
+        };
+        let nome_do_arquivo = |n: usize, no_destino: bool| {
+            if n == 6 {
+                return com_acento(no_destino).to_string();
+            }
             let dificeis = [
                 "Aula–2",
                 "Aula:2",
@@ -2436,9 +2578,10 @@ async fn ao_acaso_nada_se_perde_e_a_origem_nunca_muda() {
                 } else {
                     c.origem()
                 };
-                let nome = format!("d{}/{}", sorte.ate(3), nome_do_arquivo(sorte.ate(12)));
-                let caminho = lado.join(&nome);
                 let no_destino = lado == c.destino();
+                let (pasta, arquivo) = (sorte.ate(3), nome_do_arquivo(sorte.ate(12), no_destino));
+                let nome = format!("d{pasta}/{arquivo}");
+                let caminho = lado.join(&nome);
                 let antigo = fs::read(&caminho).ok();
                 match sorte.ate(6) {
                     0 => {
@@ -2551,12 +2694,16 @@ async fn ao_acaso_nada_se_perde_e_a_origem_nunca_muda() {
         start_profile(&c.state, "p", true).await.unwrap();
         c.concluir().await;
         assert!(!c.tem_marca());
-        let destino = arvore(c.destino());
+        let juntar = |nome: &str| nome.replace("o\u{301}", "\u{f3}");
+        let destino: Vec<_> = arvore(c.destino())
+            .into_iter()
+            .map(|(nome, conteudo)| (juntar(&nome), conteudo))
+            .collect();
         for (nome, conteudo) in arvore(c.origem()) {
             if com_links && atras_de_link(&nome) {
                 continue;
             }
-            assert_eq!(destino.get(&nome), Some(&conteudo), "{nome}");
+            assert!(destino.contains(&(juntar(&nome), conteudo)), "{nome}");
         }
         c.encerrar().await;
     }
