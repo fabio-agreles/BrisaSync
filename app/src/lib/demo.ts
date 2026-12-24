@@ -749,6 +749,8 @@ class DemoBackend {
       nuvem,
       local: `/home/ana/BrisaSync/${nuvem}`,
       modo: "doisSentidos" as const,
+      excluidas: [],
+      intervaloMin: null,
       motivo: null,
       ...extra,
     });
@@ -769,6 +771,8 @@ class DemoBackend {
         item("Receitas", jaExiste("Receitas") ? { motivo: "esta pasta já está no BrisaSync" } : {}),
         item("Contratos/2026", {
           modo: "paraNuvem",
+          excluidas: ["Rascunhos", "Modelos antigos"],
+          intervaloMin: 30,
           motivo: jaExiste("Contratos/2026") ? "esta pasta já está no BrisaSync" : null,
         }),
         item("Projetos", { motivo: "esta pasta já está no BrisaSync" }),
@@ -791,12 +795,13 @@ class DemoBackend {
     const resumo = await this.inspectConfig();
     const entram = resumo.pastas.filter((pasta) => pasta.motivo === null);
     if (escolhas.pastas) {
-      for (const { conta, nuvem, local, modo } of entram) {
+      for (const { conta, nuvem, local, modo, excluidas } of entram) {
         await this.createProfile({
           account: conta,
           remotePath: nuvem,
           localPath: local,
           enabled: false,
+          excludedFolders: excluidas,
           modo,
         });
       }

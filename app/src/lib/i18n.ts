@@ -1356,13 +1356,13 @@ const EN: Record<string, string> = {
   "Exportar": "Export",
   "Importar": "Import",
   "Importando…": "Importing…",
-  "Salva ajustes, regras e pastas em um arquivo. Senhas e contas não vão no arquivo.":
-    "Saves settings, rules and folders to a file. Passwords and accounts are not in the file.",
+  "Salva ajustes, regras e pastas em um arquivo. Senhas e acessos das contas não vão no arquivo.":
+    "Saves settings, rules and folders to a file. Passwords and account access are not in the file.",
   "Conecte as contas antes de importar. Você confere tudo antes, e as pastas entram desativadas.":
     "Connect your accounts before importing. You review everything first, and folders come in turned off.",
   "Configurações salvas em {caminho}": "Settings saved to {caminho}",
-  "Nenhuma pasta que já está aqui é alterada. As pastas entram desativadas: ligue cada uma em Pastas quando quiser. Senhas e contas não vêm no arquivo.":
-    "No folder already here is changed. Folders come in turned off: turn each one on in Folders whenever you want. Passwords and accounts are not in the file.",
+  "Nenhuma pasta que já está aqui é alterada. As pastas entram desativadas: ligue cada uma em Pastas quando quiser. Senhas e acessos das contas não vêm no arquivo.":
+    "No folder already here is changed. Folders come in turned off: turn each one on in Folders whenever you want. Passwords and account access are not in the file.",
   "Nada a importar: não há nada novo neste arquivo para este computador.":
     "Nothing to import: this file has nothing new for this computer.",
   "Adicionar 1 pasta, desativada": "Add 1 folder, turned off",
@@ -1394,6 +1394,9 @@ const EN: Record<string, string> = {
   "desligado": "off",
   "sem limite": "no limit",
   "Pastas importadas": "Folders imported",
+  "1 subpasta de fora: {nomes}": "1 subfolder left out: {nomes}",
+  "{n} subpastas de fora: {nomes}": "{n} subfolders left out: {nomes}",
+  "Intervalo próprio: {n} min": "Own interval: {n} min",
 };
 
 export type ChaveDeTraducao = keyof typeof EN;

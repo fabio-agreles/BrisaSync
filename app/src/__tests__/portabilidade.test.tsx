@@ -14,6 +14,8 @@ const PASTA = {
   nuvem: "Fotos",
   local: "/home/ana/Fotos",
   modo: "paraNuvem" as const,
+  excluidas: ["Contratos", "Velhas"],
+  intervaloMin: 30,
   motivo: null,
 };
 
@@ -63,7 +65,7 @@ describe("exportar configurações", () => {
   it("sugere um nome com a data e diz o que não vai", async () => {
     const exportar = vi.spyOn(api, "exportConfig").mockResolvedValue();
     render(<Portabilidade notify={notify} />);
-    expect(screen.getByText(/Senhas e contas não vão no arquivo/)).toBeInTheDocument();
+    expect(screen.getByText(/Senhas e acessos das contas não vão no arquivo/)).toBeInTheDocument();
     expect(screen.getByText(/Conecte as contas antes de importar/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Exportar" }));
     await waitFor(() => expect(notify).toHaveBeenCalledWith(expect.any(String), "ok"));
@@ -90,6 +92,8 @@ describe("importar configurações", () => {
     expect(dialogo).toHaveTextContent("Drive 1:Fotos");
     expect(dialogo).toHaveTextContent("/home/ana/Fotos");
     expect(dialogo).toHaveTextContent("Backup na nuvem");
+    expect(dialogo).toHaveTextContent("2 subpastas de fora: Contratos, Velhas");
+    expect(dialogo).toHaveTextContent("Intervalo próprio: 30 min");
     expect(dialogo).toHaveTextContent("a conta “Drive 1” não está conectada");
     expect(dialogo).toHaveTextContent("Tema: Claro → Escuro");
     expect(dialogo).toHaveTextContent("Limite de envio: sem limite → 5M");
@@ -198,6 +202,16 @@ describe("importar configurações", () => {
     expect(dialogo).toHaveTextContent(html);
   });
 
+  it("as listas do resumo recebem foco, para rolar pelo teclado", async () => {
+    const dialogo = await abrir();
+    const listas = within(dialogo).getAllByRole("list");
+    expect(listas).toHaveLength(5);
+    for (const lista of listas) {
+      expect(lista).toHaveAttribute("tabindex", "0");
+      expect(lista).toHaveAccessibleName();
+    }
+  });
+
   it("todo ajuste que viaja tem nome, também em inglês", () => {
     const nomes = Object.values(NOME_DO_AJUSTE);
     expect(nomes).toHaveLength(13);
@@ -233,7 +247,8 @@ describe("no app", () => {
     await waitFor(() =>
       expect(screen.getByRole("switch", { name: "Fechar a janela encerra o app" })).toBeChecked(),
     );
-    expect(document.documentElement.dataset.theme).toBe("dark");
+    // O tema é aplicado num efeito, logo depois de a tela mudar.
+    await waitFor(() => expect(document.documentElement.dataset.theme).toBe("dark"));
     expect(screen.getByRole("button", { name: "Escuro" })).toHaveAttribute("aria-pressed", "true");
   });
 });

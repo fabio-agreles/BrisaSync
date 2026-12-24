@@ -111,7 +111,7 @@ export function Portabilidade({
           <div className="row-text">
             <div className="row-title">{t("Exportar configurações")}</div>
             <div className="row-desc">
-              {t("Salva ajustes, regras e pastas em um arquivo. Senhas e contas não vão no arquivo.")}
+              {t("Salva ajustes, regras e pastas em um arquivo. Senhas e acessos das contas não vão no arquivo.")}
             </div>
           </div>
           <div className="row-control">
@@ -181,6 +181,10 @@ function ImportarModal({
   const [importando, setImportando] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
 
+  const tituloDeFora =
+    deFora.length === 1
+      ? t("1 pasta fica de fora")
+      : t("{n} pastas ficam de fora", { n: deFora.length });
   const haAlgo = ha.pastas || ha.ajustes || ha.regras;
   const algumMarcado = marcados.pastas || marcados.ajustes || marcados.regras;
 
@@ -218,7 +222,11 @@ function ImportarModal({
     }
   };
 
-  const grupo = (id: keyof typeof marcados, titulo: string, conteudo: ReactNode) => (
+  const grupo = (
+    id: keyof typeof marcados,
+    titulo: string,
+    conteudo: (titulo: string) => ReactNode,
+  ) => (
     <div className="previa-grupo">
       <label className="importar-opcao">
         <input
@@ -229,7 +237,7 @@ function ImportarModal({
         />
         {titulo}
       </label>
-      {conteudo}
+      {conteudo(titulo)}
     </div>
   );
 
@@ -266,7 +274,7 @@ function ImportarModal({
           <Icon name="info" size={16} />
           <span>
             {t(
-              "Nenhuma pasta que já está aqui é alterada. As pastas entram desativadas: ligue cada uma em Pastas quando quiser. Senhas e contas não vêm no arquivo.",
+              "Nenhuma pasta que já está aqui é alterada. As pastas entram desativadas: ligue cada uma em Pastas quando quiser. Senhas e acessos das contas não vêm no arquivo.",
             )}
           </span>
         </div>
@@ -280,7 +288,7 @@ function ImportarModal({
             entram.length === 1
               ? t("Adicionar 1 pasta, desativada")
               : t("Adicionar {n} pastas, desativadas", { n: entram.length }),
-            <ListaDePastas pastas={entram} />,
+            (titulo) => <ListaDePastas titulo={titulo} pastas={entram} />,
           )
         : null}
       {ha.ajustes
@@ -289,14 +297,14 @@ function ImportarModal({
             resumo.ajustes.length === 1
               ? t("Trocar 1 ajuste deste computador")
               : t("Trocar {n} ajustes deste computador", { n: resumo.ajustes.length }),
-            <ul>
+            (titulo) => <Lista titulo={titulo}>
               {resumo.ajustes.map(({ campo, de, para }) => (
                 <li key={campo}>
                   {t(NOME_DO_AJUSTE[campo])}: {textoDoValor(campo, de, t)} →{" "}
                   <strong>{textoDoValor(campo, para, t)}</strong>
                 </li>
               ))}
-            </ul>,
+            </Lista>,
           )
         : null}
       {ha.regras
@@ -305,12 +313,12 @@ function ImportarModal({
             resumo.regras.length === 1
               ? t("Acrescentar 1 regra de ignorar")
               : t("Acrescentar {n} regras de ignorar", { n: resumo.regras.length }),
-            <>
-              <ul>
+            (titulo) => <>
+              <Lista titulo={titulo}>
                 {resumo.regras.map((regra) => (
                   <li key={regra}>{regra}</li>
                 ))}
-              </ul>
+              </Lista>
               <p className="row-desc">
                 {t(
                   "As regras que já existem continuam. Valem para todas as pastas: na próxima sincronização, cada uma confere tudo de novo — pode demorar mais que o normal.",
@@ -322,12 +330,8 @@ function ImportarModal({
 
       {deFora.length > 0 ? (
         <div className="previa-grupo">
-          <div className="field-titulo">
-            {deFora.length === 1
-              ? t("1 pasta fica de fora")
-              : t("{n} pastas ficam de fora", { n: deFora.length })}
-          </div>
-          <ListaDePastas pastas={deFora} />
+          <div className="field-titulo">{tituloDeFora}</div>
+          <ListaDePastas titulo={tituloDeFora} pastas={deFora} />
         </div>
       ) : null}
       {resumo.ajustesRecusados.length > 0 ? (
@@ -342,11 +346,11 @@ function ImportarModal({
       {resumo.regrasRecusadas.length > 0 ? (
         <div className="previa-grupo">
           <div className="field-titulo">{t("Regras que ficam de fora")}</div>
-          <ul>
+          <Lista titulo={t("Regras que ficam de fora")}>
             {resumo.regrasRecusadas.map((regra, indice) => (
               <li key={indice}>{regra}</li>
             ))}
-          </ul>
+          </Lista>
           <p className="row-desc">
             {t("O BrisaSync não conseguiu conferir estas regras. Se precisar, adicione-as em Sincronização.")}
           </p>
@@ -363,25 +367,52 @@ function ImportarModal({
   );
 }
 
-function ListaDePastas({ pastas }: { pastas: ResumoDaImportacao["pastas"] }) {
+/** Uma lista comprida tem rolagem própria: com foco, ela rola pelo teclado. */
+function Lista({ titulo, children }: { titulo: string; children: ReactNode }) {
+  return (
+    <ul tabIndex={0} aria-label={titulo}>
+      {children}
+    </ul>
+  );
+}
+
+function ListaDePastas({
+  titulo,
+  pastas,
+}: {
+  titulo: string;
+  pastas: ResumoDaImportacao["pastas"];
+}) {
   const t = useT();
   return (
-    <ul>
-      {pastas.map(({ conta, nuvem, local, modo, motivo }, indice) => {
+    <Lista titulo={titulo}>
+      {pastas.map(({ conta, nuvem, local, modo, excluidas, intervaloMin, motivo }, indice) => {
         // Sem modo = um que esta versão não conhece; o motivo já diz isso.
         const conhecido = modo ? modoDaPasta({ modo }) : undefined;
+        const nomes = excluidas.join(", ");
+        // `bdi`: um nome escrito da direita para a esquerda não arrasta os vizinhos.
         return (
           <li key={indice}>
-            {`${conta}:${nuvem}`} {conhecido?.seta ?? "·"} {local}
+            <bdi>{`${conta}:${nuvem}`}</bdi> {conhecido?.seta ?? "·"} <bdi>{local}</bdi>
             {motivo !== null ? (
-              <div className="importar-motivo">{motivo}</div>
+              <div className="importar-nota">{motivo}</div>
             ) : conhecido ? (
               <span className="muted"> · {t(conhecido.curto)}</span>
+            ) : null}
+            {excluidas.length > 0 ? (
+              <div className="importar-nota">
+                {excluidas.length === 1
+                  ? t("1 subpasta de fora: {nomes}", { nomes })
+                  : t("{n} subpastas de fora: {nomes}", { n: excluidas.length, nomes })}
+              </div>
+            ) : null}
+            {intervaloMin !== null ? (
+              <div className="importar-nota">{t("Intervalo próprio: {n} min", { n: intervaloMin })}</div>
             ) : null}
           </li>
         );
       })}
-    </ul>
+    </Lista>
   );
 }
 

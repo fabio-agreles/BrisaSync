@@ -144,6 +144,10 @@ export type ResumoDaImportacao = {
     nuvem: string;
     local: string;
     modo: Modo;
+    /** Subpastas fora da sincronização. */
+    excluidas: string[];
+    /** `null` = o intervalo dos Ajustes. */
+    intervaloMin: number | null;
     /** Por que fica de fora; `null` = entra, desativada. */
     motivo: string | null;
   }[];
