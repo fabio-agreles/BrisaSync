@@ -1,15 +1,24 @@
 //! O arquivo de configurações: nenhum segredo sai, nenhuma pasta existente muda e
 //! nenhum arquivo estranho prende o app.
 
-use super::perfis::pasta_nova;
+use super::perfis::{editar_pasta, pasta_nova};
 use super::portabilidade::*;
-use super::teste_bisync::{escrever, pasta_temporaria, walk};
+use super::sincronia::start_profile;
+use super::teste_bisync::{
+    achar_rclone, conta_de_teste, escrever, pasta_temporaria, walk, LimpezaDoCache,
+};
 use crate::models::{Account, Modo, NewProfile, Profile, Settings};
 use crate::state::AppState;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+/// Com prazo de sobra: só o teste do prazo o encurta.
+fn avaliar(bytes: &[u8], pc: &Computador) -> crate::error::AppResult<Avaliacao> {
+    super::portabilidade::avaliar(bytes, pc, Instant::now() + Duration::from_secs(60))
+}
 
 fn conta(nome: &str, provedor: &str) -> Account {
     Account {
@@ -520,9 +529,7 @@ fn caminho_de_outro_sistema_fica_de_fora() {
         r"C:\Users\ana\Meus docs\x"
     );
     assert_eq!(windows(r"D:\Fotos").unwrap(), r"D:\Fotos");
-    assert_eq!(windows(r"\\servidor\fotos").unwrap(), r"\\servidor\fotos");
     let outro = linux(r"C:\Users\ana\Docs").unwrap_err();
-    assert_eq!(linux(r"\\servidor\fotos").unwrap_err(), outro);
     assert_eq!(windows("/home/ana/Docs").unwrap_err(), outro);
     for ruim in [
         r"~/a\..\..\b",
@@ -791,4 +798,306 @@ async fn falha_ao_gravar_nao_muda_a_memoria() {
     assert!(resultado.falha.is_some());
     assert!(state.settings.lock().await.auto_sync);
     let _ = std::fs::remove_dir_all(&home);
+}
+
+/// No Windows, abrir um caminho de rede já entrega a senha da sessão ao servidor:
+/// quem decide é o texto, antes de qualquer olhada no disco.
+#[test]
+fn caminho_de_rede_fica_de_fora_pelo_texto() {
+    let home = pasta_temporaria("port-rede");
+    let pc = computador(&home);
+    let motivo = resolver_local(r"\\servidor\fotos", None, true).unwrap_err();
+    assert!(
+        motivo.contains("rede") || motivo.contains("network"),
+        "{motivo}"
+    );
+    for caminho in [
+        r"\\servidor\fotos",
+        "//servidor/fotos",
+        r"/\servidor\fotos",
+        r"\/servidor/fotos",
+        r"\\?\UNC\servidor\fotos",
+        r"\\?\C:\fotos",
+        r"\\.\pipe\x",
+        "//./pipe/x",
+    ] {
+        for windows in [false, true] {
+            let visto = resolver_local(caminho, Some("/home/ana"), windows);
+            assert_eq!(visto, Err(motivo.clone()), "{caminho} {windows}");
+        }
+        assert_eq!(
+            motivo_de(&pc, no_arquivo("Fotos", caminho)),
+            Some(motivo.clone())
+        );
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn texto_que_se_inverte_e_recusado_e_nao_chega_a_tela() {
+    let home = pasta_temporaria("port-bidi");
+    let pc = computador(&home);
+    for c in [
+        '\u{202e}', '\u{202a}', '\u{2066}', '\u{2069}', '\u{200f}', '\u{61c}',
+    ] {
+        let sujo = format!("a{c}gpj");
+        let mut excluida = no_arquivo("Fotos", "~/Fotos");
+        excluida["excluidas"] = json!([sujo]);
+        let mut conta = no_arquivo("Fotos", "~/Fotos");
+        conta["conta"] = json!(sujo);
+        let bytes = arquivo(json!({ "regras": [sujo], "pastas": [
+            no_arquivo(&sujo, "~/Fotos"), no_arquivo("Fotos", &format!("~/{sujo}")), excluida, conta
+        ]}));
+        let feita = avaliar(&bytes, &pc).unwrap();
+        assert!(feita.pastas.is_empty() && feita.regras.is_empty(), "{c:?}");
+        assert_eq!(feita.resumo.regras_recusadas.len(), 1);
+        assert!(!json!(feita.resumo).to_string().contains(c), "{c:?}");
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn resumo_mostra_subpastas_intervalo_e_o_caminho_inteiro() {
+    let home = pasta_temporaria("port-resumo");
+    let pc = computador(&home);
+    let longo = format!("{}/fim", "pasta comprida/".repeat(40));
+    let mut item = no_arquivo("Fotos", &format!("~/{longo}"));
+    item["modo"] = json!("paraNuvem");
+    item["excluidas"] = json!(["Contratos", "", "/", " /Velhas/ "]);
+    item["intervaloMin"] = json!(30);
+    let feita = avaliar(&arquivo(json!({ "pastas": [item] })), &pc).unwrap();
+    let vista = &feita.resumo.pastas[0];
+    assert_eq!(vista.motivo, None);
+    assert_eq!(vista.excluidas, ["Contratos", "Velhas"]);
+    assert_eq!(vista.intervalo_min, Some(30));
+    assert_eq!(Path::new(&vista.local), home.join(&longo));
+    // O que a tela mostra é o que entra.
+    assert_eq!(feita.pastas[0].excluded_folders, vista.excluidas);
+    assert_eq!(feita.pastas[0].sync_interval_min, vista.intervalo_min);
+
+    let demais = json!({ "pastas": [{ "conta": "Drive 1", "provedor": "drive", "nuvem": "a",
+        "local": "~/a", "modo": "doisSentidos", "excluidas": vec!["x"; 100_000] }]});
+    assert!(avaliar(&arquivo(demais), &pc).is_err());
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn regras_hostis_tem_limite() {
+    let pc = computador(Path::new("/home/ana"));
+    let entram = |regras: Vec<String>| {
+        avaliar(&arquivo(json!({ "regras": regras })), &pc).map(|feita| feita.regras.len())
+    };
+    let aninhada = |n: usize| format!("{}b{}", "{a,".repeat(n), "}".repeat(n));
+    assert_eq!(entram(vec![aninhada(3)]).unwrap(), 1);
+    assert_eq!(entram(vec![aninhada(12)]).unwrap(), 0);
+    // Muitas regras compridas: recusa o arquivo.
+    let compridas = |n: usize| (0..n).map(|i| format!("{i}{}", "{[".repeat(240))).collect();
+    assert!(entram(compridas(1000)).is_err());
+    let inicio = Instant::now();
+    assert_eq!(entram(compridas(100)).unwrap(), 0);
+    assert!(inicio.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn a_conferencia_para_no_prazo() {
+    let pc = computador(Path::new("/home/ana"));
+    let ja = Instant::now();
+    for extra in [
+        json!({ "regras": ["*.iso"] }),
+        json!({ "pastas": [no_arquivo("a", "~/a")] }),
+    ] {
+        assert!(super::portabilidade::avaliar(&arquivo(extra), &pc, ja).is_err());
+    }
+}
+
+#[test]
+fn proxy_que_o_app_nao_entende_aparece_como_esta() {
+    let mut pc = computador(Path::new("/home/ana"));
+    let bytes = arquivo(json!({ "ajustes": { "proxy": "http://novo:3128" } }));
+    pc.ajustes.proxy = "socks5://127.0.0.1:1080".into();
+    let feita = avaliar(&bytes, &pc).unwrap();
+    assert_eq!(feita.resumo.ajustes[0].de, json!("socks5://127.0.0.1:1080"));
+    pc.ajustes.proxy = "http://velho:1/?senha=SEGREDO".into();
+    let feita = avaliar(&bytes, &pc).unwrap();
+    let de = feita.resumo.ajustes[0].de.as_str().unwrap();
+    assert!(!de.is_empty() && !de.contains("SEGREDO"), "{de}");
+}
+
+async fn rodar(state: &AppState, id: &str) -> crate::error::AppResult<()> {
+    start_profile(state, id, false).await?;
+    for _ in 0..600 {
+        let pendentes = state.pending_jobs().await;
+        if pendentes.is_empty() {
+            return Ok(());
+        }
+        for (job, registro) in pendentes {
+            if !crate::monitor::aplicar_se_terminou(state, job, registro.geracao).await {
+                crate::monitor::ler_tarefa(state, job, registro.geracao).await;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("a rodada não terminou");
+}
+
+/// O caso principal: exportar num computador, importar em outro, ligar e rodar.
+#[tokio::test]
+async fn pasta_importada_roda_no_computador_novo() {
+    if !achar_rclone() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "rclone não encontrado no CI"
+        );
+        return;
+    }
+    for (modo, nome) in [
+        (Modo::DoisSentidos, "port2s"),
+        (Modo::DaNuvem, "portdesce"),
+        (Modo::ParaNuvem, "portsobe"),
+    ] {
+        let raiz = pasta_temporaria(nome);
+        let base = raiz.join("base");
+        escrever(&base.join("nuvem"), "a.txt", "a");
+        let nome_da_conta = conta_de_teste(nome, &base);
+        let state = AppState::load(raiz.join("dados"));
+        let _limpeza = LimpezaDoCache::preparar(&state, &raiz).await;
+        let velho = Path::new("/home/ana");
+        let antiga = pasta(
+            &nome_da_conta,
+            "nuvem",
+            &velho.join("Fotos/2026"),
+            modo.clone(),
+        );
+        let contas = vec![conta(&nome_da_conta, "alias")];
+        let ajustes = state.settings.lock().await.clone();
+        let bytes = montar_arquivo(&ajustes, &[antiga], &contas, Some(velho)).unwrap();
+        let pc = Computador {
+            contas: contas.clone(),
+            perfis: vec![],
+            ajustes,
+            protegidas: vec![],
+            home: Some(raiz.clone()),
+        };
+        let feita = avaliar(&bytes, &pc).unwrap();
+        let pedido = escolhas((false, false, true), &feita);
+        let ler = || {
+            let contas = contas.clone();
+            || async { Ok(contas) }
+        };
+        aplicar(&state, feita, &pc, &pedido, ler()).await.unwrap();
+        let local = raiz.join("Fotos/2026");
+        assert!(!local.exists());
+
+        let mut perfil = state.profiles.lock().await[0].clone();
+        perfil.enabled = true;
+        let ligada = editar_pasta(&state, perfil, ler()).await.unwrap();
+        // Só a que recebe da nuvem: num backup daqui a pasta é a origem.
+        assert_eq!(local.exists(), modo == Modo::DaNuvem);
+        let rodou = rodar(&state, &ligada.id).await;
+        if modo == Modo::ParaNuvem {
+            assert!(rodou.is_err(), "sem a origem não há o que copiar");
+            assert!(!local.exists());
+        } else {
+            rodou.unwrap();
+            assert_eq!(
+                std::fs::read(local.join("a.txt")).unwrap(),
+                b"a",
+                "{modo:?}"
+            );
+        }
+        state.rclone.stop().await;
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
+}
+
+/// Fora da primeira vez, a pasta que falta é um disco desconectado.
+#[tokio::test]
+async fn ligar_so_cria_a_pasta_que_nunca_rodou() {
+    let raiz = pasta_temporaria("port-ligar");
+    let state = AppState::load(raiz.join("dados"));
+    std::fs::create_dir_all(raiz.join("dados")).unwrap();
+    let nova = |nome: &str| {
+        let mut nova = pasta("Drive 1", nome, &raiz.join(nome), Modo::DaNuvem);
+        nova.enabled = false;
+        nova
+    };
+    let contas = || async { Ok(vec![conta("Drive 1", "drive")]) };
+    let ligar = |pasta: &Profile| Profile {
+        enabled: true,
+        ..pasta.clone()
+    };
+
+    let mut rodou = nova("rodou");
+    rodou.last_sync = Some(1);
+    let interrompida = nova("interrompida");
+    super::memoria::mudar(&state.dir, &interrompida.id, |m| {
+        m.sinal = interrompida.local_path.clone();
+    });
+    let pela_metade = nova("pela-metade");
+    let dentro = nova("pela-metade/dentro");
+    let boa = nova("boa");
+    *state.profiles.lock().await = vec![
+        rodou.clone(),
+        interrompida.clone(),
+        pela_metade,
+        dentro.clone(),
+        boa.clone(),
+    ];
+    for pasta in [&rodou, &interrompida] {
+        assert!(editar_pasta(&state, ligar(pasta), contas).await.is_ok());
+        assert!(
+            !Path::new(&pasta.local_path).exists(),
+            "{}",
+            pasta.local_path
+        );
+    }
+    // As mesmas recusas do cadastro, também contra as desativadas.
+    assert!(editar_pasta(&state, ligar(&dentro), contas).await.is_err());
+    assert!(!Path::new(&dentro.local_path).exists());
+    let mut proibida = nova("x");
+    proibida.local_path = state.dir.join("x").to_string_lossy().into_owned();
+    state.profiles.lock().await.push(proibida.clone());
+    assert!(editar_pasta(&state, ligar(&proibida), contas)
+        .await
+        .is_err());
+    assert!(!Path::new(&proibida.local_path).exists());
+
+    // Editar sem ligar não cria.
+    let mut intervalo = boa.clone();
+    intervalo.sync_interval_min = Some(5);
+    editar_pasta(&state, intervalo, contas).await.unwrap();
+    assert!(!Path::new(&boa.local_path).exists());
+    editar_pasta(&state, ligar(&boa), contas).await.unwrap();
+    assert!(Path::new(&boa.local_path).is_dir());
+    state.rclone.stop().await;
+    let _ = std::fs::remove_dir_all(&raiz);
+}
+
+/// As listas de regras de `filtro::testes` contra o rclone de verdade.
+#[test]
+fn as_listas_de_regras_sao_as_do_rclone() {
+    use crate::filtro::testes::{ACEITAS, RECUSADAS};
+    if !achar_rclone() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "rclone não encontrado no CI"
+        );
+        return;
+    }
+    let rclone = crate::rclone::Rclone::find_binary().unwrap();
+    let dir = pasta_temporaria("regras");
+    std::fs::create_dir_all(dir.join("vazia")).unwrap();
+    let casos = RECUSADAS.iter().map(|regra| (regra, false));
+    for (regra, vale) in casos.chain(ACEITAS.iter().map(|regra| (regra, true))) {
+        std::fs::write(dir.join("filtro"), format!("- {regra}\n")).unwrap();
+        let saida = std::process::Command::new(&rclone)
+            .arg("lsf")
+            .arg(dir.join("vazia"))
+            .arg("--filter-from")
+            .arg(dir.join("filtro"))
+            .output()
+            .unwrap();
+        assert_eq!(saida.status.success(), vale, "{regra:?}: {saida:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

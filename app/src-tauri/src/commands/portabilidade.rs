@@ -27,7 +27,7 @@ use std::{
     future::Future,
     io::Read,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -38,6 +38,11 @@ pub(super) const TAMANHO_MAXIMO: u64 = 5 * 1024 * 1024;
 pub(super) const MAXIMO_DE_PASTAS: usize = 500;
 const MAXIMO_DE_REGRAS: usize = 1000;
 const MAXIMO_DA_REGRA: usize = 500;
+/// Todas as regras e todas as subpastas excluídas do arquivo, somadas.
+const MAXIMO_DE_LETRAS_NAS_REGRAS: usize = 250_000;
+const MAXIMO_DE_SUBPASTAS: usize = 5000;
+/// Chaves dentro de chaves numa regra.
+const MAXIMO_DE_CHAVES: usize = 5;
 const MAXIMO_DO_CAMINHO: usize = 4096;
 /// Um dia, em minutos.
 const MAIOR_INTERVALO: u64 = 24 * 60;
@@ -152,6 +157,10 @@ pub struct PastaDoResumo {
     pub nuvem: String,
     pub local: String,
     pub modo: Modo,
+    /// Subpastas que ficam de fora da sincronização.
+    pub excluidas: Vec<String>,
+    /// `None` = o intervalo dos Ajustes.
+    pub intervalo_min: Option<u64>,
     /// Por que fica de fora; `None` = entra, desativada.
     pub motivo: Option<String>,
 }
@@ -198,14 +207,32 @@ fn texto(pt: &'static str, en: &'static str) -> String {
     crate::idioma::texto(pt, en).to_string()
 }
 
-/// Texto do arquivo para mostrar: um nome de megabytes não vai para a tela.
+/// Texto do arquivo que foi recusado, para mostrar: sem o que confunde a leitura,
+/// e um nome de megabytes não vai para a tela.
 fn curto(texto: &str) -> String {
-    const LIMITE: usize = 200;
-    if texto.chars().nth(LIMITE).is_none() {
-        return texto.to_string();
+    cortado(texto, 200)
+}
+
+fn cortado(texto: &str, limite: usize) -> String {
+    let mut visto: String = texto
+        .chars()
+        .take(limite)
+        .map(|c| if proibido(c) { '\u{fffd}' } else { c })
+        .collect();
+    if texto.chars().nth(limite).is_some() {
+        visto.push('…');
     }
-    let inicio: String = texto.chars().take(LIMITE).collect();
-    format!("{inicio}…")
+    visto
+}
+
+/// Caractere de controle (uma quebra de linha viraria outra regra de filtro) ou
+/// dos que invertem a ordem do texto na tela (`gpj.exe` lido como `exe.jpg`).
+fn proibido(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+        )
 }
 
 fn conferir_de_novo() -> AppError {
@@ -426,7 +453,13 @@ fn interpretar(bytes: &[u8]) -> AppResult<Arquivo> {
         )));
     }
     let arquivo: Arquivo = serde_json::from_slice(bytes).map_err(|_| quebrado())?;
-    if arquivo.pastas.len() > MAXIMO_DE_PASTAS || arquivo.regras.len() > MAXIMO_DE_REGRAS {
+    let letras: usize = arquivo.regras.iter().map(String::len).sum();
+    let subpastas: usize = arquivo.pastas.iter().map(|p| p.excluidas.len()).sum();
+    if arquivo.pastas.len() > MAXIMO_DE_PASTAS
+        || arquivo.regras.len() > MAXIMO_DE_REGRAS
+        || letras > MAXIMO_DE_LETRAS_NAS_REGRAS
+        || subpastas > MAXIMO_DE_SUBPASTAS
+    {
         return Err(AppError::new(crate::idioma::texto(
             "o arquivo tem pastas ou regras demais. Nada foi importado.",
             "the file has too many folders or rules. Nothing was imported.",
@@ -435,11 +468,28 @@ fn interpretar(bytes: &[u8]) -> AppResult<Arquivo> {
     Ok(arquivo)
 }
 
-/// Confere o arquivo contra este computador. Só lê: nada é criado nem gravado.
-pub(super) fn avaliar(bytes: &[u8], pc: &Computador) -> AppResult<Avaliacao> {
+/// Passou da hora: quem pediu já desistiu, e seguir só gastaria o processador.
+fn no_prazo(ate: Instant) -> AppResult<()> {
+    if Instant::now() < ate {
+        return Ok(());
+    }
+    Err(demorou())
+}
+
+fn demorou() -> AppError {
+    AppError::new(crate::idioma::texto(
+        "a conferência demorou demais. Tente de novo.",
+        "the check took too long. Try again.",
+    ))
+}
+
+/// Confere o arquivo contra este computador, até a hora `ate`. Só lê: nada é
+/// criado nem gravado.
+pub(super) fn avaliar(bytes: &[u8], pc: &Computador, ate: Instant) -> AppResult<Avaliacao> {
     let arquivo = interpretar(bytes)?;
     let (ajustes, ajustes_recusados) = conferir_ajustes(&mut pc.ajustes.clone(), &arquivo.ajustes);
-    let (regras, regras_recusadas) = conferir_regras(&pc.ajustes.ignore_rules, &arquivo.regras);
+    let (regras, regras_recusadas) =
+        conferir_regras(&pc.ajustes.ignore_rules, &arquivo.regras, ate)?;
 
     let home = pc.home.as_deref().map(canonico_com_ancestral);
     // Cada pasta aceita passa a ocupar o lugar dela para as seguintes.
@@ -451,19 +501,34 @@ pub(super) fn avaliar(bytes: &[u8], pc: &Computador) -> AppResult<Avaliacao> {
     let existentes = ocupadas.len();
     let mut pastas = Vec::new();
     for item in &arquivo.pastas {
+        no_prazo(ate)?;
         let conferida = conferir_pasta(item, pc, home.as_deref(), &ocupadas);
+        // A que entra aparece inteira: é o que a pessoa está aceitando.
+        let (nuvem, local, excluidas, intervalo_min) = match &conferida {
+            Ok((perfil, _)) => (
+                perfil.remote_path.clone(),
+                perfil.local_path.clone(),
+                perfil.excluded_folders.clone(),
+                perfil.sync_interval_min,
+            ),
+            Err(_) => (
+                cortado(&item.nuvem, MAXIMO_DO_CAMINHO),
+                cortado(&item.local, MAXIMO_DO_CAMINHO),
+                Vec::new(),
+                None,
+            ),
+        };
         pastas.push(PastaDoResumo {
             conta: curto(&item.conta),
             provedor: curto(provider_label(&item.provedor)),
-            nuvem: curto(&item.nuvem),
-            local: curto(match &conferida {
-                Ok((perfil, _)) => &perfil.local_path,
-                Err(_) => &item.local,
-            }),
+            nuvem,
+            local,
             modo: match &item.modo {
                 Modo::Desconhecido(_) => Modo::Desconhecido(Value::Null),
                 modo => modo.clone(),
             },
+            excluidas,
+            intervalo_min,
             motivo: conferida.as_ref().err().cloned(),
         });
         ocupadas.extend(conferida);
@@ -596,6 +661,15 @@ fn conferir_ajustes(
             && crate::rede::proxy_sem_credenciais(proxy).as_ref() == Some(proxy)
     });
     if sem_senha != antes {
+        // Um que o app não entende aparece como está, para a troca não passar por
+        // "do sistema".
+        if antes.is_empty() && !atual.proxy.trim().is_empty() {
+            let visto = crate::rede::proxy_sem_senha(&atual.proxy)
+                .unwrap_or_else(|| texto("(inválido)", "(invalid)"));
+            if let Some(mudanca) = mudancas.last_mut() {
+                mudanca.de = visto.into();
+            }
+        }
         atual.proxy = sem_senha;
     }
     (mudancas, recusados)
@@ -631,9 +705,14 @@ impl Conferidor<'_> {
 }
 
 /// Regras do arquivo que ainda não existem aqui e as que não servem.
-fn conferir_regras(atuais: &[String], novas: &[String]) -> (Vec<String>, Vec<String>) {
+fn conferir_regras(
+    atuais: &[String],
+    novas: &[String],
+    ate: Instant,
+) -> AppResult<(Vec<String>, Vec<String>)> {
     let (mut entram, mut recusadas) = (Vec::<String>::new(), Vec::new());
     for regra in novas.iter().map(|regra| regra.trim()) {
+        no_prazo(ate)?;
         if regra.is_empty()
             || atuais.iter().any(|atual| atual.trim() == regra)
             || entram.iter().any(|outra| outra == regra)
@@ -643,8 +722,9 @@ fn conferir_regras(atuais: &[String], novas: &[String]) -> (Vec<String>, Vec<Str
         // `{{…}}` é uma expressão regular para o rclone: o app não sabe conferir,
         // e uma errada pararia todas as pastas.
         let serve = regra.chars().count() <= MAXIMO_DA_REGRA
-            && !regra.chars().any(char::is_control)
+            && !regra.chars().any(proibido)
             && !regra.contains("{{")
+            && crate::filtro::profundidade_das_chaves(regra) <= MAXIMO_DE_CHAVES
             && crate::filtro::validar_regra(regra).is_ok();
         if serve {
             entram.push(regra.to_string());
@@ -652,7 +732,7 @@ fn conferir_regras(atuais: &[String], novas: &[String]) -> (Vec<String>, Vec<Str
             recusadas.push(curto(regra));
         }
     }
-    (entram, recusadas)
+    Ok((entram, recusadas))
 }
 
 /// As mesmas recusas de `create_profile`, mais as de um caminho que não foi
@@ -693,6 +773,13 @@ fn conferir_pasta(
             "the cloud path or a subfolder path is not valid",
         ));
     }
+    let excluidas: Vec<String> = item
+        .excluidas
+        .iter()
+        .map(|pasta| pasta.trim().trim_matches('/').to_string())
+        .filter(|pasta| !pasta.is_empty())
+        .collect();
+    // Decide pelo texto: daqui em diante o caminho é procurado no disco.
     let home_como_texto = pc.home.as_ref().map(|home| home.to_string_lossy());
     let local = resolver_local(&item.local, home_como_texto.as_deref(), cfg!(windows))?;
     let recusa = |erro: AppError| erro.message;
@@ -737,7 +824,7 @@ fn conferir_pasta(
         remote_path: nuvem,
         local_path: local,
         enabled: false,
-        excluded_folders: item.excluidas.clone(),
+        excluded_folders: excluidas,
         modo: item.modo.clone(),
     });
     perfil.sync_interval_min = item
@@ -752,11 +839,10 @@ fn ha_conta(contas: &[Account], nome: &str, provedor: &str) -> bool {
         .any(|conta| conta.name == nome && conta.provider == provedor)
 }
 
-/// Sem tamanho absurdo, caractere de controle (uma quebra de linha viraria outra
-/// regra de filtro) nem `.`/`..`.
+/// Sem tamanho absurdo, caractere `proibido` nem `.`/`..`.
 fn caminho_aceito(caminho: &str, separador: impl Fn(char) -> bool) -> bool {
     caminho.len() <= MAXIMO_DO_CAMINHO
-        && !caminho.chars().any(char::is_control)
+        && !caminho.chars().any(proibido)
         && !caminho
             .split(separador)
             .any(|parte| matches!(parte, "." | ".."))
@@ -779,6 +865,20 @@ pub(super) fn resolver_local(
     };
     // Proibidos num nome do Windows; `:` abriria outro fluxo do mesmo arquivo.
     let nome_proibido = |c: char| windows && r#"<>:"|?*"#.contains(c);
+    // `\\servidor\pasta`, em qualquer sistema e com qualquer barra. No Windows só
+    // abri-lo já manda ao servidor a senha da sessão, cifrada; `\\?\` e `\\.\` levam
+    // a ele ou a um dispositivo.
+    if escrito
+        .chars()
+        .take_while(|c| matches!(c, '/' | '\\'))
+        .count()
+        >= 2
+    {
+        return Err(texto(
+            "a pasta local fica na rede. Adicione-a à mão em Pastas",
+            "the local folder is on the network. Add it by hand in Folders",
+        ));
+    }
     if !caminho_aceito(escrito, separador) {
         return Err(invalido());
     }
@@ -804,18 +904,15 @@ pub(super) fn resolver_local(
     let com_letra = bytes.first().is_some_and(u8::is_ascii_alphabetic)
         && bytes.get(1) == Some(&b':')
         && matches!(bytes.get(2), Some(b'/' | b'\\'));
-    let do_windows = com_letra || escrito.starts_with(r"\\");
     let do_unix = escrito.starts_with('/');
-    if (windows && do_unix) || (!windows && do_windows) {
+    if (windows && do_unix) || (!windows && com_letra) {
         return Err(texto(
             "o caminho da pasta local é de outro sistema",
             "the local folder path belongs to another system",
         ));
     }
     let depois_da_letra = if com_letra { &escrito[2..] } else { escrito };
-    // `\\?\` e `\\.\` chegam a dispositivos; o `?` já é proibido.
-    let dispositivo = escrito.starts_with(r"\\.");
-    if !(do_windows || do_unix) || dispositivo || depois_da_letra.contains(nome_proibido) {
+    if !(com_letra || do_unix) || depois_da_letra.contains(nome_proibido) {
         return Err(invalido());
     }
     let sem_barra = escrito.trim_end_matches(separador);
@@ -942,7 +1039,8 @@ async fn ler_e_avaliar(state: &AppState, origem: String) -> AppResult<(Avaliacao
         perfis: state.profiles.lock().await.clone(),
         ajustes: state.settings.lock().await.clone(),
     };
-    no_disco(move || Ok((avaliar(&bytes, &pc)?, pc))).await
+    let ate = Instant::now() + PRAZO_DO_DISCO;
+    no_disco(move || Ok((avaliar(&bytes, &pc, ate)?, pc))).await
 }
 
 #[tauri::command]

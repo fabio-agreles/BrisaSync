@@ -256,6 +256,39 @@ fn exigir_conta_conectada(contas: &[Account], conta: &str) -> AppResult<()> {
     )))
 }
 
+fn criar_pasta_local(local: &str) -> AppResult<()> {
+    std::fs::create_dir_all(local).map_err(|error| {
+        AppError::new(crate::idioma::escolhe(
+            format!("não foi possível criar a pasta local {local}: {error}"),
+            format!("could not create the local folder {local}: {error}"),
+        ))
+    })
+}
+
+/// A pasta importada de outro computador é cadastrada sem ser criada no disco (ver
+/// `portabilidade`), e a rodada de um backup nunca a cria: ausente, ela é um disco
+/// desconectado (`backup::conferir_computador`). Quem cria, então, é o primeiro
+/// ligar, e só o do backup que grava nela. Se alguma rodada já começou (o
+/// `sinal` foi posto), a pasta existiu e a falta dela é o disco.
+async fn falta_criar_ao_ligar(
+    state: &AppState,
+    guardada: &Profile,
+    nova: &Profile,
+) -> AppResult<bool> {
+    if guardada.enabled
+        || !nova.enabled
+        || guardada.modo != Modo::DaNuvem
+        || guardada.last_sync.is_some()
+        || !super::memoria::ler(&state.dir, &guardada.id)
+            .sinal
+            .is_empty()
+    {
+        return Ok(false);
+    }
+    let local = std::path::PathBuf::from(&nova.local_path);
+    super::sincronia::fora_do_executor(move || !local.exists()).await
+}
+
 /// Uma pasta que nunca sincronizou, com id próprio.
 pub(super) fn pasta_nova(input: NewProfile) -> Profile {
     Profile {
@@ -335,18 +368,7 @@ pub async fn create_profile(
         )?;
         // Só depois da validação: recusar por sobreposição não pode deixar uma
         // pasta criada para trás.
-        std::fs::create_dir_all(&profile.local_path).map_err(|error| {
-            AppError::new(crate::idioma::escolhe(
-                format!(
-                    "não foi possível criar a pasta local {}: {error}",
-                    profile.local_path
-                ),
-                format!(
-                    "could not create the local folder {}: {error}",
-                    profile.local_path
-                ),
-            ))
-        })?;
+        criar_pasta_local(&profile.local_path)?;
         // Grava primeiro e só então troca a lista em memória: se o disco
         // recusar, o agendador não pode enxergar uma pasta que não existe.
         let mut nova = profiles.clone();
@@ -420,12 +442,27 @@ pub async fn update_profile(
     state: State<'_, AppState>,
     profile: Profile,
 ) -> AppResult<Profile> {
+    let updated = editar_pasta(&state, profile, || list_accounts_inner(&state)).await?;
+    let _ = app.emit("sync://changed", ());
+    Ok(updated)
+}
+
+/// `update_profile` sem o Tauri. `ler_contas` só é chamada quando a edição troca
+/// de conta ou liga a pasta.
+pub(super) async fn editar_pasta<F>(
+    state: &AppState,
+    profile: Profile,
+    ler_contas: impl FnOnce() -> F,
+) -> AppResult<Profile>
+where
+    F: std::future::Future<Output = AppResult<Vec<Account>>>,
+{
     let remote_norm = profile.remote_path.trim().trim_matches('/').to_string();
 
     // Só revalida sobreposição quando conta/caminhos mudaram: alternar "ativada"
     // ou ajustar o intervalo de uma pasta que já existe não deve esbarrar numa
     // sobreposição herdada de dados antigos.
-    let (revalidar, conferir_conta, ligando) = {
+    let (guardada, revalidar, conferir_conta, ligando) = {
         let profiles = state.profiles.lock().await;
         let stored = profiles
             .iter()
@@ -438,6 +475,7 @@ pub async fn update_profile(
             })?;
         recusar_troca_de_modo(stored, &profile)?;
         (
+            stored.clone(),
             stored.account != profile.account || caminhos_mudaram(stored, &profile, &remote_norm),
             precisa_conferir_conta(stored, &profile),
             !stored.enabled && profile.enabled,
@@ -446,7 +484,7 @@ pub async fn update_profile(
     // Chama o rclone: tem de vir antes de segurar o lock que grava.
     let contas: Option<Vec<String>> = if conferir_conta {
         Some(
-            list_accounts_inner(&state)
+            ler_contas()
                 .await?
                 .into_iter()
                 .map(|conta| conta.name)
@@ -456,8 +494,11 @@ pub async fn update_profile(
         None
     };
     validar_edicao(&profile, contas.as_deref())?;
+    let criar = falta_criar_ao_ligar(state, &guardada, &profile).await?;
+    // Criar a pasta é cadastrá-la: valem as recusas de `create_profile`.
+    let revalidar = revalidar || criar;
     if revalidar {
-        validar_pasta_local_permitida(&state, &profile.local_path).await?;
+        validar_pasta_local_permitida(state, &profile.local_path).await?;
         if !profile.modo.e_backup() {
             super::sincronia::validar_tamanho_da_sessao(
                 &format!("{}:{}", profile.account, remote_norm),
@@ -469,7 +510,7 @@ pub async fn update_profile(
     // `nuvem_sem_diferenciar_maiusculas`). Sem a leitura em memória, relê as
     // contas; se nem assim, fica `None` e a comparação não diferencia.
     let provedor = if revalidar || ligando {
-        super::provedor_da_conta(&state, &profile.account).await
+        super::provedor_da_conta(state, &profile.account).await
     } else {
         None
     };
@@ -492,6 +533,9 @@ pub async fn update_profile(
             }
             if ligando {
                 validar_ao_ligar(nova, &profile, provedor.as_deref())?;
+            }
+            if criar {
+                criar_pasta_local(&profile.local_path)?;
             }
             let stored = nova
                 .iter_mut()
@@ -517,16 +561,15 @@ pub async fn update_profile(
     // conta, caminhos e pastas excluídas: a rodada em curso é da configuração
     // antiga.
     if desativou || mudou {
-        let falhas = stop_profile_jobs(&state, &updated.id).await;
+        let falhas = stop_profile_jobs(state, &updated.id).await;
         if mudou {
             super::listas::esquecer_marca(&state.dir, &updated.id);
             super::memoria::esquecer(&state.dir, &updated.id);
         }
-        tirar_sinal_antigo(&state, &updated, &lugar_antigo).await;
-        super::sincronia::avisar_parada_pendente(&state, falhas, Some(&updated.id)).await;
+        tirar_sinal_antigo(state, &updated, &lugar_antigo).await;
+        super::sincronia::avisar_parada_pendente(state, falhas, Some(&updated.id)).await;
     }
 
-    let _ = app.emit("sync://changed", ());
     Ok(updated)
 }
 
