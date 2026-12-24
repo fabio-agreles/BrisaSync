@@ -187,8 +187,8 @@ pub(crate) async fn anotar_tarefa(
 }
 
 /// O que a rodada copiou, para a atividade; some da memória. `None` = não é um
-/// backup.
-pub(crate) fn tirar_copia(state: &AppState, record: &JobRecord) -> Option<RodadaPerdida> {
+/// backup; `Some(None)` = o rclone disse que ela não copiou nada.
+pub(crate) fn tirar_copia(state: &AppState, record: &JobRecord) -> Option<Option<RodadaPerdida>> {
     if !record.modo.e_backup() {
         return None;
     }
@@ -198,6 +198,9 @@ pub(crate) fn tirar_copia(state: &AppState, record: &JobRecord) -> Option<Rodada
         .unwrap_or_else(|e| e.into_inner())
         .remove(&record.profile_id)
         .unwrap_or_default();
+    if copia.total == Some(0) {
+        return Some(None);
+    }
     let acao = if record.modo == Modo::ParaNuvem {
         "sent"
     } else {
@@ -220,7 +223,7 @@ pub(crate) fn tirar_copia(state: &AppState, record: &JobRecord) -> Option<Rodada
             action: acao.to_string(),
         })
         .collect();
-    Some(rodada)
+    Some(Some(rodada))
 }
 
 // ------------------------------------------------------------ copiar e devolver ---
@@ -430,7 +433,7 @@ async fn preparar(state: &AppState, id: &str, pedido: Pedido) -> AppResult<Pront
         let local_vazio = if pendente {
             None
         } else {
-            Some(conferir_lados(state, &profile, &filters, pedido.force_resync).await?)
+            Some(conferir_lados(state, &profile, &filters, pedido).await?)
         };
         AppResult::Ok((regras, filters, local_vazio))
     };
@@ -471,42 +474,68 @@ async fn computador_vazio(profile: &Profile, filters: &[String]) -> AppResult<bo
 
 /// Barra o que parece um disco desconectado: a origem que ficou vazia (nada
 /// sumiria no destino, mas a pasta diria "em dia") e a pasta do computador vazia
-/// num backup que já foi feito, que encheria o disco do sistema. `insistir` =
-/// Ressincronizar, a escolha da pessoa. Devolve se a do computador está vazia.
+/// num backup que já foi feito, que encheria o disco do sistema. Fazer mesmo assim
+/// (`Pedido::force_resync`) é escolha da pessoa, e a da origem vazia fica gravada
+/// na pasta. Devolve se a do computador está vazia.
 async fn conferir_lados(
     state: &AppState,
     profile: &Profile,
     filters: &[String],
-    insistir: bool,
+    pedido: Pedido,
 ) -> AppResult<bool> {
+    let insistir = pedido.force_resync;
     let local_vazio = computador_vazio(profile, filters).await?;
     let sobe = profile.modo == Modo::ParaNuvem;
     let ja_copiou = profile.last_sync.is_some();
-    if insistir || (sobe && !(local_vazio && ja_copiou)) {
-        return Ok(local_vazio);
+    let aceito = insistir || profile.vazio_aceito;
+    let origem_vazia = if sobe {
+        if local_vazio && ja_copiou && !aceito && !nuvem_vazia(state, profile, filters).await? {
+            return Err(erro_origem_vazia(sobe));
+        }
+        local_vazio
+    } else {
+        let vazia = match nuvem_vazia(state, profile, filters).await {
+            Ok(vazia) => vazia,
+            // A conferência falhou, mas a pessoa mandou seguir.
+            Err(_) if insistir => return Ok(local_vazio),
+            Err(erro) => return Err(erro),
+        };
+        if ja_copiou && vazia && !local_vazio && !aceito {
+            return Err(erro_origem_vazia(sobe));
+        }
+        if ja_copiou && !vazia && local_vazio && !insistir {
+            return Err(erro_destino_vazio(&profile.local_path));
+        }
+        vazia
+    };
+    // Aceito com a origem vazia continua valendo; com arquivos nela, acaba.
+    let vale = origem_vazia && aceito && ja_copiou;
+    if vale != profile.vazio_aceito && !pedido.previa {
+        state
+            .editar_perfis(|perfis| {
+                if let Some(guardado) = perfis.iter_mut().find(|p| p.id == profile.id) {
+                    guardado.vazio_aceito = vale;
+                }
+                Ok(())
+            })
+            .await?;
     }
+    Ok(local_vazio)
+}
+
+/// A pasta da nuvem não tem o que copiar? Ausente, é erro se for a origem.
+async fn nuvem_vazia(state: &AppState, profile: &Profile, filters: &[String]) -> AppResult<bool> {
     let (conta, caminho) = (&profile.account, &profile.remote_path);
-    let na_nuvem = contar_itens_remotos(state, 1, conta, caminho, &Filtro::novo(filters)).await;
-    let nuvem_vazia = match na_nuvem {
-        Ok(itens) => itens == 0,
+    match contar_itens_remotos(state, 1, conta, caminho, &Filtro::novo(filters)).await {
+        Ok(itens) => Ok(itens == 0),
         Err(erro) if erro.message.contains("directory not found") => {
-            if !sobe {
+            if profile.modo == Modo::DaNuvem {
                 return Err(erro_origem_ausente(profile));
             }
-            true
+            Ok(true)
         }
-        Err(erro) => return Err(erro),
-    };
-    if !ja_copiou || local_vazio == nuvem_vazia {
-        return Ok(local_vazio);
+        Err(erro) => Err(erro),
     }
-    if sobe || nuvem_vazia {
-        return Err(erro_origem_vazia(sobe));
-    }
-    if local_vazio {
-        return Err(erro_destino_vazio(&profile.local_path));
-    }
-    Ok(false)
 }
 
 fn erro_origem_ausente(profile: &Profile) -> AppError {
@@ -525,13 +554,13 @@ fn erro_origem_ausente(profile: &Profile) -> AppError {
 fn erro_origem_vazia(sobe: bool) -> AppError {
     let mensagem = if sobe {
         crate::idioma::texto(
-            "a pasta do computador está vazia (disco desconectado?). O backup na nuvem não foi alterado. Se o vazio for intencional, escolha Ressincronizar.",
-            "the computer folder is empty (disk unplugged?). The cloud backup was not changed. If the empty folder is intentional, choose Resync.",
+            "a pasta do computador está vazia (disco desconectado?). O backup na nuvem não foi alterado. Se o vazio for intencional, confirme em Pastas.",
+            "the computer folder is empty (disk unplugged?). The cloud backup was not changed. If the empty folder is intentional, confirm it in Folders.",
         )
     } else {
         crate::idioma::texto(
-            "a pasta da nuvem está vazia. O backup neste computador não foi alterado. Se o vazio for intencional, escolha Ressincronizar.",
-            "the cloud folder is empty. The backup on this computer was not changed. If the empty folder is intentional, choose Resync.",
+            "a pasta da nuvem está vazia. O backup neste computador não foi alterado. Se o vazio for intencional, confirme em Pastas.",
+            "the cloud folder is empty. The backup on this computer was not changed. If the empty folder is intentional, confirm it in Folders.",
         )
     };
     AppError::com_codigo(ORIGEM_VAZIA, mensagem)
@@ -541,8 +570,8 @@ pub(super) fn erro_destino_vazio(pasta: &str) -> AppError {
     AppError::com_codigo(
         DESTINO_VAZIO,
         crate::idioma::escolhe(
-            format!("a pasta {pasta}, que guarda o backup, está vazia (disco desconectado?). Nada foi baixado. Para baixar tudo de novo, escolha Ressincronizar."),
-            format!("the folder {pasta}, which holds the backup, is empty (disk unplugged?). Nothing was downloaded. To download everything again, choose Resync."),
+            format!("a pasta {pasta}, que guarda o backup, está vazia (disco desconectado?). Nada foi baixado. Para baixar tudo de novo nela, confirme em Pastas."),
+            format!("the folder {pasta}, which holds the backup, is empty (disk unplugged?). Nothing was downloaded. To download everything into it again, confirm it in Folders."),
         ),
     )
 }
@@ -589,7 +618,7 @@ async fn disparar(
                 AppResult::Ok(agora == antes || !agora)
             }
             _ => {
-                let lados = conferir_lados(state, &profile, &filters, pedido.force_resync);
+                let lados = conferir_lados(state, &profile, &filters, pedido);
                 tokio::time::timeout(PRAZO_DOS_LADOS_NA_VEZ, lados)
                     .await
                     .map_err(|_| erro_pasta_local_sem_resposta(&profile.local_path))?

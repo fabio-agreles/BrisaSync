@@ -1232,7 +1232,7 @@ async fn iniciar_automatica(
         id,
         "Sincronização automática",
         "Automatic sync",
-        &error.to_string(),
+        &error,
         &format!("{local_path}: {error}"),
     )
     .await;
@@ -1956,6 +1956,7 @@ mod tests {
             deletes_blocked: false,
             itens_na_ultima_rodada: None,
             modo: Default::default(),
+            vazio_aceito: false,
         };
         let intervalo = std::time::Duration::from_secs(600);
         assert_eq!(

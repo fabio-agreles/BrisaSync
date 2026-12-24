@@ -20,7 +20,7 @@ use std::{
     future::Future,
     io::ErrorKind,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{atomic::Ordering, Mutex},
     time::Duration,
 };
 
@@ -513,11 +513,19 @@ pub(crate) fn ha_devolucao_a_tentar(state: &AppState) -> bool {
     !a_tentar(state).is_empty()
 }
 
+/// Faz a devolução em segundo plano desistir: pediram para parar, ou a pasta vai
+/// ser removida.
+pub(super) fn interromper(state: &AppState) {
+    state.paradas_da_devolucao.fetch_add(1, Ordering::SeqCst);
+}
+
 /// Devolve o que as rodadas interrompidas tiraram, se nada mais estiver
 /// rodando. Pausado ou saindo, fica para depois. `true` = algo mudou na tela.
 pub(crate) async fn devolver_em_segundo_plano(state: &AppState) -> bool {
+    let paradas = state.paradas_da_devolucao.load(Ordering::SeqCst);
+    let pararam = || state.paradas_da_devolucao.load(Ordering::SeqCst) != paradas;
     let conferir = || async {
-        if rodadas_suspensas(state) {
+        if rodadas_suspensas(state) || pararam() {
             return Err(erro_pausada());
         }
         Ok(())
@@ -541,7 +549,8 @@ pub(crate) async fn devolver_em_segundo_plano(state: &AppState) -> bool {
         };
         state.end_start(&id).await;
         drop(vez);
-        if conferir().await.is_err() {
+        // Pausada, recomeça sozinha; parada, só com a próxima rodada da pasta.
+        if rodadas_suspensas(state) {
             break;
         }
         TENTADAS
@@ -549,6 +558,9 @@ pub(crate) async fn devolver_em_segundo_plano(state: &AppState) -> bool {
             .unwrap_or_else(|e| e.into_inner())
             .get_or_insert_with(HashSet::new)
             .insert(marca.lixeira.clone());
+        if pararam() {
+            break;
+        }
         mudou = true;
         if let Err(erro) = resultado {
             registrar_falha_de_inicio(
@@ -556,7 +568,7 @@ pub(crate) async fn devolver_em_segundo_plano(state: &AppState) -> bool {
                 &id,
                 "Versões ainda não devolvidas",
                 "Versions not put back yet",
-                &erro.message,
+                &erro,
                 &erro.message,
             )
             .await;
@@ -571,6 +583,7 @@ pub(super) async fn devolver_ou_avisar(state: &AppState, id: &str) {
     if matches!(ler_marca(&state.dir, id), Ok(None)) {
         return;
     }
+    interromper(state);
     let limite = tokio::time::Instant::now() + PRAZO_ANTES_DE_REMOVER;
     let conferir = || async move {
         if tokio::time::Instant::now() < limite {

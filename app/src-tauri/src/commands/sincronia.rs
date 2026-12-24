@@ -845,6 +845,8 @@ pub(super) async fn stop_running_jobs(state: &AppState) -> usize {
     // Só as tarefas que o app disparou: o `job/list` do rclone inclui as próprias
     // chamadas RC (inclusive esta), então parar tudo por ele derrubava o daemon.
     let tarefas = state.tarefas_ativas().await;
+    // A devolução de um backup não é uma tarefa registrada: vê o pedido sozinha.
+    super::devolucao::interromper(state);
     let (falhas, previas) = tokio::join!(
         parar_tarefas(state, tarefas),
         super::previa::parar_previas(state, None)
@@ -3270,7 +3272,7 @@ async fn iniciar_manual(
                     id,
                     "Falha ao sincronizar",
                     "Sync failed",
-                    &erro.message,
+                    &erro,
                     &erro.message,
                 )
                 .await;
@@ -3491,18 +3493,20 @@ pub(crate) fn falha_de_retomada(error: &AppError, pausado_agora: bool) -> bool {
         )
 }
 
-/// Grava `erro` como último erro da pasta `id`. `false` se ela não existe.
-pub(crate) fn definir_ultimo_erro(perfis: &mut [Profile], id: &str, erro: &str) -> bool {
-    match perfis.iter_mut().find(|item| item.id == id) {
-        Some(perfil) => {
-            perfil.last_error = Some(erro.to_string());
-            // O texto aqui já é o amigável: sem causa estável; a tela cai no
-            // reconhecimento pelo texto (`src/lib/erros.ts`).
-            perfil.last_error_code = None;
-            true
-        }
-        None => false,
-    }
+/// Grava `erro` como último erro da pasta `id`. `None` se ela não existe; senão,
+/// se é novidade que valha contar: um backup não repete o mesmo aviso.
+pub(crate) fn definir_ultimo_erro(
+    perfis: &mut [Profile],
+    id: &str,
+    erro: &AppError,
+) -> Option<bool> {
+    let perfil = perfis.iter_mut().find(|item| item.id == id)?;
+    let antes = perfil.last_error.replace(erro.message.clone());
+    // Nos dois sentidos o texto já é o amigável, sem causa estável: a tela cai no
+    // reconhecimento por ele (`src/lib/erros.ts`). Num backup o código vai junto.
+    let e_backup = perfil.modo.e_backup();
+    perfil.last_error_code = erro.code.clone().filter(|_| e_backup);
+    Some(!e_backup || antes.as_ref() != Some(&erro.message))
 }
 
 /// Uma rodada que nem chegou a começar (retomada, retentativa, agendador) precisa
@@ -3515,16 +3519,21 @@ pub(crate) async fn registrar_falha_de_inicio(
     profile_id: &str,
     titulo_pt: &'static str,
     titulo_en: &'static str,
-    ultimo_erro: &str,
+    ultimo_erro: &AppError,
     detalhe: &str,
 ) {
-    {
+    let novidade = {
         let mut profiles = state.profiles.lock().await;
-        if definir_ultimo_erro(&mut profiles, profile_id, ultimo_erro) {
+        let novidade = definir_ultimo_erro(&mut profiles, profile_id, ultimo_erro);
+        if novidade.is_some() {
             if let Err(erro) = state.save_profiles(&profiles) {
                 eprintln!("não foi possível salvar as pastas: {erro}");
             }
         }
+        novidade
+    };
+    if novidade == Some(false) {
+        return;
     }
     state
         .push_activity(
@@ -3548,7 +3557,7 @@ async fn retomar_perfil(state: &AppState, id: &str) {
         id,
         "Falha ao retomar",
         "Could not resume",
-        &error.message,
+        &error,
         &error.message,
     )
     .await;
@@ -3913,12 +3922,23 @@ mod tests {
             deletes_blocked: false,
             itens_na_ultima_rodada: None,
             modo: Default::default(),
+            vazio_aceito: false,
         };
         let mut perfis = vec![perfil("a"), perfil("b")];
-        assert!(super::definir_ultimo_erro(&mut perfis, "b", "falhou"));
+        let falhou = crate::error::AppError::com_codigo("x", "falhou");
+        assert_eq!(
+            super::definir_ultimo_erro(&mut perfis, "b", &falhou),
+            Some(true)
+        );
+        // Nos dois sentidos, sem código e contando sempre.
+        assert_eq!(perfis[1].last_error_code, None);
+        assert_eq!(
+            super::definir_ultimo_erro(&mut perfis, "b", &falhou),
+            Some(true)
+        );
         assert_eq!(perfis[0].last_error, None);
         assert_eq!(perfis[1].last_error.as_deref(), Some("falhou"));
-        assert!(!super::definir_ultimo_erro(&mut perfis, "x", "falhou"));
+        assert_eq!(super::definir_ultimo_erro(&mut perfis, "x", &falhou), None);
     }
 
     #[tokio::test]
@@ -4290,6 +4310,7 @@ mod tests {
             deletes_blocked: false,
             itens_na_ultima_rodada: None,
             modo: Default::default(),
+            vazio_aceito: false,
         };
         let mut so_intervalo = base.clone();
         so_intervalo.sync_interval_min = Some(5);
@@ -4627,6 +4648,7 @@ mod tests {
             deletes_blocked: false,
             itens_na_ultima_rodada: None,
             modo: Default::default(),
+            vazio_aceito: false,
         };
         let mut desativada = base.clone();
         desativada.id = "off".into();
@@ -4775,6 +4797,7 @@ mod tests {
             deletes_blocked: false,
             itens_na_ultima_rodada: None,
             modo: Default::default(),
+            vazio_aceito: false,
         }
     }
 

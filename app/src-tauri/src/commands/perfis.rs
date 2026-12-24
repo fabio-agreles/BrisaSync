@@ -286,6 +286,7 @@ pub async fn create_profile(
         deletes_blocked: false,
         itens_na_ultima_rodada: None,
         modo: input.modo,
+        vazio_aceito: false,
     };
 
     {
@@ -376,6 +377,7 @@ pub(crate) fn aplicar_edicao(stored: &mut Profile, profile: Profile, remote_norm
             stored.resync_needed = true;
         }
         stored.deletes_blocked = false;
+        stored.vazio_aceito = false;
         stored.itens_na_ultima_rodada = None;
         stored.last_error = None;
         stored.last_error_code = None;
@@ -504,7 +506,14 @@ pub async fn delete_profile(
     state: State<'_, AppState>,
     id: String,
 ) -> AppResult<()> {
-    devolver_antes_de_remover(&state, &id).await?;
+    remover_pasta(&state, &id).await?;
+    let _ = app.emit("sync://changed", ());
+    Ok(())
+}
+
+/// `delete_profile` sem o Tauri.
+pub(super) async fn remover_pasta(state: &AppState, id: &str) -> AppResult<()> {
+    devolver_antes_de_remover(state, id).await?;
     state
         .editar_perfis(|nova| {
             nova.retain(|profile| profile.id != id);
@@ -513,15 +522,16 @@ pub async fn delete_profile(
         .await?;
     // O cadastro sumiu; agora interrompe a sincronização que porventura esteja
     // rodando para essa pasta, senão o rclone continuaria enviando arquivos.
-    let falhas = stop_profile_jobs(&state, &id).await;
-    super::descartar_guarda(&state.dir, &id);
-    super::listas::esquecer_marca(&state.dir, &id);
-    super::memoria::esquecer(&state.dir, &id);
-    super::sincronia::avisar_parada_pendente(&state, falhas, None).await;
+    let falhas = stop_profile_jobs(state, id).await;
+    // Uma rodada pode ter começado entre a devolução e a remoção.
+    super::devolucao::devolver_ou_avisar(state, id).await;
+    super::descartar_guarda(&state.dir, id);
+    super::listas::esquecer_marca(&state.dir, id);
+    super::memoria::esquecer(&state.dir, id);
+    super::sincronia::avisar_parada_pendente(state, falhas, None).await;
     // A lixeira dela (no disco e na nuvem) não some na hora: expira em 30
     // dias pela faxina diária, como a de qualquer pasta. Remover por engano
     // ainda deixa as versões guardadas recuperáveis.
-    let _ = app.emit("sync://changed", ());
     Ok(())
 }
 
@@ -531,6 +541,13 @@ pub async fn delete_profile(
 async fn devolver_antes_de_remover(state: &AppState, id: &str) -> AppResult<()> {
     if !super::devolucao::pastas_com_devolucao(&state.dir).contains(&id.to_string()) {
         return Ok(());
+    }
+    // Devolver religaria o motor que a atualização vai trocar.
+    if state.em_manutencao.load(Ordering::SeqCst) {
+        return Err(AppError::new(crate::idioma::texto(
+            "o app está atualizando ou fechando; remova a pasta depois",
+            "the app is updating or closing; remove the folder later",
+        )));
     }
     state
         .editar_perfis(|nova| {
@@ -582,6 +599,7 @@ mod testes_caminhos {
             deletes_blocked: false,
             itens_na_ultima_rodada: None,
             modo: Default::default(),
+            vazio_aceito: false,
         }
     }
 

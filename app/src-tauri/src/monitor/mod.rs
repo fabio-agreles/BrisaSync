@@ -439,8 +439,10 @@ pub(crate) async fn registrar_rodada_descartada(
     log: Option<&str>,
 ) {
     if let Some(copiados) = crate::commands::tirar_copia(state, record) {
-        // Aqui não é intenção: o rclone disse que copiou.
-        state.guardar_rodada_perdida(&record.profile_id, copiados);
+        // Aqui não é intenção: o rclone disse que copiou, ou que não copiou nada.
+        if let Some(copiados) = copiados {
+            state.guardar_rodada_perdida(&record.profile_id, copiados);
+        }
         return;
     }
     let fila = log
@@ -773,7 +775,7 @@ async fn concluir_rodada(
         !registrar_na_atividade(state, record, success, moved, &log, &detail, &caminhos).await;
 
     if notify_enabled && !silencioso {
-        notificar(app, success, &detail);
+        notificar(app, record.modo.e_backup(), success, &detail);
     }
 
     agendar_repeticao(app, state, record, success, &error, auto_retry).await;
@@ -823,7 +825,7 @@ async fn registrar_na_atividade(
         // numa falha a lista mostraria intenção, não resultado.
         let rodada = if success {
             let mut total = perdida.unwrap_or_default();
-            total.somar(de_backup.unwrap_or_else(|| {
+            total.somar(de_backup.map(Option::unwrap_or_default).unwrap_or_else(|| {
                 let desta = file_changes(log, &caminhos.0, &caminhos.1);
                 RodadaPerdida {
                     files: desta.files,
@@ -836,7 +838,7 @@ async fn registrar_na_atividade(
             // Numa falha a lista mostraria intenção, não resultado; a rodada
             // perdida espera a próxima que terminar bem, e o que um backup que
             // falhou chegou a copiar também.
-            for perdida in perdida.into_iter().chain(de_backup) {
+            for perdida in perdida.into_iter().chain(de_backup.flatten()) {
                 state.guardar_rodada_perdida(&record.profile_id, perdida);
             }
             RodadaPerdida::default()
@@ -1116,6 +1118,11 @@ fn detalhe_da_rodada(record: &JobRecord, success: bool, error: &str) -> String {
             format!("{nome} está em dia"),
             format!("{nome} is up to date"),
         )
+    } else if error.is_empty() && record.modo.e_backup() {
+        crate::idioma::escolhe(
+            format!("o backup de {nome} não terminou"),
+            format!("the backup of {nome} did not finish"),
+        )
     } else if error.is_empty() {
         crate::idioma::escolhe(
             format!("{nome} não sincronizou"),
@@ -1126,19 +1133,28 @@ fn detalhe_da_rodada(record: &JobRecord, success: bool, error: &str) -> String {
     }
 }
 
-fn notificar(app: &AppHandle, success: bool, detail: &str) {
-    let heading = if success {
-        crate::idioma::texto(
+fn notificar(app: &AppHandle, e_backup: bool, success: bool, detail: &str) {
+    mostrar_notificacao(app, titulo_da_notificacao(e_backup, success), detail);
+}
+
+fn titulo_da_notificacao(e_backup: bool, success: bool) -> &'static str {
+    match (e_backup, success) {
+        (false, true) => crate::idioma::texto(
             "BrisaSync — sincronização concluída",
             "BrisaSync — sync finished",
-        )
-    } else {
-        crate::idioma::texto(
+        ),
+        (false, false) => crate::idioma::texto(
             "BrisaSync — falha na sincronização",
             "BrisaSync — sync failed",
-        )
-    };
-    mostrar_notificacao(app, heading, detail);
+        ),
+        (true, true) => crate::idioma::texto(
+            "BrisaSync — backup concluído",
+            "BrisaSync — backup finished",
+        ),
+        (true, false) => {
+            crate::idioma::texto("BrisaSync — falha no backup", "BrisaSync — backup failed")
+        }
+    }
 }
 
 fn mostrar_notificacao(app: &AppHandle, titulo: &str, corpo: &str) {
@@ -1235,7 +1251,10 @@ fn schedule_retry(app: &AppHandle, profile_id: String, wait: Duration) {
             &profile_id,
             "Não foi possível repetir",
             "Could not retry",
-            &amigavel,
+            &AppError {
+                message: amigavel.clone(),
+                code: error.code.clone(),
+            },
             &amigavel,
         )
         .await;
@@ -1314,6 +1333,7 @@ mod tests {
             deletes_blocked: false,
             itens_na_ultima_rodada: None,
             modo: Default::default(),
+            vazio_aceito: false,
         }
     }
 

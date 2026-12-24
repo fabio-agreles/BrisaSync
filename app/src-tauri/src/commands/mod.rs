@@ -584,6 +584,7 @@ mod tests {
             deletes_blocked: false,
             itens_na_ultima_rodada: None,
             modo: Default::default(),
+            vazio_aceito: false,
         };
 
         let entrada = ActivityEntry {
@@ -697,6 +698,7 @@ mod tests {
             deletes_blocked: false,
             itens_na_ultima_rodada: None,
             modo: Default::default(),
+            vazio_aceito: false,
         };
         let entrada = ActivityEntry {
             id: "1".to_string(),

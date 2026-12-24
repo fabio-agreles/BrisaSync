@@ -1286,8 +1286,8 @@ const EN: Record<string, string> = {
   "Pasta de origem vazia": "Source folder is empty",
   "O backup não foi alterado. Confira a pasta (se for um disco externo, conecte-o) e tente de novo.":
     "The backup was not changed. Check the folder (if it is an external disk, plug it in) and try again.",
-  "Se ela está vazia de propósito, pode continuar: nada é apagado do backup. Este aviso volta enquanto a pasta estiver vazia.":
-    "If it is empty on purpose, you can go ahead: nothing is deleted from the backup. This notice comes back while the folder is empty.",
+  "Se ela está vazia de propósito, pode continuar: nada é apagado do backup. O aviso só volta se ela receber arquivos e ficar vazia de novo.":
+    "If it is empty on purpose, you can go ahead: nothing is deleted from the backup. The notice only comes back if it gets files and is empty again.",
   "Pasta do backup vazia": "Backup folder is empty",
   "Nada foi baixado. Se for um disco externo, conecte-o e tente de novo.":
     "Nothing was downloaded. If it is an external disk, plug it in and try again.",

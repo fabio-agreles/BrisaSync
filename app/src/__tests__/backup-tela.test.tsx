@@ -35,13 +35,11 @@ const backup: Profile = {
   modo: "paraNuvem",
 };
 
-// Os textos que o motor grava na pasta: chegam sem código (`definir_ultimo_erro`).
+// Os textos que o motor grava na pasta, sempre com o código da causa.
 const ORIGEM_VAZIA =
-  "a pasta do computador está vazia (disco desconectado?). O backup na nuvem não foi alterado. Se o vazio for intencional, escolha Ressincronizar.";
-const ORIGEM_VAZIA_EN =
-  "the cloud folder is empty. The backup on this computer was not changed. If the empty folder is intentional, choose Resync.";
+  "a pasta do computador está vazia (disco desconectado?). O backup na nuvem não foi alterado. Se o vazio for intencional, confirme em Pastas.";
 const DESTINO_VAZIO =
-  "a pasta /home/alguem/Fotos, que guarda o backup, está vazia (disco desconectado?). Nada foi baixado. Para baixar tudo de novo, escolha Ressincronizar.";
+  "a pasta /home/alguem/Fotos, que guarda o backup, está vazia (disco desconectado?). Nada foi baixado. Para baixar tudo de novo nela, confirme em Pastas.";
 const PENDENTE =
   "a última cópia parou no meio e algumas versões ainda não voltaram para pessoal:Fotos. Elas estão guardadas na lixeira; a próxima cópia só começa depois de devolvê-las: dial tcp: no such host";
 
@@ -212,21 +210,22 @@ describe("a pasta de backup na lista", () => {
   });
 
   it("origem vazia: explica, e só continua depois da escolha", () => {
-    const { onSync } = montar({ ...backup, lastError: ORIGEM_VAZIA });
+    const { onSync } = montar({ ...backup, lastError: ORIGEM_VAZIA, lastErrorCode: "origem_vazia" });
     const aviso = botao(/Decidir sobre o backup de Fotos/);
     expect(aviso).toHaveTextContent("Pasta de origem vazia");
     expect(aviso.title + aviso.getAttribute("aria-label")).not.toMatch(/ressincroniz/i);
     fireEvent.click(aviso);
     const janela = screen.getByRole("dialog", { name: "Fazer o backup de Fotos mesmo assim?" });
     expect(janela).toHaveTextContent("nada é apagado do backup");
-    expect(janela).toHaveTextContent("enquanto a pasta estiver vazia");
+    expect(janela).toHaveTextContent("receber arquivos e ficar vazia de novo");
+    expect(janela).not.toHaveTextContent(/enquanto a pasta estiver vazia/);
     expect(onSync).not.toHaveBeenCalled();
     fireEvent.click(within(janela).getByRole("button", { name: "Fazer o backup mesmo assim" }));
     expect(onSync).toHaveBeenCalledWith("b1", true);
   });
 
   it("destino vazio: a janela diz que tudo é baixado de novo; tentar de novo não força", () => {
-    const { onSync } = montar({ ...backup, modo: "daNuvem", lastError: DESTINO_VAZIO });
+    const { onSync } = montar({ ...backup, modo: "daNuvem", lastError: DESTINO_VAZIO, lastErrorCode: "destino_vazio" });
     fireEvent.click(screen.getByRole("button", { name: "Fazer o backup mesmo assim" }));
     const janela = screen.getByRole("dialog");
     expect(janela).toHaveTextContent("baixa tudo de novo");
@@ -236,7 +235,7 @@ describe("a pasta de backup na lista", () => {
   });
 
   it("devolução pendente só tenta de novo", () => {
-    const { onSync } = montar({ ...backup, lastError: PENDENTE });
+    const { onSync } = montar({ ...backup, lastError: PENDENTE, lastErrorCode: "devolucao_pendente" });
     expect(screen.queryByRole("button", { name: "Fazer o backup mesmo assim" })).toBeNull();
     fireEvent.click(botao(/Tentar de novo em Fotos/));
     expect(onSync).toHaveBeenCalledWith("b1", false);
@@ -290,15 +289,26 @@ describe("a pasta de backup na lista", () => {
 describe("erros do backup em palavras", () => {
   it.each([
     [ORIGEM_VAZIA, "origem_vazia"],
-    [ORIGEM_VAZIA_EN, "origem_vazia"],
     [DESTINO_VAZIO, "destino_vazio"],
     [PENDENTE, "devolucao_pendente"],
-  ])("reconhece pelo texto, que é o que a pasta guarda: %s", (texto, id) => {
-    expect(causaDoErro(texto)?.id).toBe(id);
-    expect(causaDoErro("", id)?.id).toBe(id);
-    const { titulo, acao } = causaDoErro(texto)!;
-    expect(traduzir(EN, titulo)).not.toBe(titulo);
-    expect(traduzir(EN, acao)).not.toBe(acao);
+  ])("reconhece pelo código, não pela frase: %s", (texto, id) => {
+    const causa = causaDoErro(texto, id)!;
+    expect(causa.id).toBe(id);
+    expect(causaDoErro("outra frase", id)?.id).toBe(id);
+    expect(causaDoErro(texto)?.id).not.toBe(id);
+    expect(traduzir(EN, causa.titulo)).not.toBe(causa.titulo);
+    expect(traduzir(EN, causa.acao)).not.toBe(causa.acao);
+  });
+
+  it("arquivo que não foi copiado: o cartão mostra o nome, e o botão tenta de novo", () => {
+    const { onSync } = montar({
+      ...backup,
+      lastError: "“caixa.pst” não foi copiado: está aberto em outro programa.",
+      lastErrorCode: "arquivo_falhou",
+    });
+    expect(screen.getByText(/caixa\.pst/)).toBeVisible();
+    fireEvent.click(botao(/Tentar de novo em Fotos/));
+    expect(onSync).toHaveBeenCalledWith("b1", false);
   });
 
   it("o aviso na tela não manda escolher Ressincronizar; os outros erros ficam como vieram", () => {

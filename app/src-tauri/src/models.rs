@@ -109,6 +109,10 @@ pub struct Profile {
     /// Ausente nos arquivos até a 1.2.1, que só tinham dois sentidos.
     #[serde(default)]
     pub modo: Modo,
+    /// Num backup, a pessoa aceitou que a origem está vazia. Volta a `false`
+    /// quando a origem tem arquivos de novo.
+    #[serde(default)]
+    pub vazio_aceito: bool,
 }
 
 impl Profile {

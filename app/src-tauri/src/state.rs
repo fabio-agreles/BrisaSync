@@ -140,6 +140,9 @@ pub struct AppState {
     /// O que a rodada de backup em curso (ou a última, ainda não registrada) de
     /// cada pasta copiou até a última leitura.
     pub copias: std::sync::Mutex<HashMap<String, crate::commands::Copia>>,
+    /// Sobe a cada pedido de parada: a devolução de um backup em segundo plano
+    /// que começou antes dele desiste (ver `commands::devolucao`).
+    pub paradas_da_devolucao: AtomicU64,
     /// Lixeira da nuvem (`.brisasync-lixeira`) de cada conta: travas do
     /// esvaziar e da medida, medidas guardadas e envios em curso.
     pub lixeira_nuvem: LixeiraNaNuvem,
@@ -521,6 +524,7 @@ impl AppState {
             admissao: Mutex::new(()),
             rodadas_perdidas: std::sync::Mutex::new(HashMap::new()),
             copias: std::sync::Mutex::default(),
+            paradas_da_devolucao: AtomicU64::new(0),
             lixeira_nuvem: LixeiraNaNuvem::default(),
             vez_da_rodada: Mutex::new(()),
             na_fila: std::sync::Mutex::new(HashSet::new()),

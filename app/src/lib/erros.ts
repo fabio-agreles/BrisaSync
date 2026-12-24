@@ -108,7 +108,7 @@ const CAUSAS: Record<IdCausa, Omit<CausaDoErro, "id">> = {
     acao: "O backup não foi alterado. Confira a pasta (se for um disco externo, conecte-o) e tente de novo.",
     pedeResync: false,
     insistir:
-      "Se ela está vazia de propósito, pode continuar: nada é apagado do backup. Este aviso volta enquanto a pasta estiver vazia.",
+      "Se ela está vazia de propósito, pode continuar: nada é apagado do backup. O aviso só volta se ela receber arquivos e ficar vazia de novo.",
   },
   destino_vazio: {
     titulo: "Pasta do backup vazia",
@@ -124,27 +124,9 @@ const CAUSAS: Record<IdCausa, Omit<CausaDoErro, "id">> = {
 };
 
 /// Reconhecimento pelo texto, na ordem de precedência do backend. Cobre o texto
-/// bruto do rclone e as frases amigáveis (PT e EN) de `friendly_error`.
+/// bruto do rclone e as frases amigáveis (PT e EN) de `friendly_error`. As causas
+/// próprias do backup não estão aqui: chegam sempre com o código.
 const POR_TEXTO: { id: IdCausa; agulhas: string[] }[] = [
-  // As do backup primeiro: o texto delas traz caminhos e o erro que as causou.
-  // A pasta guarda só o texto quando a rodada nem começou.
-  {
-    id: "origem_vazia",
-    agulhas: ["se o vazio for intencional, escolha", "if the empty folder is intentional, choose"],
-  },
-  {
-    id: "destino_vazio",
-    agulhas: ["que guarda o backup, está vazia", "which holds the backup, is empty"],
-  },
-  {
-    id: "devolucao_pendente",
-    agulhas: [
-      "algumas versões ainda não voltaram para",
-      "some versions are not back in",
-      "a última cópia desta pasta não terminou",
-      "this folder's last copy did not finish",
-    ],
-  },
   {
     id: "autorizacao",
     agulhas: [
@@ -233,8 +215,8 @@ export function causaDaPasta(profile: Profile): CausaDoErro | null {
   return doOutroMotor && !eDoisSentidos(profile) ? null : causa;
 }
 
-/// O texto de um pedido recusado, para os avisos. O do backend manda escolher
-/// "Ressincronizar" onde a pasta de backup oferece outro botão.
+/// O texto de um pedido recusado, para os avisos: quando há uma escolha a fazer, o
+/// que aconteceu e onde escolher.
 export function mensagemDoErro(cause: unknown): string {
   const texto = errorMessage(cause);
   const causa = causaDoErro(texto, errorCode(cause));

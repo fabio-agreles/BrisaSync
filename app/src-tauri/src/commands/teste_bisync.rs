@@ -1380,6 +1380,7 @@ pub(super) fn perfil_real(id: &str, conta: &str, local: &Path) -> crate::models:
         deletes_blocked: false,
         itens_na_ultima_rodada: None,
         modo: Default::default(),
+        vazio_aceito: false,
     }
 }
 

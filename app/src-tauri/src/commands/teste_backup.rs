@@ -7,6 +7,7 @@ use super::devolucao::{devolver_em_segundo_plano, devolver_ou_avisar, ler_marca}
 use super::files::{
     esvaziar_lixeira_da_nuvem, esvaziar_lixeira_local, separar_lixeira_local, varrer_lixeira,
 };
+use super::perfis::remover_pasta;
 use super::previa::prever;
 use super::sincronia::*;
 use super::teste_bisync::{
@@ -1364,6 +1365,127 @@ async fn pasta_dentro_da_lixeira_da_nuvem_e_recusada() {
         }
         c.encerrar().await;
     }
+}
+
+/// Uma rodada automática, com o que o agendador faz quando ela não começa.
+async fn automatica(state: &AppState) {
+    if let Err(erro) = start_profile_auto(state, "p").await {
+        if falha_de_retomada(&erro, false) {
+            registrar_falha_de_inicio(state, "p", "Automática", "Automatic", &erro, &erro.message)
+                .await;
+        }
+    }
+    concluir(state).await;
+}
+
+/// Esvaziar a origem depois de guardar tudo é um uso normal: aceito uma vez, o
+/// vazio não volta a dar erro, até a pasta ter arquivos de novo.
+#[tokio::test]
+async fn vazio_aceito_vale_para_as_rodadas_seguintes() {
+    for modo in &MODOS {
+        let Some(c) = Cena::nova("vazio", modo).await else {
+            return;
+        };
+        let a = c.origem().join("a.txt");
+        escrever_em(c.origem(), "a.txt", b"a", 50);
+        c.rodar().await.unwrap();
+        fs::remove_file(&a).unwrap();
+        // O código chega ao cartão também na automática, e o aviso não se repete.
+        let linhas = c.state.activity.lock().await.len();
+        for _ in 0..3 {
+            automatica(&c.state).await;
+            assert_eq!(c.erro().await.1.as_deref(), Some(ORIGEM_VAZIA));
+        }
+        assert_eq!(c.state.activity.lock().await.len(), linhas + 1);
+        let texto = c.erro().await.0.unwrap();
+        assert!(!texto.contains("Ressincronizar"), "{texto}");
+
+        start_profile(&c.state, "p", true).await.unwrap();
+        c.concluir().await;
+        for _ in 0..2 {
+            automatica(&c.state).await;
+            assert_eq!(c.erro().await, (None, None));
+        }
+        // Lembrado depois de reabrir.
+        assert!(AppState::load(c.state.dir.clone()).profiles.lock().await[0].vazio_aceito);
+        assert_eq!(arvore(c.destino()).len(), 1);
+        // Voltou a ter arquivos: o próximo vazio é novidade.
+        escrever_em(c.origem(), "a.txt", b"b", 40);
+        automatica(&c.state).await;
+        assert!(!c.state.profiles.lock().await[0].vazio_aceito);
+        fs::remove_file(&a).unwrap();
+        automatica(&c.state).await;
+        assert_eq!(c.erro().await.1.as_deref(), Some(ORIGEM_VAZIA));
+        c.encerrar().await;
+    }
+}
+
+/// Parar uma rodada que não tinha nada a copiar não vira linha na atividade.
+#[tokio::test]
+async fn parada_sem_nada_copiado_nao_aparece() {
+    let Some(c) = Cena::nova("paradavazia", &Modo::ParaNuvem).await else {
+        return;
+    };
+    for i in 0..3000 {
+        escrever(&c.local, &format!("d{}/f{i}", i % 20), "x");
+    }
+    c.rodar().await.unwrap();
+    let linhas = c.state.activity.lock().await.len();
+    start_profile_auto(&c.state, "p").await.unwrap();
+    for (id, record) in c.state.pending_jobs().await {
+        c.state.pedir_parada(id, record.geracao).await;
+        parar_tarefa_em(&c.state, (id, record.geracao), PRAZO_DA_PARADA).await;
+    }
+    automatica(&c.state).await;
+    assert_eq!(c.state.activity.lock().await.len(), linhas);
+    c.encerrar().await;
+}
+
+/// "Parar" alcança a devolução em segundo plano, que fica para a próxima rodada.
+#[tokio::test]
+async fn parar_alcanca_a_devolucao() {
+    let Some(c) = Cena::nova("parardev", &Modo::ParaNuvem).await else {
+        return;
+    };
+    mudados(&c, 40);
+    c.comecar_devagar().await;
+    stop_profile_jobs(&c.state, "p").await;
+    let parar = async {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        stop_running_jobs(&c.state).await
+    };
+    let (_, falhas) = tokio::join!(devolver_em_segundo_plano(&c.state), parar);
+    assert_eq!(falhas, 0);
+    assert!(c.tem_marca(), "a devolução terminou antes da parada");
+    assert_eq!(c.erro().await, (None, None), "parar não é erro");
+    assert!(c.state.vez_da_rodada.try_lock().is_ok());
+    // Não recomeça sozinha logo em seguida.
+    assert!(!super::ha_devolucao_a_tentar(&c.state));
+    c.rodar().await.unwrap();
+    assert!(!c.tem_marca());
+    c.encerrar().await;
+}
+
+/// A pasta some, e com ela a marca de uma rodada que começou no meio da remoção.
+/// Durante a atualização, a remoção espera: devolver religaria o motor.
+#[tokio::test]
+async fn remover_nao_deixa_marca_orfa_nem_religa_o_motor() {
+    let Some(c) = Cena::nova("removida", &Modo::ParaNuvem).await else {
+        return;
+    };
+    let antes = doze_mudados(&c).await;
+    c.comecar_devagar().await;
+    stop_profile_jobs(&c.state, "p").await;
+    c.state.rclone.stop().await;
+    c.state.em_manutencao.store(true, Ordering::SeqCst);
+    assert!(remover_pasta(&c.state, "p").await.is_err());
+    assert!(!c.state.rclone.is_running().await, "religou o motor");
+    assert!(c.tem_marca() && c.state.profiles.lock().await.len() == 1);
+    c.state.em_manutencao.store(false, Ordering::SeqCst);
+    remover_pasta(&c.state, "p").await.unwrap();
+    assert!(!c.tem_marca() && c.state.profiles.lock().await.is_empty());
+    conferir_volta(&c, &antes);
+    c.encerrar().await;
 }
 
 /// Gerador simples e repetível.
