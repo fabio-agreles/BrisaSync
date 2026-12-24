@@ -2956,7 +2956,7 @@ async fn podar_dias_vencidos(
     };
     let mut vencidas = pastas_vencidas_da_lixeira(&nomes, agora);
     // O que uma rodada de backup interrompida ainda deve ao destino não vence.
-    vencidas.retain(|dia| !super::backup::dia_pendente(&state.dir, account, base, dia));
+    vencidas.retain(|dia| !super::devolucao::dia_pendente(&state.dir, account, base, dia));
     let mut poda = PodaDeDias {
         pastas: nomes.len(),
         apagadas: 0,

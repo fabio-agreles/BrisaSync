@@ -2110,7 +2110,7 @@ pub(super) fn varrer_lixeira(dir_do_app: &Path, agora: u64) -> Vec<TrashItem> {
     let index_path = indice_lixeira_em(dir_do_app);
     let mut indice = carregar_indice_lixeira(&index_path);
     let mut items = Vec::new();
-    let pendentes = super::backup::lixeiras_locais_pendentes(dir_do_app);
+    let pendentes = super::devolucao::lixeiras_locais_pendentes(dir_do_app);
     collect_trash_items(
         &root,
         &root,
@@ -2311,7 +2311,7 @@ pub(super) async fn esvaziar_lixeira_local(state: &AppState) -> AppResult<()> {
     // Quem só espera a vez na fila ainda não usa a lixeira.
     let mut ocupadas = state.pastas_rodando().await;
     // Nem o que ainda vai voltar ao destino de um backup.
-    ocupadas.extend(super::backup::pastas_com_devolucao(&state.dir));
+    ocupadas.extend(super::devolucao::pastas_com_devolucao(&state.dir));
     let dir = state.dir.clone();
     let pulou = em_segundo_plano(move || {
         let resultado = esvaziar_lixeira_em(&dir.join("lixeira"), &ocupadas);
@@ -2983,7 +2983,7 @@ pub(crate) async fn esvaziar_lixeira_da_nuvem(
             }
         } else if reservar_lixeira_da_pasta(state, sub).await {
             // O que ainda vai voltar ao destino de um backup fica.
-            if super::backup::pastas_com_devolucao(&state.dir).contains(sub) {
+            if super::devolucao::pastas_com_devolucao(&state.dir).contains(sub) {
                 liberar_lixeira_da_pasta(state, sub).await;
                 resultado.adiado = true;
                 continue;

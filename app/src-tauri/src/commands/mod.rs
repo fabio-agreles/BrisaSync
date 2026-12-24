@@ -1,5 +1,6 @@
 mod backup;
 mod contas;
+mod devolucao;
 mod files;
 mod linhas;
 mod listas;
@@ -8,10 +9,9 @@ mod previa;
 mod sincronia;
 mod system;
 
-pub(crate) use backup::{
-    anotar_tarefa, devolver_em_segundo_plano, ha_devolucao_a_tentar, tirar_copia, Copia,
-};
+pub(crate) use backup::{anotar_tarefa, tirar_copia, Copia};
 pub use contas::*;
+pub(crate) use devolucao::{devolver_em_segundo_plano, ha_devolucao_a_tentar};
 pub use files::*;
 pub(crate) use listas::{completar_guarda, confirmar_listas, descartar_guarda};
 pub use perfis::*;

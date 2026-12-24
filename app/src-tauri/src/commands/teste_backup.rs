@@ -2,7 +2,8 @@
 //! nada some nem é trocado no destino sem estar na lixeira ou voltar dela, e
 //! nada é escrito na origem.
 
-use super::backup::{devolver_em_segundo_plano, devolver_ou_avisar, ler_marca, ORIGEM_VAZIA};
+use super::backup::ORIGEM_VAZIA;
+use super::devolucao::{devolver_em_segundo_plano, devolver_ou_avisar, ler_marca};
 use super::files::{esvaziar_lixeira_da_nuvem, esvaziar_lixeira_local, varrer_lixeira};
 use super::previa::prever;
 use super::sincronia::*;

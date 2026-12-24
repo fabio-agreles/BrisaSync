@@ -514,7 +514,7 @@ pub async fn delete_profile(
 /// a cópia em curso para e o que falta volta (ou a pessoa é avisada) antes de o
 /// cadastro sumir.
 async fn devolver_antes_de_remover(state: &AppState, id: &str) -> AppResult<()> {
-    if !super::backup::pastas_com_devolucao(&state.dir).contains(&id.to_string()) {
+    if !super::devolucao::pastas_com_devolucao(&state.dir).contains(&id.to_string()) {
         return Ok(());
     }
     state
@@ -526,7 +526,7 @@ async fn devolver_antes_de_remover(state: &AppState, id: &str) -> AppResult<()> 
         })
         .await?;
     stop_profile_jobs(state, id).await;
-    super::backup::devolver_ou_avisar(state, id).await;
+    super::devolucao::devolver_ou_avisar(state, id).await;
     Ok(())
 }
 
