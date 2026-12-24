@@ -309,7 +309,7 @@ pub(super) fn alguns_nomes(nomes: &[String]) -> String {
 }
 
 /// As regras da cópia: antes das da pasta, as que tiram dela os links do destino,
-/// se ele fica no computador. Devolve também os links.
+/// se ele fica no computador. Devolve também os links a avisar.
 async fn regras_com_links(
     profile: &Profile,
     filters: &[String],
@@ -318,7 +318,7 @@ async fn regras_com_links(
         return Ok((filters.to_vec(), Vec::new()));
     }
     let links = links::procurar(&profile.local_path, filters).await?;
-    Ok((links::com_exclusoes(&links, filters), links))
+    Ok((links::com_exclusoes(&links.todos, filters), links.avisar))
 }
 
 /// Os arquivos que falharam e ficam fora desta rodada (ver `espera`).
@@ -709,7 +709,7 @@ async fn disparar(
         enquanto_o_pedido_vale(state, id, pedido, regras_com_links(&profile, &filters)).await??;
     avisar_dos_links(state, &profile, &links).await;
     let em_espera = arquivos_em_espera(state, &profile, pedido.manual).await?;
-    let regras_da_copia = links::com_exclusoes(&em_espera, &com_links);
+    let regras_da_copia = links::com_exclusoes_do_motor(&em_espera, &com_links);
     let (bandwidth, _) = opcoes_da_rodada(state).await;
     aplicar_bwlimit(state, &bandwidth).await;
 

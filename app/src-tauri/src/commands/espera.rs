@@ -11,7 +11,10 @@
 //! é, espera a pasta inteira, e só se algo chegou a ir para a lixeira.
 
 use super::backup::Copia;
-use super::memoria::{self, Memoria};
+use super::{
+    links,
+    memoria::{self, Memoria},
+};
 use crate::{error::AppError, models::now_ms, monitor::texto};
 use serde::{Deserialize, Serialize};
 use std::{io::Read, path::Path};
@@ -170,6 +173,16 @@ pub(super) fn erro_em_espera() -> AppError {
 /// o arquivo não existe mais.
 fn abre(caminho: &Path) -> Option<std::io::Result<()>> {
     match std::fs::metadata(caminho) {
+        // Com um destes no nome, o disco pode chamá-lo de outro jeito (ver
+        // `links::formas`).
+        Err(erro)
+            if erro.kind() == std::io::ErrorKind::NotFound
+                && caminho
+                    .to_string_lossy()
+                    .contains(|c| matches!(c, '\u{201b}' | '\u{2400}'..='\u{2421}')) =>
+        {
+            return Some(Ok(()));
+        }
         Err(erro) if erro.kind() == std::io::ErrorKind::NotFound => return None,
         Err(erro) => return Some(Err(erro)),
         // Uma pasta no lugar dele: a rodada diz o que houve.
@@ -238,12 +251,19 @@ pub(super) fn anotar(
             .map(|(nome, erro)| (Some(nome), erro.as_str()))
             .or_else(|| e_geral(erro).then_some((None, erro)));
         let mut dos_arquivos = 0;
+        // Sem uma regra que case só ele, quem espera é a pasta.
+        let sem_regra = copia.falhas.keys().find(|nome| links::ilegivel(nome));
         for (nome, erro) in copia.falhas.iter().filter(|(_, erro)| !e_geral(erro)) {
+            if links::ilegivel(nome) {
+                continue;
+            }
             let falha = Falha::de_novo(memoria.falhas.get(nome), erro, manual, agora);
             memoria.falhas.insert(nome.clone(), falha);
             dos_arquivos += 1;
         }
-        let sem_nome = copia.erros > copia.falhas.len() as u64 || copia.falhas.is_empty();
+        let sem_nome = sem_regra.is_some()
+            || copia.erros > copia.falhas.len() as u64
+            || copia.falhas.is_empty();
         if geral.is_none() && !sem_nome {
             // Quem entrou na rodada e não falhou está copiado.
             memoria
@@ -255,6 +275,13 @@ pub(super) fn anotar(
             .then(|| Falha::de_novo(memoria.pasta.as_ref(), erro, manual, agora));
         memoria.aviso = match geral {
             Some((nome, erro)) => Some(aviso_geral(nome, erro)),
+            None if sem_regra.is_some() => sem_regra.map(|nome| {
+                let motivo = crate::idioma::texto(
+                    "o nome tem caracteres inválidos. Renomeie o arquivo",
+                    "the name has invalid characters. Rename the file",
+                );
+                (nao_copiado(nome, motivo), ARQUIVO_FALHOU.into())
+            }),
             None if dos_arquivos > 0 => {
                 aviso(memoria).map(|aviso| (aviso.message, ARQUIVO_FALHOU.into()))
             }
@@ -263,14 +290,18 @@ pub(super) fn anotar(
     });
 }
 
+fn nao_copiado(nome: &str, motivo: &str) -> String {
+    crate::idioma::escolhe(
+        format!("“{nome}” não foi copiado: {motivo}"),
+        format!("“{nome}” was not copied: {motivo}"),
+    )
+}
+
 fn aviso_geral(nome: Option<&String>, erro: &str) -> (String, String) {
     let amigavel = texto::friendly_error(erro);
     let codigo = texto::codigo_do_erro(erro).unwrap_or_default().to_string();
     let mensagem = match nome {
-        Some(nome) => crate::idioma::escolhe(
-            format!("“{nome}” não foi copiado: {amigavel}"),
-            format!("“{nome}” was not copied: {amigavel}"),
-        ),
+        Some(nome) => nao_copiado(nome, &amigavel),
         None => amigavel,
     };
     (mensagem, codigo)

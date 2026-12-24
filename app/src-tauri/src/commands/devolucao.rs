@@ -165,20 +165,22 @@ struct ADevolver {
     ocupados: Vec<String>,
 }
 
-/// Os arquivos em `raiz`, em caminhos relativos com `/`.
-fn arquivos_em(raiz: &Path) -> std::io::Result<Vec<String>> {
+/// Os arquivos em `raiz`, em caminhos relativos.
+fn arquivos_em(raiz: &Path) -> std::io::Result<Vec<PathBuf>> {
     let mut arquivos = Vec::new();
-    let mut fila = vec![(raiz.to_path_buf(), String::new())];
-    while let Some((pasta, relativo)) = fila.pop() {
-        let entradas = match std::fs::read_dir(&pasta) {
-            Err(erro) if erro.kind() == ErrorKind::NotFound && relativo.is_empty() => break,
+    let mut fila = vec![PathBuf::new()];
+    while let Some(relativo) = fila.pop() {
+        let entradas = match std::fs::read_dir(raiz.join(&relativo)) {
+            Err(erro) if erro.kind() == ErrorKind::NotFound && relativo.as_os_str().is_empty() => {
+                break
+            }
             entradas => entradas?,
         };
         for entrada in entradas {
             let entrada = entrada?;
-            let caminho = format!("{relativo}{}", entrada.file_name().to_string_lossy());
+            let caminho = relativo.join(entrada.file_name());
             if entrada.file_type()?.is_dir() {
-                fila.push((entrada.path(), format!("{caminho}/")));
+                fila.push(caminho);
             } else {
                 arquivos.push(caminho);
             }
@@ -188,22 +190,40 @@ fn arquivos_em(raiz: &Path) -> std::io::Result<Vec<String>> {
     Ok(arquivos)
 }
 
+/// Com `/`, como nas regras e nos avisos.
+fn com_barras(relativo: &Path) -> String {
+    let partes: Vec<_> = relativo.iter().map(|p| p.to_string_lossy()).collect();
+    partes.join("/")
+}
+
 /// `relativo` não tem como voltar a `pasta`: no caminho há um link ou um arquivo,
 /// ou no lugar dele há uma pasta ou um link.
-fn ocupado_no_computador(pasta: &Path, relativo: &str) -> bool {
+fn ocupado_no_computador(pasta: &Path, relativo: &Path) -> bool {
     let mut atual = pasta.to_path_buf();
-    let partes: Vec<&str> = relativo.split('/').collect();
-    for (i, parte) in partes.iter().enumerate() {
+    let total = relativo.iter().count();
+    for (i, parte) in relativo.iter().enumerate() {
         atual.push(parte);
         let Ok(tipo) = std::fs::symlink_metadata(&atual).map(|m| m.file_type()) else {
             return false;
         };
-        let ultimo = i + 1 == partes.len();
-        if tipo.is_symlink() || tipo.is_dir() == ultimo {
+        if tipo.is_symlink() || tipo.is_dir() == (i + 1 == total) {
             return true;
         }
     }
     false
+}
+
+/// O que está na lixeira da rodada e não chegou a `computador` nem está em
+/// `ocupados`.
+fn faltam_no_computador(marca: &Marca, ocupados: &[String]) -> std::io::Result<Vec<String>> {
+    let pasta = Path::new(&marca.computador);
+    let arquivos = arquivos_em(Path::new(&marca.lixeira))?;
+    let faltam = arquivos.into_iter().filter(|relativo| {
+        let voltou = std::fs::symlink_metadata(pasta.join(relativo)).is_ok_and(|m| m.is_file())
+            && !ocupado_no_computador(pasta, relativo);
+        !voltou && !ocupados.contains(&com_barras(relativo))
+    });
+    Ok(faltam.map(|relativo| com_barras(&relativo)).collect())
 }
 
 /// Confere a pasta do computador antes de devolver a ela. Com a lixeira da rodada
@@ -220,10 +240,16 @@ fn conferir_no_computador(marca: &Marca, insistir: bool) -> AppResult<ADevolver>
         return Err(erro_destino_vazio(&marca.computador));
     }
     let tem = !arquivos.is_empty();
-    let ocupados = arquivos
-        .into_iter()
-        .filter(|relativo| ocupado_no_computador(pasta, relativo))
-        .collect();
+    let mut ocupados = Vec::new();
+    for relativo in arquivos {
+        if ocupado_no_computador(pasta, &relativo) {
+            let nome = com_barras(&relativo);
+            if relativo.to_str().is_none() {
+                return Err(erro_nome_ilegivel(&nome));
+            }
+            ocupados.push(nome);
+        }
+    }
     Ok(ADevolver { tem, ocupados })
 }
 
@@ -259,14 +285,27 @@ async fn listar(
     ))
 }
 
-/// O que não tem como voltar à nuvem porque há uma pasta no lugar de um arquivo,
-/// ou o contrário. Custa uma listagem por pasta: só depois de a cópia falhar.
-async fn ocupados_na_nuvem(state: &AppState, marca: &Marca) -> AppResult<Vec<String>> {
+/// Há no lugar dele outra coisa, que uma regra não teria como distinguir.
+fn erro_nome_ilegivel(nome: &str) -> AppError {
+    AppError::new(crate::idioma::escolhe(
+        format!("já há outra coisa no lugar de “{nome}”, cujo nome tem caracteres inválidos. Tire-a de lá"),
+        format!("something else is in the place of “{nome}”, whose name has invalid characters. Move it away"),
+    ))
+}
+
+/// Compara a lixeira da rodada com a nuvem: o que não tem como voltar porque há
+/// uma pasta no lugar de um arquivo (ou o contrário), e o que apenas não está lá.
+/// Custa uma listagem por pasta.
+async fn conferir_na_nuvem(
+    state: &AppState,
+    marca: &Marca,
+) -> AppResult<(Vec<String>, Vec<String>)> {
     let guardados = listar(state, &marca.lixeira, "", true).await?;
     let mut vistas: HashMap<String, Option<HashMap<String, bool>>> = HashMap::new();
-    let mut ocupados = Vec::new();
+    let (mut ocupados, mut ausentes) = (Vec::new(), Vec::new());
     for (relativo, _) in guardados.unwrap_or_default() {
         let partes: Vec<&str> = relativo.split('/').collect();
+        let mut voltou = false;
         for i in 0..partes.len() {
             let pasta = partes[..i].join("/");
             if !vistas.contains_key(&pasta) {
@@ -279,17 +318,55 @@ async fn ocupados_na_nuvem(state: &AppState, marca: &Marca) -> AppResult<Vec<Str
             let Some(e_pasta) = vistas[&pasta].as_ref().and_then(|v| v.get(partes[i])) else {
                 break;
             };
-            if *e_pasta == (i + 1 == partes.len()) {
-                ocupados.push(relativo);
+            let ultimo = i + 1 == partes.len();
+            if *e_pasta == ultimo {
+                ocupados.push(relativo.clone());
+                voltou = true;
                 break;
             }
+            voltou = ultimo;
+        }
+        if !voltou {
+            ausentes.push(relativo);
         }
     }
-    Ok(ocupados)
+    Ok((ocupados, ausentes))
+}
+
+/// O que não voltou à nuvem nem está em `ocupados`.
+async fn faltam_na_nuvem(
+    state: &AppState,
+    marca: &Marca,
+    ocupados: &[String],
+) -> AppResult<Vec<String>> {
+    let (agora_ocupados, ausentes) = conferir_na_nuvem(state, marca).await?;
+    let mut faltam: Vec<String> = agora_ocupados
+        .into_iter()
+        .filter(|nome| !ocupados.contains(nome))
+        .collect();
+    let (conta, base) = marca.nuvem.split_once(':').unwrap_or_default();
+    for nome in ausentes {
+        // Há nuvem em que `A.txt` e `a.txt` são o mesmo arquivo: quem sabe é ela.
+        let caminho = format!("{base}/{nome}");
+        let caminho = caminho.trim_start_matches('/');
+        let tipo = tipo_na_nuvem(state, &format!("{conta}:"), caminho).await?;
+        if tipo.is_none() {
+            faltam.push(nome);
+        }
+    }
+    Ok(faltam)
+}
+
+fn erro_nao_voltaram(faltam: &[String]) -> AppError {
+    let nomes = alguns_nomes(faltam);
+    AppError::new(crate::idioma::escolhe(
+        format!("ainda faltam {nomes}"),
+        format!("still missing: {nomes}"),
+    ))
 }
 
 /// Copia de volta ao destino o que a rodada da `marca` tirou e não repôs, e tira
-/// a marca. Só com a vez e a pasta reservada. Não usa os filtros da pasta (o que
+/// a marca, depois de conferir cada item. Só com a vez e a pasta reservada. Não usa os filtros da pasta (o que
 /// foi tirado passou por eles), não toca no que já está lá nem passa por links.
 /// `insistir` = a pessoa mandou seguir com a pasta do computador vazia.
 async fn devolver<F, Fut>(
@@ -315,6 +392,7 @@ where
         }
     }
     let sobe = marca.modo == Modo::ParaNuvem;
+    // Os nomes do computador vêm do disco; os da nuvem, do motor.
     let (mut a_devolver, links) = if sobe {
         let (conta, caminho) = marca.lixeira.split_once(':').unwrap_or_default();
         let lixeira = tipo_na_nuvem(state, &format!("{conta}:"), caminho).await?;
@@ -329,11 +407,18 @@ where
         let a_devolver = tokio::time::timeout(PRAZO_DA_RECONFERENCIA, no_disco)
             .await
             .map_err(|_| erro_pasta_local_sem_resposta(&marca.computador))???;
-        (a_devolver, links::procurar(&marca.computador, &[]).await?)
+        (
+            a_devolver,
+            links::procurar(&marca.computador, &[]).await?.todos,
+        )
     };
     if a_devolver.tem {
         let copiar = |ocupados: &[String]| {
-            let regras = links::com_exclusoes(&links, &links::com_exclusoes(ocupados, &[]));
+            let regras = if sobe {
+                links::com_exclusoes_do_motor(ocupados, &[])
+            } else {
+                links::com_exclusoes(&links, &links::com_exclusoes(ocupados, &[]))
+            };
             let params = json!({
                 "srcFs": marca.lixeira,
                 "dstFs": marca.destino(),
@@ -346,16 +431,29 @@ where
         let copia = match copiar(&a_devolver.ocupados).await {
             Err(erro) if sobe => {
                 conferir().await?;
-                a_devolver.ocupados = ocupados_na_nuvem(state, marca).await?;
+                a_devolver.ocupados = conferir_na_nuvem(state, marca).await?.0;
                 // Rede, espaço, autorização: a marca fica.
                 if a_devolver.ocupados.is_empty() {
                     return Err(erro);
+                }
+                if let Some(nome) = a_devolver.ocupados.iter().find(|n| links::ilegivel(n)) {
+                    return Err(erro_nome_ilegivel(nome));
                 }
                 copiar(&a_devolver.ocupados).await?
             }
             copia => copia?,
         };
+        let ocupados = &a_devolver.ocupados;
+        let faltam = if sobe {
+            faltam_na_nuvem(state, marca, ocupados).await?
+        } else {
+            let (da_marca, ocupados) = (marca.clone(), ocupados.clone());
+            fora_do_executor(move || faltam_no_computador(&da_marca, &ocupados)).await??
+        };
         contar_devolucao(state, id, marca, copia.total.unwrap_or(0)).await;
+        if !faltam.is_empty() {
+            return Err(erro_nao_voltaram(&faltam));
+        }
     } else if marca.guardou {
         avisar_da_lixeira_vazia(state, id, marca).await;
     }

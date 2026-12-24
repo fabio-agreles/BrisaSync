@@ -1209,12 +1209,6 @@ async fn link_no_destino_fica_fora_da_rodada() {
     ] {
         escrever_em(&c.nuvem, nome, b"comum", 50);
     }
-    // Nome que não é texto válido.
-    use std::os::unix::ffi::OsStrExt;
-    let invalido = std::ffi::OsStr::from_bytes(b"inv\xff\xfe");
-    symlink(&fora, c.local.join(invalido)).unwrap();
-    fs::create_dir(c.nuvem.join(invalido)).unwrap();
-    fs::write(c.nuvem.join(invalido).join("f.txt"), b"novo").unwrap();
     let (origem, de_fora) = (arvore(&c.nuvem), arvore(&fora));
     let previa = prever(&c.state, "p").await.unwrap();
     assert_eq!(previa.baixar.quantos, 5, "{:?}", previa.baixar.nomes);
@@ -1239,7 +1233,7 @@ async fn link_no_destino_fica_fora_da_rodada() {
         let atividade = c.state.activity.lock().await.clone();
         let avisos: Vec<_> = atividade
             .iter()
-            .filter(|e| e.detail.contains("10 link"))
+            .filter(|e| e.detail.contains("9 link"))
             .collect();
         assert_eq!(avisos.len(), 1, "rodada {rodada}: {atividade:?}");
         assert_eq!(avisos[0].profile.as_deref(), Some("p"));
@@ -1492,6 +1486,307 @@ async fn duvida_do_motor_anterior_segura_so_o_backup() {
     assert!(!c.tem_marca(), "não tentou de novo");
     c.rodar().await.unwrap();
     assert!(c.nuvem.join("a.txt").exists());
+    c.encerrar().await;
+}
+
+/// A regra da pessoa que casa o nome do link não tira o que há debaixo dele.
+#[cfg(unix)]
+#[tokio::test]
+async fn link_com_nome_excluido_pela_pessoa_fica_fora_inteiro() {
+    let casos = [
+        ("*.tmp", "cache.tmp"),
+        ("Backup", "Backup"),
+        ("Back*", "Backup"),
+        ("/Backup", "Backup"),
+        ("node_modules", "node_modules"),
+        // Só a pasta: na nuvem pode haver um arquivo com esse nome.
+        ("/Backup/**", "Backup"),
+    ];
+    for (regra, nome) in casos {
+        let Some(c) = Cena::nova("regralink", &Modo::DaNuvem).await else {
+            return;
+        };
+        c.state.settings.lock().await.ignore_rules = vec![regra.into()];
+        let fora = c.raiz.join("fora");
+        escrever_em(&fora, "f.txt", b"unico da pessoa", 500);
+        symlink(&fora, c.local.join(nome)).unwrap();
+        escrever_em(&c.nuvem, &format!("{nome}/f.txt"), b"novo", 50);
+        escrever_em(&c.nuvem, "comum.txt", b"comum", 50);
+        c.rodar().await.unwrap();
+        assert_eq!(c.erro().await, (None, None), "{regra}");
+        assert_eq!(arvore(&fora)["f.txt"], b"unico da pessoa", "{regra}");
+        // Um arquivo da nuvem no lugar do link para outro.
+        let alvo = c.raiz.join("alvo.txt");
+        fs::write(&alvo, b"unico tambem").unwrap();
+        fs::remove_file(c.local.join(nome)).unwrap();
+        symlink(&alvo, c.local.join(nome)).unwrap();
+        fs::remove_dir_all(c.nuvem.join(nome)).unwrap();
+        escrever_em(&c.nuvem, nome, b"novo", 50);
+        c.rodar().await.unwrap();
+        assert_eq!(fs::read(&alvo).unwrap(), b"unico tambem", "{regra}");
+        assert!(c.local.join("comum.txt").exists());
+        c.encerrar().await;
+    }
+}
+
+/// Nomes que o rclone mostra de outro jeito ou que têm sentido numa regra.
+#[cfg(unix)]
+const NOMES_DIFICEIS: [&str; 31] = [
+    "a*b",
+    "[abc]",
+    "{x,y}",
+    "}}",
+    "{{z}}",
+    "barra\\inv",
+    "fim ",
+    " ini",
+    "ponto.",
+    "é",
+    "e\u{301}2",
+    "🌊",
+    "linha\nnova",
+    "tab\t",
+    "#c",
+    "; d",
+    "- e",
+    "+ f",
+    "100%",
+    "$x^",
+    "(p)|q",
+    "Aula：1",
+    "（1）",
+    "\u{201b}u",
+    "\u{201b}\u{201b}v",
+    "␀nul",
+    "␊",
+    "\u{7f}d",
+    "x\u{201b}：y",
+    "?",
+    "x/y/fundo*",
+];
+
+/// Cada link fica fora, seja qual for o nome, e nada além dele.
+#[cfg(unix)]
+#[tokio::test]
+async fn link_de_nome_dificil_fica_fora_sem_levar_vizinhos() {
+    let Some(c) = Cena::nova("nomeslink", &Modo::DaNuvem).await else {
+        return;
+    };
+    let fora = c.raiz.join("fora");
+    for (i, nome) in NOMES_DIFICEIS.iter().enumerate() {
+        escrever_em(&fora, &format!("d{i}/f.txt"), b"unico", 500);
+        escrever_em(&fora, &format!("g{i}"), b"unico", 500);
+        for (link, alvo, novo) in [
+            (nome.to_string(), format!("d{i}"), format!("{nome}/f.txt")),
+            (
+                format!("{nome}.arq"),
+                format!("g{i}"),
+                format!("{nome}.arq"),
+            ),
+        ] {
+            let link = c.local.join(link);
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
+            symlink(fora.join(alvo), link).unwrap();
+            escrever_em(&c.nuvem, &novo, b"novo", 50);
+        }
+    }
+    let vizinhos = [
+        "aXb/f.txt",
+        "a",
+        "b",
+        "xx",
+        "y",
+        "z",
+        "fim/f.txt",
+        "ini",
+        "ponto/f.txt",
+        "ê",
+        "ã",
+        "日本",
+        "é2",
+        "🌋",
+        "q",
+        "larga",
+        "1",
+        "u",
+        "v",
+        "x/y/fundoZ",
+        "comum/é/f.txt",
+        "çé",
+        "ü.arq",
+        "Aulaé1",
+        "Aula–1",
+        "Aula“1",
+        "Aula:1",
+        "Aula1",
+        "Aula:1x",
+        "(1)",
+        "報1告",
+        "␋",
+        "␉nul",
+        "nul",
+        "linha nova",
+        "linha␉nova",
+        "d",
+        "éd",
+        "x：y",
+        "xéy",
+    ];
+    for nome in vizinhos {
+        escrever_em(&c.nuvem, nome, b"vizinho", 50);
+    }
+    let antes = arvore(&fora);
+    for _ in 0..2 {
+        c.rodar().await.unwrap();
+        assert_eq!(c.erro().await, (None, None));
+        assert_eq!(arvore(&fora), antes, "gravou através do link");
+        for nome in vizinhos {
+            let copiado = fs::read(c.local.join(nome));
+            assert_eq!(copiado.ok().as_deref(), Some(&b"vizinho"[..]), "{nome:?}");
+        }
+    }
+    c.encerrar().await;
+}
+
+/// Sem uma regra exata não há como deixar o link de fora: nada começa.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn link_com_nome_que_nao_e_texto_barra_a_rodada() {
+    use std::os::unix::ffi::OsStrExt;
+    let invalido = std::ffi::OsStr::from_bytes(b"inv\xff\xfe");
+    for dentro in [false, true] {
+        let Some(c) = Cena::nova("invlink", &Modo::DaNuvem).await else {
+            return;
+        };
+        let fora = c.raiz.join("fora");
+        fs::create_dir(&fora).unwrap();
+        let mut link = c.local.join(invalido);
+        if dentro {
+            fs::create_dir(&link).unwrap();
+            link.push("texto");
+        }
+        symlink(&fora, &link).unwrap();
+        escrever_em(&c.nuvem, "a.txt", b"a", 50);
+        let erro = c.rodar().await.unwrap_err();
+        assert!(erro.message.contains("inv\u{fffd}"), "{erro}");
+        assert!(!c.local.join("a.txt").exists() && !c.tem_marca());
+        fs::rename(&link, c.local.join("agora")).unwrap();
+        c.rodar().await.unwrap();
+        assert!(c.local.join("a.txt").exists());
+        c.encerrar().await;
+    }
+}
+
+/// Um item preso não segura os de nome parecido, e a marca só sai quando cada um
+/// voltou ou foi avisado.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn devolucao_so_termina_com_cada_item_no_lugar_ou_avisado() {
+    for modo in &MODOS {
+        let Some(c) = Cena::nova("cadaitem", modo).await else {
+            return;
+        };
+        let perfil = c.state.profiles.lock().await[0].clone();
+        let rodada = "2026-12-24/.brisasync-rodada-1-1";
+        let guardados = c.lixeira().join(rodada);
+        let lixeira = if *modo == Modo::ParaNuvem {
+            format!("{}:.brisasync-lixeira/p/{rodada}", perfil.account)
+        } else {
+            guardados.to_string_lossy().into()
+        };
+        let voltam = [
+            "Aula–1",
+            "Aulaé1",
+            "Aula:1",
+            "comum",
+            "s/Aula：1",
+            "s/␊",
+            "MAIÚSCULA",
+        ];
+        for nome in voltam.iter().chain(&["Aula：1"]) {
+            escrever_em(&guardados, nome, format!("antiga {nome}").as_bytes(), 90);
+        }
+        escrever_em(c.destino(), "Aula：1/dentro", b"da pessoa", 5);
+        let marca = Marca {
+            modo: modo.clone(),
+            nuvem: perfil.remote(),
+            computador: perfil.local_path.clone(),
+            lixeira,
+            grupo: String::new(),
+            guardou: true,
+        };
+        gravar_marca(&c.state.dir, "p", &marca).unwrap();
+        // O motor passa por cima de um link da lixeira sem erro nenhum.
+        if *modo == Modo::DaNuvem {
+            symlink(c.raiz.join("nada"), guardados.join("nao-volta")).unwrap();
+            devolver_em_segundo_plano(&c.state).await;
+            assert!(c.tem_marca(), "tirou a marca sem devolver tudo");
+            let erro = c.erro().await.0.unwrap();
+            assert!(erro.contains("nao-volta"), "{erro}");
+            assert!(c.rodar().await.is_err());
+            fs::remove_file(guardados.join("nao-volta")).unwrap();
+        }
+        devolver_ou_avisar(&c.state, "p").await;
+        assert!(!c.tem_marca(), "{:?}", c.erro().await);
+        let agora = arvore(c.destino());
+        for nome in voltam {
+            let esperado = format!("antiga {nome}").into_bytes();
+            assert_eq!(agora.get(nome), Some(&esperado), "{modo:?} {nome:?}");
+        }
+        assert_eq!(agora["Aula：1/dentro"], b"da pessoa");
+        let atividade = c.state.activity.lock().await.clone();
+        let avisou = atividade.iter().any(|a| a.detail.contains("“Aula：1”"));
+        assert!(avisou, "{atividade:?}");
+        c.encerrar().await;
+    }
+}
+
+/// O arquivo em espera não leva junto os de nome parecido.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn espera_nao_alcanca_nome_parecido() {
+    for modo in &MODOS {
+        let Some(c) = Cena::nova("esperaviz", modo).await else {
+            return;
+        };
+        // Uma pasta no lugar do arquivo: falha sempre.
+        escrever_em(c.origem(), "Aula：1", b"a", 50);
+        escrever_em(c.destino(), "Aula：1/v", b"v", 90);
+        automatica(&c.state).await;
+        assert_eq!(minutos_de_espera(&c, "Aula：1"), Some(30));
+        let vizinhos = ["Aula–1", "Aula1", "Aula:1", "Aulaé1"];
+        for nome in vizinhos {
+            escrever_em(c.origem(), nome, b"vizinho", 50);
+        }
+        automatica(&c.state).await;
+        for nome in vizinhos {
+            assert!(c.destino().join(nome).exists(), "{modo:?} {nome:?}");
+        }
+        assert_eq!(minutos_de_espera(&c, "Aula：1"), Some(30));
+        c.encerrar().await;
+    }
+}
+
+/// Sem uma regra que case só o arquivo, espera a pasta, e o aviso diz qual é.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn arquivo_de_nome_invalido_que_falha_poe_a_pasta_em_espera() {
+    use std::os::unix::ffi::OsStrExt;
+    let invalido = std::ffi::OsStr::from_bytes(b"ruim\xff.txt");
+    let Some(c) = Cena::nova("ruim", &Modo::ParaNuvem).await else {
+        return;
+    };
+    escrever_em(&c.local, "a.txt", b"v2", 50);
+    escrever_em(&c.nuvem, "a.txt", b"v1", 90);
+    fs::write(c.local.join(invalido), b"x").unwrap();
+    fs::create_dir(c.nuvem.join(invalido)).unwrap();
+    fs::write(c.nuvem.join(invalido).join("v"), b"v").unwrap();
+    automatica(&c.state).await;
+    let (texto, codigo) = c.erro().await;
+    assert_eq!(codigo.as_deref(), Some("arquivo_falhou"));
+    assert!(texto.unwrap().contains("“ruim\u{fffd}.txt”"));
+    let memoria = super::memoria::ler(&c.state.dir, "p");
+    assert!(memoria.falhas.is_empty() && memoria.pasta.is_some());
     c.encerrar().await;
 }
 

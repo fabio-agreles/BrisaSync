@@ -26,67 +26,203 @@ use std::{
 /// parou de responder não pode prender a fila.
 const PRAZO_SEM_ANDAR: Duration = Duration::from_secs(20);
 
-/// Uma regra de exclusão para exatamente `relativo` e o que houver abaixo dele.
-///
-/// O nome vai como expressão regular (`{{…}}`), sem nada especial solto. O rclone
-/// pode mostrar um caractere de outro jeito que o disco (`:` no lugar de `：`,
-/// acento separado da letra), e aí ele casa também com a outra forma.
-pub(super) fn regras_de(relativo: &str) -> [String; 2] {
-    let mut nome = String::new();
-    for c in relativo.chars() {
-        match c {
-            '/' => nome.push('/'),
-            // Formas largas e símbolos de controle: o que o rclone põe no disco no
-            // lugar de um caractere ASCII que ele não aceita.
-            '\u{ff01}'..='\u{ff5e}' => alternativa(&mut nome, c as u32 - 0xfee0),
-            '\u{2400}'..='\u{241f}' => alternativa(&mut nome, c as u32 - 0x2400),
-            // A marca com que ele distingue uma forma larga que já era do nome.
-            '\u{201b}' => nome.push_str("[^\\x00-\\x7F]{0,3}"),
-            // Não era texto válido: ele mostra o byte em hexadecimal.
-            '\u{fffd}' => nome.push_str("[^\\x00-\\x7F]{1,3}(?:[0-9A-F]{2})?"),
-            // O macOS separa a letra do acento.
-            c if !c.is_ascii() && cfg!(target_os = "macos") => {
-                nome.push_str("[A-Za-z]?[^\\x00-\\x7F]{1,3}")
-            }
-            c if !c.is_ascii() => nome.push_str(&format!("\\x{{{:x}}}", c as u32)),
-            c if c.is_ascii_alphanumeric() => nome.push(c),
-            c => nome.push_str(&format!("\\x{:02x}", c as u32)),
-        }
+/// O sistema do disco em que o nome está: cada um guarda de um jeito os
+/// caracteres que não aceita, e o rclone os mostra traduzidos.
+#[derive(Clone, Copy, PartialEq)]
+enum Sistema {
+    Linux,
+    Windows,
+    Mac,
+}
+
+const ESTE: Sistema = if cfg!(windows) {
+    Sistema::Windows
+} else if cfg!(target_os = "macos") {
+    Sistema::Mac
+} else {
+    Sistema::Linux
+};
+
+fn exato(c: char) -> String {
+    match c {
+        '/' => c.to_string(),
+        c if c.is_ascii_alphanumeric() => c.to_string(),
+        c => format!("\\x{{{:x}}}", c as u32),
     }
-    // Onde o disco não diferencia maiúsculas, `Sub` é o mesmo link que `sub`.
-    let caixa = if cfg!(any(windows, target_os = "macos")) {
-        "(?i)"
-    } else {
-        ""
-    };
-    let nome = format!("{{{{{caixa}(?:{nome})}}}}");
+}
+
+/// Os jeitos de o rclone mostrar `c`, de um nome do disco: ele mesmo, o símbolo
+/// que o representa e o símbolo com a marca `‛`, que diz que o símbolo já era do
+/// nome. Medido no Linux; nos outros, pelo que cada sistema não aceita.
+fn formas(c: char, sistema: Sistema) -> String {
+    let simbolo = |u: u32| char::from_u32(u).map(exato).unwrap_or_default();
+    let marca = simbolo(0x201b);
+    // No Windows o símbolo no disco é o caractere proibido, que o rclone mostra.
+    let largo = |ascii: u32| format!("(?:{}|{marca}?{})", simbolo(ascii), exato(c));
+    match (c, sistema) {
+        ('\u{201b}', Sistema::Windows) => format!("{marca}{{0,2}}"),
+        ('\u{201b}', _) => format!("{marca}{{1,2}}"),
+        ('\u{1}'..='\u{1f}', _) => format!("(?:{}|{})", exato(c), simbolo(c as u32 + 0x2400)),
+        ('\u{7f}', _) => format!("(?:{}|{})", exato(c), simbolo(0x2421)),
+        ('\u{2400}'..='\u{241f}', Sistema::Windows) => largo(c as u32 - 0x2400),
+        ('\u{2401}'..='\u{241f}' | '\u{2421}', _) => format!("{marca}{}", exato(c)),
+        ('\u{2420}', Sistema::Windows) => largo(0x20),
+        ('＜' | '＞' | '＂' | '：' | '？' | '＊' | '｜' | '＼' | '．', Sistema::Windows) => {
+            largo(c as u32 - 0xfee0)
+        }
+        _ => exato(c),
+    }
+}
+
+/// Uma regra de exclusão para exatamente o que `nome` (uma expressão regular)
+/// casa, e o que houver abaixo.
+fn par(nome: &str) -> [String; 2] {
+    let nome = format!("{{{{{nome}}}}}");
     [format!("- /{nome}"), format!("- /{nome}/**")]
 }
 
-fn alternativa(nome: &mut String, ascii: u32) {
-    nome.push_str(&format!("(?:[^\\x00-\\x7F]{{1,3}}|\\x{ascii:02x})"));
+/// A regra para o caminho `relativo` do disco, em todas as formas dele e em
+/// nenhuma outra.
+fn regras_de(relativo: &str, sistema: Sistema) -> [String; 2] {
+    let mut nomes: Vec<String> = Vec::new();
+    for variante in variantes(relativo) {
+        let nome = variante.chars().map(|c| formas(c, sistema)).collect();
+        if !nomes.contains(&nome) {
+            nomes.push(nome);
+        }
+    }
+    // Onde o disco não diferencia maiúsculas, `Sub` é o mesmo link que `sub`.
+    let caixa = match sistema {
+        Sistema::Linux => "",
+        Sistema::Windows | Sistema::Mac => "(?i)",
+    };
+    par(&format!("{caixa}(?:{})", nomes.join("|")))
 }
 
-/// `regras_de` para vários caminhos, na frente de `demais`.
+/// No macOS o acento junto da letra ou separado dela é o mesmo nome.
+#[cfg(target_os = "macos")]
+fn variantes(relativo: &str) -> Vec<String> {
+    let outras = normal::formas(relativo);
+    std::iter::once(relativo.to_string())
+        .chain(outras)
+        .collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn variantes(relativo: &str) -> [&str; 1] {
+    [relativo]
+}
+
+#[cfg(target_os = "macos")]
+mod normal {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    struct Faixa {
+        inicio: isize,
+        tamanho: isize,
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFStringCreateWithBytes(
+            alocador: *const c_void,
+            bytes: *const u8,
+            tamanho: isize,
+            codificacao: u32,
+            externa: u8,
+        ) -> *const c_void;
+        fn CFStringCreateMutableCopy(
+            alocador: *const c_void,
+            limite: isize,
+            texto: *const c_void,
+        ) -> *mut c_void;
+        fn CFStringNormalize(texto: *mut c_void, forma: isize);
+        fn CFStringGetLength(texto: *const c_void) -> isize;
+        fn CFStringGetCharacters(texto: *const c_void, faixa: Faixa, destino: *mut u16);
+        fn CFRelease(objeto: *const c_void);
+    }
+
+    const UTF8: u32 = 0x0800_0100;
+    const FORMA_D: isize = 0;
+    const FORMA_C: isize = 2;
+
+    /// `texto` com os acentos separados e com eles juntos.
+    pub fn formas(texto: &str) -> Vec<String> {
+        // SAFETY: os objetos criados aqui são conferidos contra nulo e soltos uma
+        // vez; o vetor tem o tamanho que a própria API informou.
+        unsafe {
+            let nulo = std::ptr::null();
+            let original =
+                CFStringCreateWithBytes(nulo, texto.as_ptr(), texto.len() as isize, UTF8, 0);
+            if original.is_null() {
+                return Vec::new();
+            }
+            let mut saida = Vec::new();
+            for forma in [FORMA_D, FORMA_C] {
+                let copia = CFStringCreateMutableCopy(nulo, 0, original);
+                if copia.is_null() {
+                    continue;
+                }
+                CFStringNormalize(copia, forma);
+                let tamanho = CFStringGetLength(copia);
+                let mut unidades = vec![0u16; tamanho as usize];
+                let faixa = Faixa { inicio: 0, tamanho };
+                CFStringGetCharacters(copia, faixa, unidades.as_mut_ptr());
+                CFRelease(copia);
+                saida.extend(String::from_utf16(&unidades));
+            }
+            CFRelease(original);
+            saida
+        }
+    }
+}
+
+/// Um nome assim, dado pelo rclone, não diz qual é o arquivo: havia no lugar algo
+/// que não é texto.
+pub(super) fn ilegivel(nome: &str) -> bool {
+    nome.contains('\u{fffd}')
+}
+
+/// Regras que tiram `caminhos` do disco, na frente de `demais`.
 pub(super) fn com_exclusoes(caminhos: &[String], demais: &[String]) -> Vec<String> {
     caminhos
         .iter()
-        .flat_map(|caminho| regras_de(caminho))
+        .flat_map(|caminho| regras_de(caminho, ESTE))
         .chain(demais.iter().cloned())
         .collect()
 }
 
+/// O mesmo para nomes que já vieram do rclone: casam só como estão.
+pub(super) fn com_exclusoes_do_motor(nomes: &[String], demais: &[String]) -> Vec<String> {
+    nomes
+        .iter()
+        .flat_map(|nome| par(&nome.chars().map(exato).collect::<String>()))
+        .chain(demais.iter().cloned())
+        .collect()
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Links {
+    /// Todos os que precisam de regra.
+    pub todos: Vec<String>,
+    /// Os que a pessoa precisa saber que ficaram de fora.
+    pub avisar: Vec<String>,
+}
+
 /// Os links em `raiz`, sem seguir nenhum e sem entrar no que `filtro` já exclui.
-/// Uma pasta que não se deixa ler é erro: pode esconder um.
-fn varrer(raiz: &Path, filtro: &Filtro, andou: &AtomicU64) -> std::io::Result<Vec<String>> {
-    let mut links = Vec::new();
-    let mut fila = vec![(raiz.to_path_buf(), String::new())];
-    while let Some((pasta, relativo)) = fila.pop() {
+/// Uma pasta que não se deixa ler é erro: pode esconder um. Um link cujo caminho
+/// não é texto válido também: não há regra que case só ele.
+fn varrer(raiz: &Path, filtro: &Filtro, andou: &AtomicU64) -> std::io::Result<Links> {
+    let mut links = Links::default();
+    let mut fila = vec![(raiz.to_path_buf(), String::new(), true)];
+    while let Some((pasta, relativo, texto)) = fila.pop() {
         let com_nome = |erro: std::io::Error| {
             std::io::Error::new(erro.kind(), format!("{}: {erro}", pasta.display()))
         };
         for entrada in std::fs::read_dir(&pasta).map_err(com_nome)? {
             let entrada = entrada.map_err(com_nome)?;
+            let texto = texto && entrada.file_name().to_str().is_some();
             let nome = entrada.file_name().to_string_lossy().into_owned();
             let caminho = if relativo.is_empty() {
                 nome
@@ -96,22 +232,46 @@ fn varrer(raiz: &Path, filtro: &Filtro, andou: &AtomicU64) -> std::io::Result<Ve
             let tipo = entrada.file_type().map_err(com_nome)?;
             // Inclui as junções do Windows (ver `files::e_link`).
             if tipo.is_symlink() {
-                if !filtro.exclui(&caminho, false) && !filtro.exclui_pasta(&caminho) {
-                    links.push(caminho);
+                if !texto {
+                    let detalhe = crate::idioma::escolhe(
+                        format!("o nome do link “{caminho}” tem caracteres inválidos; renomeie-o"),
+                        format!(
+                            "the name of the link “{caminho}” has invalid characters; rename it"
+                        ),
+                    );
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        detalhe,
+                    ));
                 }
-            } else if tipo.is_dir() && !filtro.exclui_pasta(&caminho) {
-                fila.push((entrada.path(), caminho));
+                // Uma regra que só casa o nome (`*.tmp`) não vale para o que há
+                // debaixo dele, e uma que só casa o conteúdo não vale para ele.
+                let (como_arquivo, como_pasta) = (
+                    filtro.exclui(&caminho, false),
+                    filtro.exclui_pasta(&caminho),
+                );
+                if !(como_arquivo && como_pasta) {
+                    let leva_a_pasta =
+                        || std::fs::metadata(entrada.path()).is_ok_and(|m| m.is_dir());
+                    if !como_pasta && (!como_arquivo || leva_a_pasta()) {
+                        links.avisar.push(caminho.clone());
+                    }
+                    links.todos.push(caminho);
+                }
+            } else if tipo.is_dir() && !(texto && filtro.exclui_pasta(&caminho)) {
+                fila.push((entrada.path(), caminho, texto));
             }
         }
         andou.fetch_add(1, Ordering::Relaxed);
     }
-    links.sort();
+    links.todos.sort();
+    links.avisar.sort();
     Ok(links)
 }
 
 /// Os links da pasta `raiz` do computador, em caminhos relativos. Erro = a rodada
 /// não pode começar.
-pub(super) async fn procurar(raiz: &str, filters: &[String]) -> AppResult<Vec<String>> {
+pub(super) async fn procurar(raiz: &str, filters: &[String]) -> AppResult<Links> {
     let andou = Arc::new(AtomicU64::new(0));
     let (pasta, filtro, contador) = (PathBuf::from(raiz), Filtro::novo(filters), andou.clone());
     let mut varredura =
@@ -150,24 +310,171 @@ pub(super) fn aviso(pasta: &str, links: &[String]) -> String {
 mod tests {
     use super::*;
 
+    /// O que a regra de `nome` casa, dentre `vistos`. As expressões daqui só usam
+    /// alternativa, `?`, `{m,n}` e caracteres por código.
+    fn casa(regra: &str, visto: &str) -> bool {
+        fn seguir(padrao: &[char], texto: &[char], fim: &mut dyn FnMut(&[char]) -> bool) -> bool {
+            if padrao.is_empty() {
+                return fim(texto);
+            }
+            let fecha = |de: usize, para: char| padrao[de..].iter().position(|c| *c == para);
+            // Um elemento e o que vem depois dele.
+            let (opcoes, mut i) = if padrao[0] == '(' {
+                let i = fecha(0, ')').unwrap();
+                let dentro: String = padrao[3..i].iter().collect();
+                let partes = dentro.split('|').map(|p| p.chars().collect());
+                (partes.collect::<Vec<Vec<char>>>(), i + 1)
+            } else if padrao[0] == '\\' {
+                let i = fecha(0, '}').unwrap();
+                let codigo: String = padrao[3..i].iter().collect();
+                let c = char::from_u32(u32::from_str_radix(&codigo, 16).unwrap()).unwrap();
+                (vec![vec!['=', c]], i + 1)
+            } else {
+                (vec![vec!['=', padrao[0]]], 1)
+            };
+            let (menos, mais) = match padrao.get(i) {
+                Some('?') => {
+                    i += 1;
+                    (0, 1)
+                }
+                Some('{') => {
+                    let vezes = (padrao[i + 1], padrao[i + 3]);
+                    i += 5;
+                    (vezes.0 as u8 - b'0', vezes.1 as u8 - b'0')
+                }
+                _ => (1, 1),
+            };
+            let resto = &padrao[i..];
+            fn vezes(
+                opcoes: &[Vec<char>],
+                quantas: u8,
+                texto: &[char],
+                fim: &mut dyn FnMut(&[char]) -> bool,
+            ) -> bool {
+                if quantas == 0 {
+                    return fim(texto);
+                }
+                opcoes.iter().any(|opcao| {
+                    if opcao[0] == '=' {
+                        return texto.first() == Some(&opcao[1])
+                            && vezes(opcoes, quantas - 1, &texto[1..], fim);
+                    }
+                    seguir(opcao, texto, &mut |t| vezes(opcoes, quantas - 1, t, fim))
+                })
+            }
+            (menos..=mais).any(|n| vezes(&opcoes, n, texto, &mut |t| seguir(resto, t, fim)))
+        }
+        let nome = regra
+            .strip_prefix("- /{{")
+            .unwrap()
+            .strip_suffix("}}")
+            .unwrap();
+        let nome = nome.strip_prefix("(?i)").unwrap_or(nome);
+        let nome = nome.strip_prefix("(?:").unwrap().strip_suffix(')').unwrap();
+        let (padrao, texto): (Vec<char>, Vec<char>) =
+            (nome.chars().collect(), visto.chars().collect());
+        seguir(&padrao, &texto, &mut |t| t.is_empty())
+    }
+
+    #[test]
+    fn regra_casa_so_as_formas_do_nome() {
+        use Sistema::*;
+        // (sistema, no disco, como o rclone pode mostrar, vizinhos)
+        let casos: [(Sistema, &str, &[&str], &[&str]); 12] = [
+            (
+                Linux,
+                "a：1",
+                &["a：1"],
+                &["a:1", "aé1", "a–1", "a\u{201b}：1", "a1"],
+            ),
+            (
+                Linux,
+                "a\nb",
+                &["a\nb", "a␊b"],
+                &["a\u{201b}␊b", "a␋b", "a b", "ab"],
+            ),
+            (Linux, "a␊b", &["a\u{201b}␊b"], &["a␊b", "a\nb", "aéb"]),
+            (Linux, "\u{7f}", &["␡"], &["\u{201b}␡"]),
+            (
+                Linux,
+                "\u{201b}u",
+                &["\u{201b}\u{201b}u", "\u{201b}u"],
+                &["u", "’u"],
+            ),
+            (Linux, "é", &["é"], &["ê", "e\u{301}", "É"]),
+            (Linux, "␀", &["␀"], &["\u{0}"]),
+            (
+                Windows,
+                "a：1",
+                &["a:1", "a：1", "a\u{201b}：1"],
+                &["aé1", "a–1", "a1"],
+            ),
+            (Windows, "fim␠", &["fim ", "fim␠"], &["fim", "fim_"]),
+            (Windows, "a．", &["a.", "a．"], &["a", "ab"]),
+            (Windows, "（1）", &["（1）"], &["(1)"]),
+            (Windows, "a␊", &["a␊", "a\n", "a\u{201b}␊"], &["a", "a␋"]),
+        ];
+        for (sistema, nome, formas, vizinhos) in casos {
+            let [regra, dentro] = regras_de(nome, sistema);
+            assert_eq!(dentro, format!("{regra}/**"));
+            for forma in formas {
+                assert!(casa(&regra, forma), "{regra} não casa {forma:?}");
+            }
+            for vizinho in vizinhos {
+                assert!(!casa(&regra, vizinho), "{regra} casa {vizinho:?}");
+            }
+        }
+    }
+
     #[test]
     fn nome_do_link_vira_regra_sem_caractere_solto() {
-        let [arquivo, pasta] = regras_de("a b/{x}*");
-        let caixa = if cfg!(any(windows, target_os = "macos")) {
-            "(?i)"
-        } else {
-            ""
-        };
-        assert_eq!(
-            arquivo,
-            format!("- /{{{{{caixa}(?:a\\x20b/\\x7bx\\x7d\\x2a)}}}}")
-        );
+        let [arquivo, pasta] = regras_de("a b/{x}*", Sistema::Linux);
+        assert_eq!(arquivo, "- /{{(?:a\\x{20}b/\\x{7b}x\\x{7d}\\x{2a})}}");
         assert_eq!(pasta, format!("{arquivo}/**"));
-        // As chaves da regra nunca fecham antes da hora.
-        for nome in ["}}", "{{", "é}}🌊", "：}"] {
-            let [regra, _] = regras_de(nome);
-            assert_eq!(regra.matches("}}").count(), 1, "{regra}");
+        let do_motor = com_exclusoes_do_motor(&["a：".into()], &["- x".into()]);
+        assert_eq!(
+            do_motor,
+            ["- /{{a\\x{ff1a}}}", "- /{{a\\x{ff1a}}}/**", "- x"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn so_dispensa_a_regra_se_a_da_pessoa_exclui_o_link_e_o_que_ha_nele() {
+        let raiz = std::env::temp_dir().join(format!("brisasync-dispensa-{}", std::process::id()));
+        std::fs::create_dir_all(raiz.join("pasta")).unwrap();
+        std::fs::write(raiz.join("arquivo"), b"x").unwrap();
+        for (link, alvo) in [("d.tmp", "pasta"), ("f.tmp", "arquivo"), ("livre", "sumiu")] {
+            std::os::unix::fs::symlink(raiz.join(alvo), raiz.join(link)).unwrap();
         }
+        let varrer = |regras: &[&str]| {
+            let regras: Vec<String> = regras.iter().map(|r| r.to_string()).collect();
+            varrer(&raiz, &Filtro::novo(&regras), &AtomicU64::new(0)).unwrap()
+        };
+        let casos: [(&[&str], &[&str], &[&str]); 4] = [
+            (
+                &[],
+                &["d.tmp", "f.tmp", "livre"],
+                &["d.tmp", "f.tmp", "livre"],
+            ),
+            (
+                &["- *.tmp"],
+                &["d.tmp", "f.tmp", "livre"],
+                &["d.tmp", "livre"],
+            ),
+            (
+                &["- /d.tmp/**"],
+                &["d.tmp", "f.tmp", "livre"],
+                &["f.tmp", "livre"],
+            ),
+            (&["- *.tmp", "- *.tmp/**"], &["livre"], &["livre"]),
+        ];
+        for (regras, todos, avisar) in casos {
+            let links = varrer(regras);
+            assert_eq!(links.todos, todos, "{regras:?}");
+            assert_eq!(links.avisar, avisar, "{regras:?}");
+        }
+        let _ = std::fs::remove_dir_all(&raiz);
     }
 
     #[cfg(unix)]
@@ -186,6 +493,6 @@ mod tests {
         std::fs::set_permissions(&fechada, std::fs::Permissions::from_mode(0o755)).unwrap();
         let _ = std::fs::remove_dir_all(&raiz);
         assert!(!aplica || tudo.is_err());
-        assert!(sem_ela.unwrap().is_empty());
+        assert!(sem_ela.unwrap().todos.is_empty());
     }
 }
