@@ -579,7 +579,7 @@ pub(super) fn montar_relatorio(ctx: &ContextoRelatorio<'_>) -> String {
     // relatório é para colar em público, então a senha sai.
     texto.push_str(&format!(
         "- proxy: '{}'\n",
-        crate::rede::proxy_sem_senha(&settings.proxy)
+        crate::rede::proxy_sem_senha(&settings.proxy).unwrap_or_else(|| "(inválido)".to_string())
     ));
     texto.push_str(&format!(
         "- fechar a janela: {}\n",

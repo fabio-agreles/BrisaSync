@@ -81,20 +81,23 @@ pub fn validar_proxy(proxy: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// O proxy como pode aparecer num relatório: sem a senha.
-pub fn proxy_sem_senha(proxy: &str) -> String {
+/// O proxy como pode aparecer num relatório ou na tela: sem a senha. `None` = não
+/// dá para ter certeza do que é senha, e nada dele deve aparecer.
+pub fn proxy_sem_senha(proxy: &str) -> Option<String> {
     let Some(endereco) = endereco_do_proxy(proxy) else {
-        return String::new();
+        return Some(String::new());
     };
-    match reqwest::Url::parse(&endereco) {
-        Ok(mut url) if url.password().is_some() => {
-            let _ = url.set_password(Some("***"));
-            url.to_string()
-        }
-        Ok(_) => proxy.trim().to_string(),
-        // Não deu para entender: não arrisca mostrar o que veio.
-        Err(_) => "(inválido)".to_string(),
+    let (mut url, com_usuario) = proxy_sem_duvida(&endereco)?;
+    if !com_usuario {
+        return Some(proxy.trim().to_string());
     }
+    // Sozinho, o usuário pode ser uma chave de acesso.
+    if url.password().is_some() {
+        url.set_password(Some("***")).ok()?;
+    } else {
+        url.set_username("***").ok()?;
+    }
+    Some(url.to_string())
 }
 
 /// Só o esquema, o servidor e a porta do proxy, para sair deste computador (ver
@@ -105,17 +108,20 @@ pub fn proxy_sem_credenciais(proxy: &str) -> Option<String> {
         return Some(String::new());
     };
     validar_proxy(proxy).ok()?;
-    let url = reqwest::Url::parse(&endereco).ok()?;
-    // Uma senha com `/`, `?` ou `#` empurra o resto do endereço para o caminho
-    // (`http://ana:80/x@host` tem servidor `ana`).
+    let (url, _) = proxy_sem_duvida(&endereco)?;
+    let porta = url.port().map(|p| format!(":{p}")).unwrap_or_default();
+    Some(format!("{}://{}{porta}", url.scheme(), url.host_str()?))
+}
+
+/// O endereço lido e se ele tem usuário ou senha; `None` se algo sobra fora do
+/// lugar. Uma senha com `/`, `?` ou `#` empurra o resto do endereço para o caminho
+/// (`http://ana:80/x@host` tem servidor `ana`).
+fn proxy_sem_duvida(endereco: &str) -> Option<(reqwest::Url, bool)> {
+    let url = reqwest::Url::parse(endereco).ok()?;
     let com_usuario = !url.username().is_empty() || url.password().is_some();
     let sobra =
         !matches!(url.path(), "" | "/") || url.query().is_some() || url.fragment().is_some();
-    if sobra || endereco.contains('@') != com_usuario {
-        return None;
-    }
-    let porta = url.port().map(|p| format!(":{p}")).unwrap_or_default();
-    Some(format!("{}://{}{porta}", url.scheme(), url.host_str()?))
+    (!sobra && endereco.contains('@') == com_usuario).then_some((url, com_usuario))
 }
 
 /// `host:porta` sem esquema vale como `http://host:porta`, que é como o rclone
@@ -166,7 +172,8 @@ mod tests {
 
     #[test]
     fn relatorio_nao_mostra_a_senha_do_proxy() {
-        use super::proxy_sem_senha;
+        let proxy_sem_senha =
+            |proxy: &str| super::proxy_sem_senha(proxy).unwrap_or("(inválido)".into());
         assert_eq!(
             proxy_sem_senha("http://ana:segredo@proxy.empresa:3128"),
             "http://ana:***@proxy.empresa:3128/"
@@ -174,6 +181,30 @@ mod tests {
         assert!(!proxy_sem_senha("ana:segredo@proxy:3128").contains("segredo"));
         assert_eq!(proxy_sem_senha("proxy.empresa:3128"), "proxy.empresa:3128");
         assert_eq!(proxy_sem_senha(""), "");
+        assert_eq!(
+            proxy_sem_senha("socks5://127.0.0.1:1080"),
+            "socks5://127.0.0.1:1080"
+        );
+        // Só o usuário pode ser, na verdade, a senha ou uma chave de acesso.
+        assert_eq!(
+            proxy_sem_senha("http://SEGREDO@proxy:1"),
+            "http://***@proxy:1/"
+        );
+        for proxy in [
+            "http://ana:80/SEGREDO@proxy:3128",
+            "http://ana:80?SEGREDO@proxy:3128",
+            "http://ana:80#SEGREDO@proxy:3128",
+            "http://ana\\SEGREDO@proxy:3128",
+            "http://ana:SEGREDO/x@proxy:3128",
+            "http://proxy:3128/?senha=SEGREDO",
+            "http://ana:x@SEGREDO@proxy:3128",
+            "socks5://ana:SEGREDO@proxy:1080",
+            "socks5://ana:80/SEGREDO@proxy:1080",
+            "ana:SEGREDO",
+        ] {
+            let visto = proxy_sem_senha(proxy);
+            assert!(!visto.contains("SEGREDO"), "{proxy} -> {visto}");
+        }
     }
 
     #[test]
