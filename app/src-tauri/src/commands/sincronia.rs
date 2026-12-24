@@ -2286,11 +2286,25 @@ pub(crate) async fn validar_pasta_local_permitida(
 ) -> AppResult<()> {
     let caminho = PathBuf::from(local_path);
     let candidata = fora_do_executor(move || canonico_com_ancestral(&caminho)).await?;
-    // No Windows `HOME` quase nunca existe; a pasta pessoal vem de `USERPROFILE`.
-    let home = std::env::var_os("HOME")
+    let home = pasta_pessoal().map(|h| canonico_com_ancestral(&h));
+    recusar_pasta_proibida(&candidata, &pastas_protegidas(state).await, home.as_deref())
+}
+
+/// A pasta pessoal como o sistema a informa. No Windows `HOME` quase nunca
+/// existe; ela vem de `USERPROFILE`.
+pub(super) fn pasta_pessoal() -> Option<PathBuf> {
+    std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(|h| canonico_com_ancestral(Path::new(&h)));
-    if pasta_local_proibida(&candidata, &pastas_protegidas(state).await, home.as_deref()) {
+        .map(PathBuf::from)
+}
+
+/// `pasta_local_proibida` como erro para a tela.
+pub(super) fn recusar_pasta_proibida(
+    candidata: &Path,
+    protegidas: &[PathBuf],
+    home: Option<&Path>,
+) -> AppResult<()> {
+    if pasta_local_proibida(candidata, protegidas, home) {
         return Err(AppError::new(crate::idioma::texto(
             "esta pasta não pode ser sincronizada: é a raiz do disco, a sua pasta pessoal inteira ou contém os dados do próprio BrisaSync/rclone. Escolha outra pasta.",
             "this folder cannot be synced: it is the disk root, your whole home folder or it holds BrisaSync/rclone's own data. Choose another folder.",

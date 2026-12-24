@@ -9,6 +9,7 @@ mod listas;
 mod memoria;
 mod origem;
 mod perfis;
+mod portabilidade;
 mod previa;
 mod sinal;
 mod sincronia;
@@ -21,6 +22,7 @@ pub(crate) use espera::{sem_caminhos, EM_ESPERA};
 pub use files::*;
 pub(crate) use listas::{completar_guarda, confirmar_listas, descartar_guarda};
 pub use perfis::*;
+pub use portabilidade::*;
 pub use previa::*;
 pub use sincronia::*;
 pub use system::*;
@@ -396,6 +398,9 @@ mod teste_listas;
 mod teste_modo;
 
 #[cfg(test)]
+mod teste_portabilidade;
+
+#[cfg(test)]
 mod teste_previa;
 
 #[cfg(test)]
@@ -728,7 +733,48 @@ mod tests {
         assert!(!texto.contains("seg"), "{texto}");
         assert!(!texto.contains("/home/ana"), "{texto}");
         assert!(texto.contains("~/Docs"));
+        assert!(texto.contains("[ligada, dois sentidos]"), "{texto}");
         assert!(texto.contains("Binário do rclone: ~/.local/bin/rclone"));
+    }
+
+    #[test]
+    fn relatorio_diz_o_modo_de_cada_pasta() {
+        let pasta = |modo: crate::models::Modo| {
+            let mut perfil = super::perfis::pasta_nova(crate::models::NewProfile {
+                account: "a".into(),
+                remote_path: "d".into(),
+                local_path: "/tmp/x".into(),
+                enabled: false,
+                excluded_folders: vec![],
+                modo,
+            });
+            perfil.id = "p".into();
+            perfil
+        };
+        let texto = montar_relatorio(&ContextoRelatorio {
+            versao_app: "1.0.0",
+            sistema: "linux",
+            rclone: None,
+            contas: &[],
+            profiles: &[
+                pasta(crate::models::Modo::DoisSentidos),
+                pasta(crate::models::Modo::ParaNuvem),
+                pasta(crate::models::Modo::DaNuvem),
+                pasta(crate::models::Modo::Desconhecido(json!("espelho"))),
+            ],
+            settings: &Settings::default(),
+            atividade: &[],
+            recuperacao: &[],
+            home: None,
+        });
+        for modo in [
+            "dois sentidos",
+            "backup do computador na nuvem",
+            "backup da nuvem no computador",
+            "modo desconhecido",
+        ] {
+            assert!(texto.contains(&format!("[desligada, {modo}]")), "{texto}");
+        }
     }
 
     #[test]

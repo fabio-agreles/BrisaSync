@@ -21,7 +21,7 @@ fn sem_prefixo_extendido(p: std::path::PathBuf) -> std::path::PathBuf {
 /// outra já cadastrada tem de colidir). No Windows, o `\\?\C:\` do
 /// `canonicalize` é removido para que caminhos existentes e novos comparem
 /// na mesma forma.
-fn caminho_normalizado(p: &str) -> std::path::PathBuf {
+pub(super) fn caminho_normalizado(p: &str) -> std::path::PathBuf {
     let resolvido = super::sincronia::canonico_com_ancestral(std::path::Path::new(p));
     if cfg!(windows) {
         sem_prefixo_extendido(resolvido)
@@ -86,25 +86,43 @@ fn validar_sem_sobreposicao_em(
         if id_proprio == Some(outro.id.as_str()) {
             continue;
         }
-        if locais_se_sobrepoem(&local_novo, &caminho_normalizado(&outro.local_path)) {
-            return Err(AppError::new(
-                crate::idioma::texto("esta pasta local já está em outra sincronização (ela contém ou está dentro da pasta de outra). Escolha uma pasta que não se sobreponha.", "this local folder is already in another sync (it contains or is inside another's folder). Choose a folder that does not overlap."),
-            ));
-        }
-        if outro.account == account
-            && remotos_se_sobrepoem(remote_path, &outro.remote_path, sem_diferenciar)
-        {
-            return Err(AppError::new(
-                crate::idioma::texto("este caminho na nuvem se sobrepõe ao de outra pasta da mesma conta. Escolha outro caminho.", "this cloud path overlaps another folder of the same account. Choose a different path."),
-            ));
-        }
+        recusar_sobreposicao(
+            (account, remote_path, &local_novo),
+            outro,
+            &caminho_normalizado(&outro.local_path),
+            sem_diferenciar,
+        )?;
+    }
+    Ok(())
+}
+
+/// A pasta nova (conta, caminho na nuvem e local já normalizado) contra uma que
+/// já existe. `local_do_outro` vem normalizado de quem chama, que assim lê o
+/// disco uma vez por pasta.
+pub(super) fn recusar_sobreposicao(
+    (account, remote_path, local): (&str, &str, &std::path::Path),
+    outro: &Profile,
+    local_do_outro: &std::path::Path,
+    sem_diferenciar: bool,
+) -> AppResult<()> {
+    if locais_se_sobrepoem(local, local_do_outro) {
+        return Err(AppError::new(
+            crate::idioma::texto("esta pasta local já está em outra sincronização (ela contém ou está dentro da pasta de outra). Escolha uma pasta que não se sobreponha.", "this local folder is already in another sync (it contains or is inside another's folder). Choose a folder that does not overlap."),
+        ));
+    }
+    if outro.account == account
+        && remotos_se_sobrepoem(remote_path, &outro.remote_path, sem_diferenciar)
+    {
+        return Err(AppError::new(
+            crate::idioma::texto("este caminho na nuvem se sobrepõe ao de outra pasta da mesma conta. Escolha outro caminho.", "this cloud path overlaps another folder of the same account. Choose a different path."),
+        ));
     }
     Ok(())
 }
 
 /// A lixeira do app na nuvem não serve de pasta: a limpeza de 30 dias apagaria o
 /// que estivesse nela.
-fn recusar_dentro_da_lixeira(remote_path: &str) -> AppResult<()> {
+pub(super) fn recusar_dentro_da_lixeira(remote_path: &str) -> AppResult<()> {
     let raiz = remote_path.trim().trim_start_matches('/').split('/').next();
     if !raiz.is_some_and(|raiz| raiz.eq_ignore_ascii_case(".brisasync-lixeira")) {
         return Ok(());
@@ -238,6 +256,29 @@ fn exigir_conta_conectada(contas: &[Account], conta: &str) -> AppResult<()> {
     )))
 }
 
+/// Uma pasta que nunca sincronizou, com id próprio.
+pub(super) fn pasta_nova(input: NewProfile) -> Profile {
+    Profile {
+        id: new_id(),
+        account: input.account,
+        remote_path: input.remote_path,
+        local_path: input.local_path,
+        enabled: input.enabled,
+        resync_needed: !input.modo.e_backup(),
+        last_sync: None,
+        last_error: None,
+        last_error_code: None,
+        last_bytes: 0,
+        excluded_folders: input.excluded_folders,
+        sync_interval_min: None,
+        filters_applied: None,
+        deletes_blocked: false,
+        itens_na_ultima_rodada: None,
+        modo: input.modo,
+        vazio_aceito: false,
+    }
+}
+
 #[tauri::command]
 pub async fn create_profile(
     app: AppHandle,
@@ -269,25 +310,10 @@ pub async fn create_profile(
         )?;
     }
 
-    let profile = Profile {
-        id: new_id(),
-        account: input.account,
+    let profile = pasta_nova(NewProfile {
         remote_path,
-        local_path: input.local_path,
-        enabled: input.enabled,
-        resync_needed: !input.modo.e_backup(),
-        last_sync: None,
-        last_error: None,
-        last_error_code: None,
-        last_bytes: 0,
-        excluded_folders: input.excluded_folders,
-        sync_interval_min: None,
-        filters_applied: None,
-        deletes_blocked: false,
-        itens_na_ultima_rodada: None,
-        modo: input.modo,
-        vazio_aceito: false,
-    };
+        ..input
+    });
 
     {
         // Validação e gravação sob o mesmo lock: duas criações simultâneas não

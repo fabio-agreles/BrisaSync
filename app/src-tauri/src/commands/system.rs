@@ -99,6 +99,9 @@ fn validar_ajustes(novo: &Settings) -> AppResult<()> {
     Ok(())
 }
 
+/// As opções da tela para `Settings::max_exclusoes`.
+pub(super) const LIMITES_DE_EXCLUSOES: [u64; 4] = [0, 100, 500, 1000];
+
 /// Recusa um limite de banda inválido, mas só quando o campo mudou: versões
 /// antigas aceitavam texto livre, e um valor velho já gravado não pode
 /// impedir de salvar tema, idioma etc.
@@ -116,7 +119,7 @@ fn validar_limites(atual: &Settings, novo: &Settings) -> AppResult<()> {
         }
     }
     if atual.max_exclusoes != novo.max_exclusoes
-        && ![0, 100, 500, 1000].contains(&novo.max_exclusoes)
+        && !LIMITES_DE_EXCLUSOES.contains(&novo.max_exclusoes)
     {
         return Err(AppError::new(crate::idioma::texto(
             "limite de exclusões inválido: escolha uma das opções",
@@ -138,29 +141,35 @@ pub async fn save_settings(
     state: State<'_, AppState>,
     mut settings: Settings,
 ) -> AppResult<Settings> {
+    let gravado = gravar_ajustes(&state, |atual| {
+        mesclar_segredos(&mut settings, atual)?;
+        Ok(settings)
+    })
+    .await?;
+    anunciar_ajustes(&app, &gravado);
+    Ok(mascarar(&gravado))
+}
+
+/// Confere, grava e põe em vigor os ajustes que `montar` devolve a partir dos
+/// atuais. Uma recusa ou uma falha do disco não muda nada.
+pub(super) async fn gravar_ajustes(
+    state: &AppState,
+    montar: impl FnOnce(&Settings) -> AppResult<Settings>,
+) -> AppResult<Settings> {
     // Sob a admissão: uma rodada em admissão confere as regras de ignorar com
     // que se preparou (`conferir_admissao`), e o reinício por proxy não corta
     // uma rodada ainda sem registro.
-    let admissao = state.admissao.lock().await;
-    {
+    let _admissao = state.admissao.lock().await;
+    let settings = {
         let mut stored = state.settings.lock().await;
-        validar_limites(&stored, &settings)?;
-        // Só quando as regras mudaram: uma regra velha inválida já gravada não
-        // pode impedir de salvar os outros ajustes.
-        if stored.ignore_rules != settings.ignore_rules {
-            validar_ajustes(&settings)?;
-        }
-        // Só quando o proxy mudou: um valor antigo inválido não pode impedir
-        // de salvar os outros ajustes.
-        if stored.proxy.trim() != settings.proxy.trim() {
-            crate::rede::validar_proxy(&settings.proxy).map_err(AppError::new)?;
-        }
-        mesclar_segredos(&mut settings, &stored)?;
+        let settings = montar(&stored)?;
+        conferir_novos_ajustes(&stored, &settings)?;
         // Grava antes de trocar a memória: se o disco recusar, o agendador
         // continua com os ajustes que de fato estão salvos.
         state.save_settings(&settings)?;
         *stored = settings.clone();
-    }
+        settings
+    };
     // Cópia atômica para o fechamento da janela, que não pode esperar o Mutex.
     state.guardar_close_quits(settings.close_quits);
     // Com envio/download em curso não reinicia (cortaria a transferência): a
@@ -173,13 +182,28 @@ pub async fn save_settings(
     ) {
         state.rclone.stop().await;
     }
-    drop(admissao);
-    // O idioma vale também para o que nasce no Rust: o menu da bandeja e as
-    // notificações do sistema.
+    Ok(settings)
+}
+
+/// As recusas de `save_settings`. Só olha o que mudou: um valor antigo inválido,
+/// já gravado, não pode impedir de salvar os outros ajustes.
+pub(super) fn conferir_novos_ajustes(atual: &Settings, novo: &Settings) -> AppResult<()> {
+    validar_limites(atual, novo)?;
+    if atual.ignore_rules != novo.ignore_rules {
+        validar_ajustes(novo)?;
+    }
+    if atual.proxy.trim() != novo.proxy.trim() {
+        crate::rede::validar_proxy(&novo.proxy).map_err(AppError::new)?;
+    }
+    Ok(())
+}
+
+/// O idioma vale também para o que nasce no Rust: o menu da bandeja e as
+/// notificações do sistema.
+pub(super) fn anunciar_ajustes(app: &AppHandle, settings: &Settings) {
     crate::idioma::definir(&settings.language);
-    crate::tray::aplicar_idioma(&app);
+    crate::tray::aplicar_idioma(app);
     let _ = app.emit("settings://changed", ());
-    Ok(mascarar(&settings))
 }
 
 #[tauri::command]
@@ -512,8 +536,14 @@ pub(super) fn montar_relatorio(ctx: &ContextoRelatorio<'_>) -> String {
         } else {
             "desligada"
         };
+        let modo = match perfil.modo {
+            Modo::DoisSentidos => "dois sentidos",
+            Modo::ParaNuvem => "backup do computador na nuvem",
+            Modo::DaNuvem => "backup da nuvem no computador",
+            Modo::Desconhecido(_) => "modo desconhecido",
+        };
         texto.push_str(&format!(
-            "- {}:{} -> {} [{estado}]\n",
+            "- {}:{} -> {} [{estado}, {modo}]\n",
             perfil.account,
             perfil.remote_path,
             red(&perfil.local_path)

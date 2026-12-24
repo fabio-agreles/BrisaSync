@@ -97,6 +97,27 @@ pub fn proxy_sem_senha(proxy: &str) -> String {
     }
 }
 
+/// Só o esquema, o servidor e a porta do proxy, para sair deste computador (ver
+/// `commands::portabilidade`). Vazio continua vazio (= o do sistema). `None` =
+/// não deu para ter certeza do que é usuário e senha: melhor sem proxy.
+pub fn proxy_sem_credenciais(proxy: &str) -> Option<String> {
+    let Some(endereco) = endereco_do_proxy(proxy) else {
+        return Some(String::new());
+    };
+    validar_proxy(proxy).ok()?;
+    let url = reqwest::Url::parse(&endereco).ok()?;
+    // Uma senha com `/`, `?` ou `#` empurra o resto do endereço para o caminho
+    // (`http://ana:80/x@host` tem servidor `ana`).
+    let com_usuario = !url.username().is_empty() || url.password().is_some();
+    let sobra =
+        !matches!(url.path(), "" | "/") || url.query().is_some() || url.fragment().is_some();
+    if sobra || endereco.contains('@') != com_usuario {
+        return None;
+    }
+    let porta = url.port().map(|p| format!(":{p}")).unwrap_or_default();
+    Some(format!("{}://{}{porta}", url.scheme(), url.host_str()?))
+}
+
 /// `host:porta` sem esquema vale como `http://host:porta`, que é como o rclone
 /// (Go) lê a mesma variável.
 fn endereco_do_proxy(proxy: &str) -> Option<String> {
