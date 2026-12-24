@@ -319,7 +319,11 @@ pub(super) fn anotar(
                         format!("{} Além disso, {parte}.", arquivos.message),
                         format!("{} Also, {parte}.", arquivos.message),
                     ),
-                    None => format!("{parte}."),
+                    None => {
+                        let mut letras = parte.chars();
+                        let primeira = letras.next().into_iter().flat_map(char::to_uppercase);
+                        format!("{}{}.", primeira.collect::<String>(), letras.as_str())
+                    }
                 };
                 memoria.aviso = Some((texto, origem::ORIGEM_PARCIAL.into()));
                 return;

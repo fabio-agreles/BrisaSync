@@ -25,6 +25,7 @@ export type IdCausa =
   | "pasta_ausente"
   | "origem_vazia"
   | "destino_trocado"
+  | "sinal_ocupado"
   | "devolucao_pendente"
   | "arquivo_falhou"
   | "origem_parcial"
@@ -116,10 +117,16 @@ const CAUSAS: Record<IdCausa, Omit<CausaDoErro, "id">> = {
       "Se ela está vazia de propósito, pode continuar: nada é apagado do backup. O aviso só volta se ela receber arquivos e ficar vazia de novo.",
   },
   destino_trocado: {
-    titulo: "Não é a pasta do backup",
+    titulo: "Confira a pasta do backup",
     acao: "Nada foi gravado nela. Se for um disco externo, conecte-o e tente de novo.",
     pedeResync: false,
     insistir: "Se é esta mesmo a pasta, pode continuar: o BrisaSync passa a usá-la e baixa o que faltar.",
+  },
+  sinal_ocupado: {
+    titulo: "Uma pasta no lugar errado",
+    acao: "Tire a pasta .brisasync-backup de lá e tente de novo.",
+    pedeResync: false,
+    mensagemInteira: true,
   },
   devolucao_pendente: {
     titulo: "O backup parou no meio",

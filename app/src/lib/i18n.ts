@@ -1292,7 +1292,10 @@ const EN: Record<string, string> = {
     "The backup was not changed. Check the folder (if it is an external disk, plug it in) and try again.",
   "Se ela está vazia de propósito, pode continuar: nada é apagado do backup. O aviso só volta se ela receber arquivos e ficar vazia de novo.":
     "If it is empty on purpose, you can go ahead: nothing is deleted from the backup. The notice only comes back if it gets files and is empty again.",
-  "Não é a pasta do backup": "Not the backup folder",
+  "Confira a pasta do backup": "Check the backup folder",
+  "Uma pasta no lugar errado": "A folder in the wrong place",
+  "Tire a pasta .brisasync-backup de lá e tente de novo.":
+    "Move the .brisasync-backup folder away and try again.",
   "Nada foi gravado nela. Se for um disco externo, conecte-o e tente de novo.":
     "Nothing was written to it. If it is an external disk, plug it in and try again.",
   "Se é esta mesmo a pasta, pode continuar: o BrisaSync passa a usá-la e baixa o que faltar.":

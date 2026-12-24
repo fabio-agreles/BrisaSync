@@ -20,6 +20,9 @@ pub(super) const NOME: &str = ".brisasync-backup";
 /// O sinal falta ou é de outra pasta.
 pub(crate) const DESTINO_TROCADO: &str = "destino_trocado";
 
+/// Há uma pasta com o nome do sinal: só a pessoa pode tirá-la.
+pub(crate) const SINAL_OCUPADO: &str = "sinal_ocupado";
+
 /// Tiram o sinal da rodada; vêm antes das regras da pessoa.
 pub(super) fn regras() -> [String; 2] {
     [format!("- /{NOME}"), format!("- /{NOME}/**")]
@@ -76,12 +79,15 @@ pub(super) async fn tirar_de(modo: &Modo, pasta: &str, id: &str) {
 /// Antes de gravar em `pasta`, que já recebeu o backup `id`.
 pub(super) async fn exigir(pasta: &str, id: &str) -> AppResult<()> {
     let (raiz, id) = (PathBuf::from(pasta), id.to_string());
-    let conferir = fora_do_executor(move || presente(&raiz, &id));
-    let presente = tokio::time::timeout(PRAZO_DA_RECONFERENCIA, conferir)
+    let conferir =
+        fora_do_executor(move || std::io::Result::Ok((presente(&raiz, &id)?, ocupado(&raiz))));
+    let (presente, ocupado) = tokio::time::timeout(PRAZO_DA_RECONFERENCIA, conferir)
         .await
         .map_err(|_| erro_pasta_local_sem_resposta(pasta))???;
     if presente {
         Ok(())
+    } else if ocupado {
+        Err(erro_sinal_ocupado(pasta))
     } else {
         Err(erro_destino_trocado(pasta))
     }
@@ -102,7 +108,24 @@ fn erro_destino_trocado(pasta: &str) -> AppError {
     )
 }
 
+fn ocupado(raiz: &Path) -> bool {
+    std::fs::symlink_metadata(raiz.join(NOME)).is_ok_and(|meta| meta.is_dir())
+}
+
+fn erro_sinal_ocupado(pasta: &str) -> AppError {
+    AppError::com_codigo(
+        SINAL_OCUPADO,
+        crate::idioma::escolhe(
+            format!("Em {pasta} há uma pasta chamada {NOME}, no lugar do arquivo que o BrisaSync usa para reconhecer o backup. Tire-a de lá ou mude o nome dela e tente de novo. Nada foi gravado."),
+            format!("In {pasta} there is a folder named {NOME}, in the place of the file BrisaSync uses to recognize the backup. Move it away or rename it and try again. Nothing was written."),
+        ),
+    )
+}
+
 pub(super) fn erro_ao_criar(pasta: &str, erro: &std::io::Error) -> AppError {
+    if ocupado(Path::new(pasta)) {
+        return erro_sinal_ocupado(pasta);
+    }
     AppError::new(crate::idioma::escolhe(
         format!("não foi possível gravar na pasta {pasta}, então a cópia não começou. Confira a permissão e o espaço em disco ({erro})"),
         format!("could not write to the folder {pasta}, so the copy did not start. Check the permission and the disk space ({erro})"),

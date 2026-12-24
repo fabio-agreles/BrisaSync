@@ -226,7 +226,7 @@ describe("a pasta de backup na lista", () => {
 
   it("destino trocado: a janela diz o que acontece com a pasta; tentar de novo não força", () => {
     const { onSync } = montar({ ...backup, modo: "daNuvem", lastError: DESTINO_TROCADO, lastErrorCode: "destino_trocado" });
-    expect(screen.getByText("Não é a pasta do backup")).toBeVisible();
+    expect(screen.getByText("Confira a pasta do backup")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Fazer o backup mesmo assim" }));
     const janela = screen.getByRole("dialog");
     expect(janela).toHaveTextContent("baixa o que faltar");
@@ -307,6 +307,7 @@ describe("erros do backup em palavras", () => {
   it.each([
     ["arquivo_falhou", "Arquivo não copiado"],
     ["origem_parcial", "Backup incompleto"],
+    ["sinal_ocupado", "Uma pasta no lugar errado"],
   ])("%s: título curto, a mensagem inteira no cartão, e o botão tenta de novo", (codigo, titulo) => {
     const texto =
       "“Contas/i-o timeout e rate limit.pst” não foi copiado (e mais 2 arquivo(s)): está aberto em outro programa. Feche-o e tente de novo. O resto do backup continua.";
