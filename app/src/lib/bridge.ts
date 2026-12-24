@@ -4,6 +4,7 @@ import type {
   Account,
   ActivityEntry,
   AccountUsage,
+  DiaDeVolume,
   Conflict,
   EngineStatus,
   EscolhasDaImportacao,
@@ -82,6 +83,8 @@ export type Backend = {
   /** Esvazia a lixeira na nuvem da conta (apaga de vez no Drive e no OneDrive). */
   emptyCloudTrash(account: string): Promise<EsvaziamentoDaNuvem>;
   accountUsage(forcar?: boolean): Promise<AccountUsage[]>;
+  /** Dados copiados por dia e por conta, até 90 dias. */
+  volumeHistory(): Promise<DiaDeVolume[]>;
   // E-mail de cada conta (só as que dão para descobrir): a janela mostra o
   // endereço embaixo do nome, para não confundir "Google Drive 1" com "2".
   accountEmails(): Promise<Record<string, string>>;
@@ -165,6 +168,7 @@ const desktop: Backend = {
   cloudTrashEmptying: () => invoke("cloud_trash_emptying"),
   emptyCloudTrash: (account) => invoke("empty_cloud_trash", { account }),
   accountUsage: (forcar) => invoke("account_usage", { forcar }),
+  volumeHistory: () => invoke("volume_history"),
   accountEmails: () => invoke("account_emails"),
   cancelAuthorization: () => invoke("cancel_authorization"),
   revealPath: (path) => invoke("reveal_path", { path }),
@@ -222,6 +226,7 @@ const demo: Backend = {
   cloudTrashEmptying: () => demoBackend.cloudTrashEmptying(),
   emptyCloudTrash: (account) => demoBackend.emptyCloudTrash(account),
   accountUsage: (forcar) => demoBackend.accountUsage(forcar),
+  volumeHistory: () => demoBackend.volumeHistory(),
   accountEmails: () => demoBackend.accountEmails(),
   cancelAuthorization: async () => {},
   revealPath: () => demoBackend.revealPath(),

@@ -793,6 +793,131 @@ a {
   margin-top: 18px;
 }
 
+/* Dados por dia: uma cor só, porque o motor não separa os dados por sentido. */
+.volume {
+  position: relative; /* segura a tabela do leitor de tela dentro do cartão */
+}
+
+.volume .card-head {
+  flex-wrap: wrap;
+}
+
+.volume .chip {
+  height: 28px;
+}
+
+.volume-vazio {
+  font-size: var(--fs-md);
+}
+
+.volume-totais {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 28px;
+  margin: 0 0 14px;
+}
+
+.volume-totais dt {
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+
+.volume-totais dd {
+  margin: 0;
+  font-size: var(--fs-xl);
+  font-weight: 650;
+}
+
+.volume-barras {
+  display: flex;
+  height: 96px;
+  border-bottom: 1px solid var(--border-strong);
+}
+
+.volume-dia {
+  position: relative;
+  flex: 1;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 0 1px;
+}
+
+.volume-dia:hover {
+  background: var(--surface-2);
+}
+
+.volume-dia > span {
+  width: 100%;
+  max-width: 28px;
+  height: calc(var(--h) * 100%);
+  border-radius: var(--radius-code) var(--radius-code) 0 0;
+  background: var(--accent);
+}
+
+/* Pouco perto de um dia de pico ainda é diferente de nada. */
+.volume-dia > span.tem {
+  min-height: 2px;
+}
+
+.volume-dia:hover::after {
+  content: attr(data-dica);
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-code);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.volume-dia:first-child:hover::after {
+  left: 0;
+  transform: none;
+}
+
+.volume-dia:last-child:hover::after {
+  left: auto;
+  right: 0;
+  transform: none;
+}
+
+.volume-datas {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 6px;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+
+.volume-datas.cada-dia > span {
+  flex: 1;
+  text-align: center;
+}
+
+.volume-contas {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-top: 12px;
+  font-size: var(--fs-md);
+  color: var(--text-soft);
+  overflow-wrap: anywhere;
+}
+
+.volume-nota {
+  margin-top: 10px;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+
 .stack {
   display: flex;
   flex-direction: column;

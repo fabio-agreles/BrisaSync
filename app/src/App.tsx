@@ -14,6 +14,7 @@ import { useActivity } from "./hooks/useActivity";
 import { useEngineStatus } from "./hooks/useEngineStatus";
 import { useProfiles } from "./hooks/useProfiles";
 import { useUsage } from "./hooks/useUsage";
+import { useVolume } from "./hooks/useVolume";
 import { api, errorMessage, isDesktop, subscribe } from "./lib/bridge";
 import { definirIdioma, t as tr, useIdioma } from "./lib/i18n";
 import { eBackup } from "./lib/modoDaPasta";
@@ -128,6 +129,7 @@ export default function App() {
 
   const { activity, setActivity, refreshActivity, clearActivity } = useActivity(notify);
   const { usage, setUsage, usageErro, refreshUsage } = useUsage();
+  const { volume, refreshVolume } = useVolume();
   // Esvaziar a lixeira na nuvem libera espaço: relê a cota sem esperar a validade.
   const recarregarCota = useCallback(() => void refreshUsage(true), [refreshUsage]);
   const [profilesState, setProfilesState] = useState<import("./lib/types").Profile[]>([]);
@@ -387,6 +389,7 @@ export default function App() {
           releituraPesada.current = false;
           void refreshProfiles().catch(() => undefined);
           void refreshActivity().catch(() => undefined);
+          void refreshVolume();
           void api.syncStatus().then(setSnapshot).catch(() => undefined);
           if (!pesada) return;
           void api.listAccounts().then(setAccounts).catch(() => undefined);
@@ -660,6 +663,7 @@ export default function App() {
               activity={activity}
               usage={usage}
               usageErro={usageErro}
+              volume={volume}
               emails={emails}
               onRefreshUsage={() => void refreshUsage(true)}
               onSyncAll={() => void syncAll()}

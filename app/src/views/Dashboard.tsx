@@ -1,6 +1,7 @@
 import { useState, type CSSProperties } from "react";
 import { Icon } from "../components/Icons";
 import { ModoDaPasta } from "../components/ModoDaPasta";
+import { VolumePorDia } from "../components/VolumePorDia";
 import { MenuAcoes } from "../components/MenuAcoes";
 import { Modal } from "../components/Modal";
 import { resumoTexto } from "../lib/files";
@@ -8,7 +9,7 @@ import { clock, formatBytes, formatEta, formatSpeed, relativeTime } from "../lib
 import { dicaDaFila, estadoDaPasta, estadoGeral, textoDePastasComErro } from "../lib/estadoDaPasta";
 import { useT } from "../lib/i18n";
 import { eBackup } from "../lib/modoDaPasta";
-import type { Account, AccountUsage, ActivityEntry, Profile, Snapshot } from "../lib/types";
+import type { Account, AccountUsage, ActivityEntry, DiaDeVolume, Profile, Snapshot } from "../lib/types";
 
 function activityIcon(kind: string) {
   switch (kind) {
@@ -36,6 +37,7 @@ export function Dashboard({
   activity,
   usage,
   usageErro = false,
+  volume = null,
   emails,
   onRefreshUsage,
   onSyncAll,
@@ -54,6 +56,8 @@ export function Dashboard({
   usage: AccountUsage[];
   /** A leitura da cota falhou e não há número anterior para mostrar. */
   usageErro?: boolean;
+  /** `null` = ainda não lido. */
+  volume?: DiaDeVolume[] | null;
   emails: Record<string, string>;
   onRefreshUsage: () => void;
   onSyncAll: () => void;
@@ -363,6 +367,8 @@ export function Dashboard({
               )}
             </div>
           </section>
+
+          {volume ? <VolumePorDia historico={volume} /> : null}
         </div>
 
         <div className="stack">

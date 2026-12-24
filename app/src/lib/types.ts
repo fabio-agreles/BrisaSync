@@ -270,6 +270,16 @@ export type AccountUsage = {
   nivel?: "normal" | "alta" | "critica";
 };
 
+/** O que uma conta copiou num dia. Dia sem dados não vem. */
+export type DiaDeVolume = {
+  /** `AAAA-MM-DD`, na data deste computador. */
+  dia: string;
+  conta: string;
+  bytes: number;
+  enviados: number;
+  recebidos: number;
+};
+
 export type ViewId =
   | "dashboard"
   | "files"

@@ -2,6 +2,7 @@ import type {
   Account,
   ActivityEntry,
   Conflict,
+  DiaDeVolume,
   EscolhasDaImportacao,
   GrupoDaPrevia,
   NewProfile,
@@ -15,6 +16,7 @@ import type {
   Transfer,
 } from "./types";
 import { eBackup, modoDaPasta } from "./modoDaPasta";
+import { nomeDoDia } from "./volume";
 
 const now = () => Date.now();
 
@@ -126,6 +128,35 @@ function pastasDeBackup(base: Profile): Profile[] {
         "“Outlook/caixa.pst” não foi copiado (e mais 2 arquivo(s)): está aberto em outro programa. Feche-o e tente de novo. O resto do backup continua.",
     }),
   ];
+}
+
+/// Trinta dias inventados, sempre os mesmos: um dia sem nada por semana, um pico
+/// e a segunda conta só em alguns. `?estado=vazio` ainda não copiou nada.
+function volumeDeDemonstracao(): DiaDeVolume[] {
+  if (typeof window !== "undefined" && window.location.search.includes("estado=vazio")) return [];
+  const dias: DiaDeVolume[] = [];
+  for (let atras = 29; atras >= 0; atras -= 1) {
+    const dia = nomeDoDia(new Date(), atras);
+    const parte = (atras * 37 + 11) % 23;
+    if (atras % 7 === 3) continue;
+    dias.push({
+      dia,
+      conta: "pessoal",
+      bytes: (atras === 12 ? 6.2 * GB : 0) + (40 + parte * 31) * MB,
+      enviados: 3 + parte,
+      recebidos: parte % 5,
+    });
+    if (atras % 3 === 0) {
+      dias.push({
+        dia,
+        conta: "trabalho",
+        bytes: (15 + parte * 12) * MB,
+        enviados: parte % 4,
+        recebidos: 2 + (parte % 6),
+      });
+    }
+  }
+  return dias;
 }
 
 class DemoBackend {
@@ -685,6 +716,11 @@ class DemoBackend {
         stale: false,
       },
     ];
+  }
+
+  async volumeHistory() {
+    await delay();
+    return volumeDeDemonstracao();
   }
 
   async revealPath() {

@@ -94,6 +94,7 @@ function configurar(profiles: Profile[] = [perfil("p1")], snapshot: Snapshot = S
     cancelCloudTrashUsage: vi.fn().mockResolvedValue(undefined),
     cloudTrashEmptying: vi.fn().mockResolvedValue([]),
     accountUsage: vi.fn().mockResolvedValue([]),
+    volumeHistory: vi.fn().mockResolvedValue([]),
     accountEmails: vi.fn().mockResolvedValue({}),
     pendingUpdate: vi.fn().mockResolvedValue(null),
     setTrayTheme: vi.fn().mockResolvedValue(undefined),
@@ -181,6 +182,19 @@ describe("App: eventos", () => {
     expect(api.listProfiles).toHaveBeenCalledTimes(1);
     expect(api.scanConflicts).not.toHaveBeenCalled();
     expect(api.listAccounts).not.toHaveBeenCalled();
+  });
+
+  it("sync_changed_rele_o_volume_mesmo_sem_rodada_concluida", async () => {
+    await abrir();
+    expect(api.volumeHistory).toHaveBeenCalledTimes(1);
+    vi.useFakeTimers();
+    // Envio pela aba Arquivos e rodada parada avisam sem `concluidas`.
+    api.volumeHistory.mockRejectedValue(new Error("motor"));
+    emitir("sync://changed", undefined);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1100);
+    });
+    expect(api.volumeHistory).toHaveBeenCalledTimes(2);
   });
 
   it("sync_changed_sem_payload_e_leve_e_com_rodada_e_completo", async () => {

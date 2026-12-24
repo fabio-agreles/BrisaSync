@@ -320,6 +320,18 @@ const EN: Record<string, string> = {
   "Verificar novamente": "Check again",
   "faltam {tempo}": "{tempo} left",
   "Atividade recente": "Recent activity",
+  "Dados copiados por dia": "Data copied per day",
+  "Dados copiados nos últimos {n} dias": "Data copied in the last {n} days",
+  "Nada copiado ainda. Os números aparecem depois da primeira cópia.":
+    "Nothing copied yet. The numbers appear after the first copy.",
+  "Soma sincronização, backup e cópias pela aba Arquivos, mesmo as interrompidas.":
+    "Adds up syncing, backup and copies from the Files tab, even interrupted ones.",
+  "Arquivos enviados": "Files sent",
+  "Arquivos recebidos": "Files received",
+  "{n} dias": "{n} days",
+  "Total": "Total",
+  "Dados": "Data",
+  "Dia": "Day",
   "Ver tudo": "See all",
   "Nada por aqui ainda.": "Nothing here yet.",
   "Contas": "Accounts",
