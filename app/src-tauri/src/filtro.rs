@@ -15,8 +15,6 @@
 //! A primeira regra que casa decide; sem nenhuma, o item entra. Linha que não
 //! é `- ` nem `+ ` é ignorada.
 
-use std::collections::HashSet;
-
 #[derive(Debug, Clone, PartialEq)]
 enum Peca {
     Letra(char),
@@ -130,23 +128,151 @@ fn compilar(exclui: bool, padrao: &str) -> (Regra, Option<SemPar>) {
 }
 
 /// Confere uma regra de ignorar dos Ajustes (o padrão, sem o `- `) antes de
-/// salvá-la. O rclone recusa a lista inteira de filtros por uma regra com
-/// `[`/`]` ou `{`/`}` sem par — e aí nenhuma pasta sincroniza.
+/// salvá-la. O rclone recusa a lista inteira de filtros por uma regra que ele não
+/// entende — e aí nenhuma pasta sincroniza.
 pub(crate) fn validar_regra(regra: &str) -> Result<(), String> {
     let padrao = regra.trim();
     if padrao.is_empty() {
         return Err(crate::idioma::texto("a regra está vazia", "the rule is empty").to_string());
     }
-    match compilar(true, padrao).1 {
-        None => Ok(()),
-        Some(SemPar::Colchete) => Err(crate::idioma::escolhe(
-            format!("regra inválida \"{padrao}\": colchete '[' ou ']' sem par"),
-            format!("invalid rule \"{padrao}\": unmatched '[' or ']'"),
-        )),
-        Some(SemPar::Chave) => Err(crate::idioma::escolhe(
-            format!("regra inválida \"{padrao}\": chave '{{' ou '}}' sem par"),
-            format!("invalid rule \"{padrao}\": unmatched '{{' or '}}'"),
-        )),
+    // Só depois de `percorrer`, que é linear, a leitura completa: uma regra feita
+    // para isso prenderia a segunda.
+    let problema = percorrer(padrao)
+        .err()
+        .or_else(|| compilar(true, padrao).1.map(Problema::from));
+    let (pt, en) = match problema {
+        None => return Ok(()),
+        Some(Problema::Colchete) => ("colchete '[' ou ']' sem par", "unmatched '[' or ']'"),
+        Some(Problema::Chave) => ("chave '{' ou '}' sem par", "unmatched '{' or '}'"),
+        Some(Problema::Estrelas) => ("mais de dois '*' seguidos", "more than two '*' in a row"),
+        Some(Problema::Faixa) => (
+            "faixa ao contrário entre colchetes (use [a-z], não [z-a])",
+            "reversed range inside brackets (use [a-z], not [z-a])",
+        ),
+        Some(Problema::Barra) => (
+            "'\\' antes de uma letra que não precisa dele (para pastas, use '/')",
+            "'\\' before a letter that does not need it (for folders, use '/')",
+        ),
+    };
+    Err(crate::idioma::escolhe(
+        format!("regra inválida \"{padrao}\": {pt}"),
+        format!("invalid rule \"{padrao}\": {en}"),
+    ))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Problema {
+    Colchete,
+    Chave,
+    Estrelas,
+    Faixa,
+    Barra,
+}
+
+impl From<SemPar> for Problema {
+    fn from(sem_par: SemPar) -> Self {
+        match sem_par {
+            SemPar::Colchete => Self::Colchete,
+            SemPar::Chave => Self::Chave,
+        }
+    }
+}
+
+/// Quantas chaves a regra abre uma dentro da outra.
+pub(crate) fn profundidade_das_chaves(regra: &str) -> usize {
+    percorrer(regra.trim()).unwrap_or(usize::MAX)
+}
+
+/// Lê o padrão uma vez, do começo ao fim, atrás do que o rclone recusa. Devolve a
+/// profundidade das chaves. O que há numa expressão regular (`{{…}}`) não é
+/// conferido, só o par das chaves.
+fn percorrer(padrao: &str) -> Result<usize, Problema> {
+    let p: Vec<char> = padrao.chars().collect();
+    let com_expressao = padrao.contains("{{");
+    let (mut i, mut estrelas, mut abertas, mut fundo) = (0, 0, 0usize, 0);
+    while i < p.len() {
+        estrelas = if p[i] == '*' { estrelas + 1 } else { 0 };
+        match p[i] {
+            '*' if estrelas > 2 && !com_expressao => return Err(Problema::Estrelas),
+            '\\' => {
+                // Depois de `\Q` tudo é texto até o `\E`.
+                let conferir = !com_expressao && !padrao.contains("\\Q");
+                if conferir && !escape_vale(&p[i + 1..], false) {
+                    return Err(Problema::Barra);
+                }
+                i += 1;
+            }
+            '[' => {
+                let tamanho = p[i + 1..].iter().position(|c| *c == ']');
+                let dentro = &p[i + 1..i + 1 + tamanho.ok_or(Problema::Colchete)?];
+                if !com_expressao {
+                    conferir_classe(dentro)?;
+                }
+                i += dentro.len() + 1;
+            }
+            ']' => return Err(Problema::Colchete),
+            '{' => {
+                abertas += 1;
+                fundo = fundo.max(abertas);
+            }
+            '}' => abertas = abertas.checked_sub(1).ok_or(Problema::Chave)?,
+            _ => {}
+        }
+        i += 1;
+    }
+    if abertas > 0 {
+        return Err(Problema::Chave);
+    }
+    Ok(fundo)
+}
+
+/// O que vai entre `[` e o primeiro `]`. Para o rclone a `\` não protege o `]`.
+fn conferir_classe(dentro: &[char]) -> Result<(), Problema> {
+    let c = dentro.strip_prefix(&['^']).unwrap_or(dentro);
+    if c.is_empty() || c.contains(&'[') {
+        return Err(Problema::Colchete);
+    }
+    // Um caractere e quantas letras ele ocupa; `None` = um conjunto (`\d`).
+    let ler = |i: usize| -> Result<(Option<char>, usize), Problema> {
+        if c[i] != '\\' {
+            return Ok((Some(c[i]), 1));
+        }
+        match c.get(i + 1) {
+            None => Err(Problema::Colchete),
+            Some(_) if !escape_vale(&c[i + 1..], true) => Err(Problema::Barra),
+            Some(e) => Ok(((!e.is_ascii_alphanumeric()).then_some(*e), 2)),
+        }
+    };
+    let mut i = 0;
+    while i < c.len() {
+        let (de, usados) = ler(i)?;
+        i += usados;
+        if de.is_some() && c.get(i) == Some(&'-') && i + 1 < c.len() {
+            let (ate, usados) = ler(i + 1)?;
+            if ate.is_none_or(|ate| Some(ate) < de) {
+                return Err(Problema::Faixa);
+            }
+            i += 1 + usados;
+        }
+    }
+    Ok(())
+}
+
+/// O que vem depois de uma `\`: o rclone (expressões do Go) aceita?
+fn escape_vale(depois: &[char], em_classe: bool) -> bool {
+    let Some((&c, resto)) = depois.split_first() else {
+        return true;
+    };
+    let hexa = |n: usize| resto.get(n).is_some_and(char::is_ascii_hexdigit);
+    match c {
+        'd' | 'D' | 's' | 'S' | 'w' | 'W' | 'a' | 'f' | 'n' | 'r' | 't' | 'v' | '0' => true,
+        'b' | 'B' | 'A' | 'z' | 'Q' => !em_classe,
+        '1'..='7' => matches!(resto.first(), Some('0'..='7')),
+        'x' => resto.first() == Some(&'{') || (hexa(0) && hexa(1)),
+        'p' | 'P' => resto
+            .first()
+            .is_some_and(|n| "{CLMNPSZclmnpsz".contains(*n)),
+        _ => c.is_ascii() && !c.is_ascii_alphanumeric(),
     }
 }
 
@@ -311,63 +437,60 @@ fn classe(p: &[char], inicio: usize) -> Option<(Peca, usize)> {
 }
 
 fn casa_em(pecas: &[Peca], texto: &[char]) -> bool {
-    casa_desde(pecas, 0, texto, 0, &mut HashSet::new())
+    let mut inicio = vec![false; texto.len() + 1];
+    inicio[0] = true;
+    chegadas(pecas, texto, inicio)[texto.len()]
 }
 
-/// `pecas[p..]` casa `texto[t..]`? `falhas` guarda os pares (peça, posição)
-/// que já não casaram: sem isso, padrões com vários `*` (`*a*a*a*b`) refazem o
-/// mesmo trabalho um número exponencial de vezes e a trava fica minutos
-/// presa num nome comprido.
-fn casa_desde(
-    pecas: &[Peca],
-    p: usize,
-    texto: &[char],
-    t: usize,
-    falhas: &mut HashSet<(usize, usize)>,
-) -> bool {
-    let Some(peca) = pecas.get(p) else {
-        return t == texto.len();
-    };
-    if falhas.contains(&(p, t)) {
-        return false;
+/// Dadas as posições de `texto` em que o padrão pode começar, as em que ele pode
+/// terminar. Leva todas de uma vez, peça por peça: tentar cada caminho separado
+/// (`*a*a*a*b`, chaves dentro de chaves) multiplica o trabalho e prende a trava
+/// num nome comprido.
+fn chegadas(pecas: &[Peca], texto: &[char], mut de: Vec<bool>) -> Vec<bool> {
+    for peca in pecas {
+        if !de.contains(&true) {
+            break;
+        }
+        // Avança uma letra onde `serve` diz que sim.
+        let uma = |serve: &dyn Fn(char) -> bool| {
+            let mut ate = vec![false; de.len()];
+            for (i, c) in texto.iter().enumerate() {
+                ate[i + 1] = de[i] && serve(*c);
+            }
+            ate
+        };
+        // Fica onde está ou segue enquanto `passa` deixar.
+        let varias = |passa: &dyn Fn(char) -> bool| {
+            let mut ate = de.clone();
+            for (i, c) in texto.iter().enumerate() {
+                ate[i + 1] |= ate[i] && passa(*c);
+            }
+            ate
+        };
+        de = match peca {
+            Peca::Letra(letra) => uma(&|c| c == *letra),
+            Peca::UmQualquer => uma(&|c| c != '/'),
+            Peca::Classe { negada, itens } => uma(&|c| {
+                let dentro = itens.iter().any(|(a, b)| *a <= c && c <= *b);
+                c != '/' && dentro != *negada
+            }),
+            Peca::Estrela => varias(&|c| c != '/'),
+            Peca::DuasEstrelas => varias(&|_| true),
+            Peca::Alternativas(alternativas) => {
+                let mut ate = vec![false; de.len()];
+                for alternativa in alternativas {
+                    let chegou = chegadas(alternativa, texto, de.clone());
+                    ate.iter_mut().zip(chegou).for_each(|(a, b)| *a |= b);
+                }
+                ate
+            }
+        };
     }
-    let resto = &texto[t..];
-    let casou = match peca {
-        Peca::Letra(c) => {
-            resto.first() == Some(c) && casa_desde(pecas, p + 1, texto, t + 1, falhas)
-        }
-        Peca::UmQualquer => {
-            resto.first().is_some_and(|c| *c != '/')
-                && casa_desde(pecas, p + 1, texto, t + 1, falhas)
-        }
-        Peca::Classe { negada, itens } => {
-            resto.first().is_some_and(|c| {
-                let dentro = itens.iter().any(|(a, b)| a <= c && c <= b);
-                *c != '/' && dentro != *negada
-            }) && casa_desde(pecas, p + 1, texto, t + 1, falhas)
-        }
-        Peca::Estrela => {
-            let limite = resto.iter().position(|c| *c == '/').unwrap_or(resto.len());
-            (0..=limite).any(|n| casa_desde(pecas, p + 1, texto, t + n, falhas))
-        }
-        Peca::DuasEstrelas => {
-            (0..=resto.len()).any(|n| casa_desde(pecas, p + 1, texto, t + n, falhas))
-        }
-        // A alternativa casa um pedaço do começo e o resto do padrão, o que
-        // sobra.
-        Peca::Alternativas(alternativas) => (0..=resto.len()).any(|n| {
-            alternativas.iter().any(|alt| casa_em(alt, &resto[..n]))
-                && casa_desde(pecas, p + 1, texto, t + n, falhas)
-        }),
-    };
-    if !casou {
-        falhas.insert((p, t));
-    }
-    casou
+    de
 }
 
 #[cfg(test)]
-mod testes {
+pub(crate) mod testes {
     use super::{validar_regra, Filtro};
 
     fn filtro(regras: &[&str]) -> Filtro {
@@ -512,6 +635,101 @@ mod testes {
             let recusou = validar_regra(&"{".repeat(500)).is_err()
                 && validar_regra(&"{a,".repeat(300)).is_err();
             let _ = avisar.send(recusou);
+        });
+        let prazo = std::time::Duration::from_secs(10);
+        assert_eq!(resposta.recv_timeout(prazo), Ok(true));
+    }
+
+    /// O rclone recusa a lista inteira por uma destas, e aí nenhuma pasta
+    /// sincroniza. As que ele aceita têm de continuar valendo.
+    pub(crate) const RECUSADAS: [&str; 28] = [
+        "a\\1b",
+        "C:\\pasta",
+        "\\x4g",
+        "[\\1]",
+        "***",
+        "a***b",
+        "***{a}",
+        "{a**,***}",
+        "[z-a]",
+        "[!z-a]",
+        "[^z-a]",
+        "[a-b-z-c]",
+        "[é-a]",
+        "[a--]",
+        "[a-\\_]",
+        "[a-\\d]",
+        "[]",
+        "[]a]",
+        "[^]",
+        "[a[b]",
+        "[\\]]",
+        "[a\\]",
+        "[\\q]",
+        "\\q",
+        "\\é",
+        "{[a}",
+        "{a,b",
+        "a]",
+    ];
+    pub(crate) const ACEITAS: [&str; 30] = [
+        "\\12",
+        "\\x41",
+        "\\pL",
+        "[\\012]",
+        "\\***",
+        "*\\**",
+        "a**b",
+        "**/**",
+        "[***]",
+        "{**}*",
+        "[a-z]",
+        "[!a-z]",
+        "[a-]",
+        "[-a]",
+        "[a\\-z]",
+        "[z\\-a]",
+        "[+--]",
+        "[--a]",
+        "[\\d-z]",
+        "[é-ü]",
+        "\\[a\\]",
+        "{a\\}b}",
+        "{[}]}",
+        "{a{b}}",
+        "{a,{b,c}}",
+        "[{]",
+        "a\\",
+        "\\d",
+        "~$*",
+        ".~lock.*#",
+    ];
+
+    #[test]
+    fn recusa_o_que_derruba_a_lista_do_rclone() {
+        for regra in RECUSADAS {
+            assert!(
+                validar_regra(regra).is_err(),
+                "{regra:?} deveria ser recusada"
+            );
+        }
+        for regra in ACEITAS {
+            assert_eq!(validar_regra(regra), Ok(()), "{regra:?}");
+        }
+    }
+
+    /// Chaves dentro de chaves e curingas dentro delas: o trabalho cresce com o
+    /// tamanho da regra e do nome, não com a combinação dos dois.
+    #[test]
+    fn chaves_aninhadas_nao_prendem_a_avaliacao() {
+        let (avisar, resposta) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let fundo = format!("- {}b{}", "{a,".repeat(12), "}".repeat(12));
+            let f = filtro(&[&fundo, "- *{*{*a*a*b,c},d}*{*a*b,e}x"]);
+            let nome = format!("documento {}.txt", "a".repeat(230));
+            let certo =
+                !f.exclui(&nome, false) && f.exclui("b", false) && f.exclui("1cz2ex", false);
+            let _ = avisar.send(certo);
         });
         let prazo = std::time::Duration::from_secs(10);
         assert_eq!(resposta.recv_timeout(prazo), Ok(true));
