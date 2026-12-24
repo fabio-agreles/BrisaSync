@@ -128,10 +128,23 @@ struct Inner {
     /// por até ~20 s). Só serve a exibição; quem decide algo usa `is_running`.
     rodando: AtomicBool,
     fim: tokio::sync::Notify,
+    /// Onde o motor em uso fica anotado (ver `motor_orfao`).
+    registro: Option<PathBuf>,
 }
 
 impl Rclone {
+    #[cfg(test)]
     pub fn new() -> Self {
+        Self::montar(None)
+    }
+
+    /// O motor do app: anotado em `registro`, para a execução seguinte encerrar
+    /// o que sobrar dele.
+    pub fn com_registro(registro: PathBuf) -> Self {
+        Self::montar(Some(registro))
+    }
+
+    fn montar(registro: Option<PathBuf>) -> Self {
         let client = reqwest::Client::builder()
             // O daemon é sempre loopback: nunca deve passar por um proxy do ambiente.
             .no_proxy()
@@ -146,6 +159,7 @@ impl Rclone {
                 rodando: AtomicBool::new(false),
                 fim: tokio::sync::Notify::new(),
                 geracao: AtomicU64::new(0),
+                registro,
             }),
         }
     }
@@ -306,6 +320,17 @@ impl Rclone {
         self.inner.geracao.load(Ordering::SeqCst)
     }
 
+    /// Encerra o motor que sobrou de uma execução anterior, se nenhum subiu ainda.
+    pub async fn encerrar_anterior(&self) -> AppResult<()> {
+        let guard = self.inner.daemon.lock().await;
+        match &self.inner.registro {
+            Some(registro) if guard.is_none() => {
+                crate::motor_orfao::encerrar_anterior(registro).await
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Sobe (ou reaproveita) o daemon `rclone rcd` em uma porta loopback livre.
     ///
     /// A porta é escolhida pelo próprio rclone (`--rc-addr 127.0.0.1:0`) e lida
@@ -343,6 +368,9 @@ impl Rclone {
         }
 
         let binary = self.binary().await?;
+        if let Some(registro) = &self.inner.registro {
+            crate::motor_orfao::encerrar_anterior(registro).await?;
+        }
 
         let (usuario, senha) = credenciais()?;
         let proxy = self.current_proxy();
@@ -353,6 +381,17 @@ impl Rclone {
                 format!("could not start rclone: {error}"),
             ))
         })?;
+
+        if let (Some(registro), Some(pid)) = (&self.inner.registro, child.id()) {
+            // Sem a anotação, uma queda do app deixaria este motor solto.
+            if let Err(erro) = crate::motor_orfao::registrar(registro, pid) {
+                let _ = child.start_kill();
+                return Err(AppError::new(crate::idioma::escolhe(
+                    format!("não foi possível gravar na pasta de dados do BrisaSync, então o motor não começou. Confira o espaço em disco ({erro})"),
+                    format!("could not write to the BrisaSync data folder, so the engine did not start. Check the disk space ({erro})"),
+                )));
+            }
+        }
 
         let Some(stderr) = child.stderr.take() else {
             let _ = child.start_kill();

@@ -488,7 +488,7 @@ impl AppState {
         // Lido antes de o `settings` ir para o `Mutex`: o fechamento da janela
         // consulta só a cópia atômica.
         let close_quits = settings.close_quits;
-        let rclone = Rclone::new();
+        let rclone = Rclone::com_registro(dir.join("motor.json"));
         rclone.set_proxy(&settings.proxy);
 
         Self {

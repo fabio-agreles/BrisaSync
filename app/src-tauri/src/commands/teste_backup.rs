@@ -161,12 +161,16 @@ impl Cena {
 
     /// Começa uma rodada lenta e espera ela já ter tirado e trocado arquivos.
     async fn comecar_devagar(&self) {
+        self.comecar_devagar_com(4).await;
+    }
+
+    async fn comecar_devagar_com(&self, trocas: usize) {
         self.lento("3M").await;
         start_profile(&self.state, "p", false)
             .await
             .expect("rodada");
         for _ in 0..200 {
-            if walk(&self.lixeira()).len() >= 4 {
+            if walk(&self.lixeira()).len() >= trocas {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1059,6 +1063,35 @@ async fn esvaziar_nao_alcanca_o_que_uma_rodada_guardou_depois() {
     esvaziar_lixeira_local(&c.state).await.unwrap();
     assert!(walk(&raiz).is_empty());
     c.encerrar().await;
+}
+
+/// O app morreu e o motor dele seguiu copiando: reaberto, ele não pode passar por
+/// cima do que a pessoa editou depois.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn motor_orfao_sai_antes_da_devolucao() {
+    for modo in &MODOS {
+        let Some(c) = Cena::nova("orfao", modo).await else {
+            return;
+        };
+        escrever_em(c.origem(), "g.bin", &vec![b'N'; 9 * MB], 50);
+        escrever_em(c.destino(), "g.bin", &vec![b'V'; 9 * MB], 90);
+        escrever_em(c.destino(), "fica.txt", b"x", 90);
+        c.comecar_devagar_com(1).await;
+        let antigo = c.state.rclone.pid().await.unwrap();
+        // O app some sem encerrar nada: outro abre com o motor antigo vivo.
+        let reaberto = AppState::load(c.state.dir.clone());
+        *reaberto.profiles.lock().await = c.state.profiles.lock().await.clone();
+        assert!(devolver_em_segundo_plano(&reaberto).await);
+        let programa = fs::read_link(format!("/proc/{antigo}/exe"));
+        assert_eq!(arvore(c.destino())["g.bin"], vec![b'V'; 9 * MB]);
+        escrever_em(c.destino(), "g.bin", b"editado agora", 0);
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert_eq!(arvore(c.destino())["g.bin"], b"editado agora");
+        assert!(programa.is_err(), "o motor antigo seguia vivo");
+        reaberto.rclone.stop().await;
+        c.encerrar().await;
+    }
 }
 
 /// Gerador simples e repetível.

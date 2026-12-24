@@ -22,6 +22,7 @@ mod login_google;
 mod login_microsoft;
 mod models;
 mod monitor;
+mod motor_orfao;
 mod oauth;
 mod rclone;
 mod redacao;
@@ -97,6 +98,20 @@ pub fn run() {
                     let _ = handle.emit("sync://changed", ());
                 });
             }
+
+            // Já na abertura; `Rclone::ensure` repete, para quem chegar antes.
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let estado = handle.state::<AppState>();
+                if let Err(erro) = estado.rclone.encerrar_anterior().await {
+                    let titulo =
+                        idioma::texto("Motor anterior ainda aberto", "Previous engine still open");
+                    estado
+                        .push_activity("error", titulo, &erro.message, None)
+                        .await;
+                    let _ = handle.emit("sync://changed", ());
+                }
+            });
 
             tray::init(app)?;
             monitor::spawn(app.handle().clone());
