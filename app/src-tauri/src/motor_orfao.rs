@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// Código do erro de quem não pôde começar por causa do motor anterior.
@@ -24,6 +24,8 @@ pub(crate) const MOTOR_ANTERIOR: &str = "motor_anterior";
 
 /// Quanto o motor tem para sair sozinho e, depois, para sumir.
 const PRAZO_PARA_SAIR: Duration = Duration::from_secs(3);
+/// Entre uma tentativa de encerrar e outra: enquanto ela dura, o app todo espera.
+const ENTRE_TENTATIVAS: Duration = Duration::from_secs(60);
 const PRAZO_PARA_SUMIR: Duration = Duration::from_secs(5);
 
 /// Um processo, de modo que outro com o mesmo pid não passe por ele.
@@ -166,9 +168,21 @@ pub(crate) fn saiu(arquivo: &Path, duvidas: &[Registro]) {
     }
 }
 
+/// O que está em `arquivo`; ilegível, nada.
+#[cfg(test)]
+pub(crate) fn anotados(arquivo: &Path) -> Vec<Registro> {
+    let lido: Arquivo = serde_json::from_slice(&std::fs::read(arquivo).unwrap()).unwrap();
+    lido.anteriores.into_iter().chain(lido.motor).collect()
+}
+
 /// Encerra o que com certeza sobrou, do que está anotado em `arquivo` e em
-/// `lembrados`, e devolve os que talvez ainda estejam vivos.
-pub(crate) async fn resolver(arquivo: &Path, lembrados: &[Registro]) -> Vec<Registro> {
+/// `lembrados`, e devolve os que talvez ainda estejam vivos. `tentou` = quando se
+/// tentou encerrar um pela última vez.
+pub(crate) async fn resolver(
+    arquivo: &Path,
+    lembrados: &[Registro],
+    tentou: &mut Option<Instant>,
+) -> Vec<Registro> {
     let lido = match std::fs::read(arquivo) {
         // Gravado por troca atômica: ilegível só se mexeram nele, e aí não diz
         // nada sobre processo nenhum.
@@ -186,22 +200,26 @@ pub(crate) async fn resolver(arquivo: &Path, lembrados: &[Registro]) -> Vec<Regi
             todos.push(registro);
         }
     }
-    resolver_estes(todos).await
+    resolver_estes(todos, tentou).await
 }
 
-pub(crate) async fn resolver_estes(registros: Vec<Registro>) -> Vec<Registro> {
+pub(crate) async fn resolver_estes(
+    registros: Vec<Registro>,
+    tentou: &mut Option<Instant>,
+) -> Vec<Registro> {
+    let pode = tentou.is_none_or(|quando| quando.elapsed() >= ENTRE_TENTATIVAS);
     let mut duvidas = Vec::new();
     for registro in registros {
-        if !encerrado(&registro).await {
+        if !encerrado(&registro, pode, tentou).await {
             duvidas.push(registro);
         }
     }
     duvidas
 }
 
-/// Encerra o motor se é com certeza ele, sem dono, e espera sair. `false` = pode
-/// estar vivo.
-async fn encerrado(registro: &Registro) -> bool {
+/// Encerra o motor se é com certeza ele, sem dono, e espera sair, se `pode` tentar.
+/// `false` = pode estar vivo.
+async fn encerrado(registro: &Registro, pode: bool, tentou: &mut Option<Instant>) -> bool {
     let motor = &registro.motor;
     match presenca(motor) {
         Presenca::Saiu => return true,
@@ -212,6 +230,10 @@ async fn encerrado(registro: &Registro) -> bool {
     if registro.app.pid != std::process::id() && presenca(&registro.app) != Presenca::Saiu {
         return false;
     }
+    if !pode {
+        return false;
+    }
+    *tentou = Some(Instant::now());
     for (forcar, prazo) in [(false, PRAZO_PARA_SAIR), (true, PRAZO_PARA_SUMIR)] {
         sistema::encerrar(motor, forcar);
         let limite = tokio::time::Instant::now() + prazo;
@@ -603,17 +625,17 @@ mod tests {
     async fn encerra_o_motor_de_um_app_que_ja_nao_existe() {
         let mut motor = dormir();
         let caminho = arquivo("orfao", anotar(motor.id(), Path::new("")), app_morto());
-        assert!(resolver(&caminho, &[]).await.is_empty());
+        assert!(resolver(&caminho, &[], &mut None).await.is_empty());
         assert!(!vivo(&mut motor));
         // Já morto, sem registro ou com um que não diz nada: nada a esperar.
-        assert!(resolver(&caminho, &[]).await.is_empty());
+        assert!(resolver(&caminho, &[], &mut None).await.is_empty());
         std::fs::write(&caminho, b"lixo").unwrap();
-        assert!(resolver(&caminho, &[]).await.is_empty());
+        assert!(resolver(&caminho, &[], &mut None).await.is_empty());
         std::fs::remove_file(&caminho).unwrap();
-        assert!(resolver(&caminho, &[]).await.is_empty());
+        assert!(resolver(&caminho, &[], &mut None).await.is_empty());
         // Nem dá para ler.
         std::fs::create_dir(&caminho).unwrap();
-        assert!(resolver(&caminho, &[]).await.is_empty());
+        assert!(resolver(&caminho, &[], &mut None).await.is_empty());
         let _ = std::fs::remove_dir(&caminho);
     }
 
@@ -640,7 +662,7 @@ mod tests {
         ];
         for (i, (anotado, app, duvida)) in casos.into_iter().enumerate() {
             let caminho = arquivo(&format!("caso{i}"), anotado, app);
-            let ficaram = resolver(&caminho, &[]).await;
+            let ficaram = resolver(&caminho, &[], &mut None).await;
             assert_eq!(!ficaram.is_empty(), duvida, "caso {i}");
             assert!(vivo(&mut motor), "caso {i} matou o processo");
             assert!(vivo(&mut outro_app));
@@ -656,7 +678,7 @@ mod tests {
             assert!(no_disco(&caminho).unwrap().motor.is_some());
             saiu(&caminho, &ficaram);
             assert_eq!(caminho.exists(), duvida, "caso {i}");
-            assert_eq!(!resolver(&caminho, &[]).await.is_empty(), duvida);
+            assert_eq!(!resolver(&caminho, &[], &mut None).await.is_empty(), duvida);
             let _ = std::fs::remove_file(&caminho);
         }
         for mut filho in [motor, outro_app] {

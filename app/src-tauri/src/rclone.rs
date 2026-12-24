@@ -132,6 +132,8 @@ struct Inner {
     registro: Option<PathBuf>,
     /// Motores de antes que talvez ainda estejam vivos.
     duvidas: std::sync::Mutex<Vec<crate::motor_orfao::Registro>>,
+    /// Quando se tentou encerrar um deles pela última vez.
+    tentou_encerrar: std::sync::Mutex<Option<std::time::Instant>>,
 }
 
 impl Rclone {
@@ -163,6 +165,7 @@ impl Rclone {
                 geracao: AtomicU64::new(0),
                 registro,
                 duvidas: Default::default(),
+                tentou_encerrar: Default::default(),
             }),
         }
     }
@@ -329,6 +332,16 @@ impl Rclone {
         duvidas.unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    fn tentou_encerrar(&self) -> Option<std::time::Instant> {
+        let tentou = self.inner.tentou_encerrar.lock();
+        *tentou.unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn anotar_tentativa(&self, quando: Option<std::time::Instant>) {
+        let tentou = self.inner.tentou_encerrar.lock();
+        *tentou.unwrap_or_else(|e| e.into_inner()) = quando;
+    }
+
     /// O motor deste app saiu com certeza: o registro dele não serve mais.
     fn anotar_saida(&self) {
         if let Some(registro) = &self.inner.registro {
@@ -340,7 +353,10 @@ impl Rclone {
     /// daemon e nenhum em uso.
     async fn resolver_anteriores(&self) {
         if let Some(registro) = &self.inner.registro {
-            let ficaram = crate::motor_orfao::resolver(registro, &self.duvidas()).await;
+            let mut tentou = self.tentou_encerrar();
+            let ficaram =
+                crate::motor_orfao::resolver(registro, &self.duvidas(), &mut tentou).await;
+            self.anotar_tentativa(tentou);
             *self.inner.duvidas.lock().unwrap_or_else(|e| e.into_inner()) = ficaram;
             self.anotar_saida();
         }
@@ -365,7 +381,9 @@ impl Rclone {
         if antes.is_empty() {
             return Ok(());
         }
-        let ficaram = crate::motor_orfao::resolver_estes(antes.clone()).await;
+        let mut tentou = self.tentou_encerrar();
+        let ficaram = crate::motor_orfao::resolver_estes(antes.clone(), &mut tentou).await;
+        self.anotar_tentativa(tentou);
         let resultado = match ficaram.is_empty() {
             true => Ok(()),
             false => Err(crate::motor_orfao::erro_da_duvida()),
@@ -1229,6 +1247,33 @@ mod tests {
             }
             assert!(!bom.exists(), "sobrou o registro (sozinho: {sai_sozinho})");
         }
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    /// Um motor que resiste prende a trava por segundos, e as chamadas de todas as
+    /// pastas esperam: encerrar é tentado no máximo uma vez por minuto.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn encerrar_o_anterior_e_tentado_uma_vez_por_minuto() {
+        let raiz = std::env::temp_dir().join(format!("brisasync-minuto-{}", std::process::id()));
+        std::fs::create_dir_all(&raiz).unwrap();
+        let registro = raiz.join("motor.json");
+        let mut antigo = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        crate::motor_orfao::registrar(&registro, antigo.id(), Path::new("sleep"), &[]).unwrap();
+        let rclone = Rclone::com_registro(registro.clone());
+        *rclone.inner.duvidas.lock().unwrap() = crate::motor_orfao::anotados(&registro);
+        let ha = |segundos| std::time::Instant::now().checked_sub(Duration::from_secs(segundos));
+        *rclone.inner.tentou_encerrar.lock().unwrap() = ha(50);
+        assert!(rclone.sem_motor_anterior().await.is_err());
+        assert!(antigo.try_wait().unwrap().is_none(), "tentou antes da hora");
+        *rclone.inner.tentou_encerrar.lock().unwrap() = ha(61);
+        rclone.sem_motor_anterior().await.unwrap();
+        assert!(antigo.try_wait().unwrap().is_some());
+        // Vê sozinho, sem tentar nada, que o processo saiu.
+        assert!(!registro.exists());
         let _ = std::fs::remove_dir_all(&raiz);
     }
 
