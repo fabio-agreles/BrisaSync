@@ -450,6 +450,7 @@ pub async fn update_profile(
 
     // Grava sob a trava de admissão (ver `AppState::admissao`): uma rodada em
     // admissão termina de registrar a tarefa antes, e a parada abaixo a vê.
+    let mut lugar_antigo = String::new();
     let (updated, desativou, mudou) = state
         .editar_perfis(|nova| {
             // A sobreposição é conferida sob o lock que grava, contra a lista atual.
@@ -477,6 +478,7 @@ pub async fn update_profile(
                 })?;
 
             let estava_ativa = stored.enabled;
+            lugar_antigo = stored.local_path.clone();
             let paths_changed = aplicar_edicao(stored, profile, &remote_norm);
             let updated = stored.clone();
             let desativou = estava_ativa && !updated.enabled;
@@ -494,11 +496,21 @@ pub async fn update_profile(
             super::listas::esquecer_marca(&state.dir, &updated.id);
             super::memoria::esquecer(&state.dir, &updated.id);
         }
+        tirar_sinal_antigo(&state, &updated, &lugar_antigo).await;
         super::sincronia::avisar_parada_pendente(&state, falhas, Some(&updated.id)).await;
     }
 
     let _ = app.emit("sync://changed", ());
     Ok(updated)
+}
+
+/// A pasta do computador mudou de lugar: o sinal sai do antigo. Com uma devolução
+/// pendente é ela que o tira, no fim, porque ainda vai gravar lá.
+pub(super) async fn tirar_sinal_antigo(state: &AppState, atual: &Profile, antigo: &str) {
+    let pendentes = super::devolucao::pastas_com_devolucao(&state.dir);
+    if atual.local_path != antigo && !pendentes.contains(&atual.id) {
+        super::sinal::tirar_de(&atual.modo, antigo, &atual.id).await;
+    }
 }
 
 #[tauri::command]
@@ -515,6 +527,10 @@ pub async fn delete_profile(
 /// `delete_profile` sem o Tauri.
 pub(super) async fn remover_pasta(state: &AppState, id: &str) -> AppResult<()> {
     devolver_antes_de_remover(state, id).await?;
+    let removida = {
+        let perfis = state.profiles.lock().await;
+        perfis.iter().find(|perfil| perfil.id == id).cloned()
+    };
     state
         .editar_perfis(|nova| {
             nova.retain(|profile| profile.id != id);
@@ -526,6 +542,9 @@ pub(super) async fn remover_pasta(state: &AppState, id: &str) -> AppResult<()> {
     let falhas = stop_profile_jobs(state, id).await;
     // Uma rodada pode ter começado entre a devolução e a remoção.
     super::devolucao::devolver_ou_avisar(state, id).await;
+    if let Some(removida) = removida {
+        super::sinal::tirar_de(&removida.modo, &removida.local_path, id).await;
+    }
     super::descartar_guarda(&state.dir, id);
     super::listas::esquecer_marca(&state.dir, id);
     super::memoria::esquecer(&state.dir, id);

@@ -10,6 +10,7 @@ mod memoria;
 mod origem;
 mod perfis;
 mod previa;
+mod sinal;
 mod sincronia;
 mod system;
 

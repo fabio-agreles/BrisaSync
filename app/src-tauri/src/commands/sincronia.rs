@@ -166,9 +166,15 @@ fn pasta_local_tem_arquivo(dir: &Path, relativo: &str, filtro: &Filtro) -> bool 
 /// usuário, então uma pasta só com eles continua “vazia” para a trava de segurança.
 pub(super) fn e_lixo_do_sistema(nome: &str) -> bool {
     // Sem diferenciar maiúsculas: no Windows aparece `Desktop.ini`, `THUMBS.DB` etc.
-    [".DS_Store", "desktop.ini", "Thumbs.db", ".brisasync_check"]
-        .iter()
-        .any(|lixo| nome.eq_ignore_ascii_case(lixo))
+    [
+        ".DS_Store",
+        "desktop.ini",
+        "Thumbs.db",
+        ".brisasync_check",
+        super::sinal::NOME,
+    ]
+    .iter()
+    .any(|lixo| nome.eq_ignore_ascii_case(lixo))
         || nome.starts_with(".~")
         || nome.starts_with("~$")
 }
@@ -2332,7 +2338,11 @@ pub(super) async fn regras_de_filtro_com(
     profile: &Profile,
     ignorar: &[String],
 ) -> AppResult<Vec<String>> {
-    let mut filters: Vec<String> = ignorar.iter().map(|rule| format!("- {rule}")).collect();
+    let mut filters = Vec::new();
+    if profile.modo.e_backup() {
+        filters.extend(super::sinal::regras());
+    }
+    filters.extend(ignorar.iter().map(|rule| format!("- {rule}")));
     for folder in &profile.excluded_folders {
         let clean = folder.trim().trim_matches('/');
         if !clean.is_empty() {

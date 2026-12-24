@@ -33,7 +33,7 @@ use super::devolucao::{
 use super::espera::{self, Fim};
 use super::previa::{erro_do_motor, erro_motor_parou, parar_simulacao, Grupo, Previa};
 use super::sincronia::*;
-use super::{links, memoria, new_id, origem, perfis, provedor_da_conta, snapshot};
+use super::{links, memoria, new_id, origem, perfis, provedor_da_conta, sinal, snapshot};
 use crate::{
     error::{AppError, AppResult},
     filtro::Filtro,
@@ -50,9 +50,6 @@ use std::{
 
 /// A origem ficou vazia (disco desconectado?) e o destino não.
 pub(crate) const ORIGEM_VAZIA: &str = "origem_vazia";
-/// A pasta do computador que recebe o backup ficou vazia: pode ser um disco
-/// desmontado, e a rodada encheria o do sistema.
-pub(crate) const DESTINO_VAZIO: &str = "destino_vazio";
 
 /// Nomes guardados por rodada; o total é sempre o de todos.
 const LIMITE_DE_NOMES: usize = 80;
@@ -329,7 +326,10 @@ async fn regras_com_links(
         return Ok((filters.to_vec(), Vec::new()));
     }
     let links = links::procurar(&profile.local_path, filters).await?;
-    Ok((links::com_exclusoes(&links.todos, filters), links.avisar))
+    // O sinal de novo, em qualquer caixa que o disco tome pelo mesmo nome.
+    let mut fora = vec![sinal::NOME.to_string()];
+    fora.extend(links.todos);
+    Ok((links::com_exclusoes(&fora, filters), links.avisar))
 }
 
 /// Se a última rodada não leu a origem toda, procura quais pastas não abrem: o
@@ -516,7 +516,7 @@ async fn preparar(state: &AppState, id: &str, pedido: Pedido) -> AppResult<Pront
     state.rclone.sem_motor_anterior().await?;
     let preparo = async {
         validar_pasta_local_permitida(state, &profile.local_path).await?;
-        conferir_computador(&profile).await?;
+        conferir_computador(state, &profile, pedido).await?;
         conferir_sobreposicao(state, &profile).await?;
         let regras = state.settings.lock().await.ignore_rules.clone();
         let filters = regras_de_filtro_com(state, &profile, &regras).await?;
@@ -538,14 +538,19 @@ async fn preparar(state: &AppState, id: &str, pedido: Pedido) -> AppResult<Pront
     })
 }
 
-/// A pasta do computador existe? O backup nunca a cria: ela nasce no cadastro, e
-/// ausente quer dizer disco desconectado.
-async fn conferir_computador(profile: &Profile) -> AppResult<()> {
+/// A pasta do computador existe, e é ela? O backup nunca a cria: ela nasce no
+/// cadastro, e ausente (ou sem o `sinal`) quer dizer disco desconectado.
+async fn conferir_computador(state: &AppState, profile: &Profile, pedido: Pedido) -> AppResult<()> {
     let pasta = PathBuf::from(&profile.local_path);
     let conferir = fora_do_executor(move || pasta_local_disponivel(&pasta, true));
     tokio::time::timeout(PRAZO_DA_RECONFERENCIA, conferir)
         .await
-        .map_err(|_| erro_pasta_local_sem_resposta(&profile.local_path))??
+        .map_err(|_| erro_pasta_local_sem_resposta(&profile.local_path))???;
+    let posto_em = memoria::ler(&state.dir, &profile.id).sinal;
+    if sinal::esperado(profile, &posto_em) && !pedido.force_resync {
+        sinal::exigir(&profile.local_path, &profile.id).await?;
+    }
+    Ok(())
 }
 
 /// Sobreposição que só o provedor decide: `Docs` e `docs` são a mesma pasta no
@@ -564,10 +569,9 @@ async fn computador_vazio(profile: &Profile, filters: &[String]) -> AppResult<bo
 }
 
 /// Barra o que parece um disco desconectado: a origem que ficou vazia (nada
-/// sumiria no destino, mas a pasta diria "em dia") e a pasta do computador vazia
-/// num backup que já foi feito, que encheria o disco do sistema. Fazer mesmo assim
-/// (`Pedido::force_resync`) é escolha da pessoa, e a da origem vazia fica gravada
-/// na pasta. Devolve se a do computador está vazia.
+/// sumiria no destino, mas a pasta diria "em dia"). Fazer mesmo assim
+/// (`Pedido::force_resync`) é escolha da pessoa, e fica gravada na pasta. Devolve
+/// se a do computador está vazia. Para o destino há o `sinal`.
 async fn conferir_lados(
     state: &AppState,
     profile: &Profile,
@@ -593,9 +597,6 @@ async fn conferir_lados(
         };
         if ja_copiou && vazia && !local_vazio && !aceito {
             return Err(erro_origem_vazia(sobe));
-        }
-        if ja_copiou && !vazia && local_vazio && !insistir {
-            return Err(erro_destino_vazio(&profile.local_path));
         }
         vazia
     };
@@ -663,16 +664,6 @@ fn erro_origem_vazia(sobe: bool) -> AppError {
     AppError::com_codigo(ORIGEM_VAZIA, mensagem)
 }
 
-pub(super) fn erro_destino_vazio(pasta: &str) -> AppError {
-    AppError::com_codigo(
-        DESTINO_VAZIO,
-        crate::idioma::escolhe(
-            format!("a pasta {pasta}, que guarda o backup, está vazia (disco desconectado?). Nada foi baixado. Para baixar tudo de novo nela, confirme em Pastas."),
-            format!("the folder {pasta}, which holds the backup, is empty (disk unplugged?). Nothing was downloaded. To download everything into it again, confirm it in Folders."),
-        ),
-    )
-}
-
 /// A preparação ainda descreve a pasta?
 async fn corresponde(state: &AppState, id: &str, pronta: &Pronta) -> AppResult<bool> {
     let agora = perfil_sem_pausa(state, id).await?;
@@ -706,7 +697,7 @@ async fn disparar(
     } = pronta;
     // O preparo pode ter esperado muito na fila.
     let na_vez = async {
-        conferir_computador(&profile).await?;
+        conferir_computador(state, &profile, pedido).await?;
         match local_vazio {
             Some(antes) if !devolveu => {
                 let agora = tokio::time::timeout(
@@ -762,6 +753,18 @@ async fn disparar(
         profile.id.clone(),
         profile.modo == Modo::DaNuvem,
     );
+    if do_computador {
+        let (dados, id, raiz) = (dados.clone(), pasta.clone(), profile.local_path.clone());
+        let criado = fora_do_executor(move || {
+            sinal::criar(Path::new(&raiz), &id)?;
+            memoria::mudar(&dados, &id, |memoria| memoria.sinal = raiz);
+            std::io::Result::Ok(())
+        });
+        tokio::time::timeout(PRAZO_DA_RECONFERENCIA, criado)
+            .await
+            .map_err(|_| erro_pasta_local_sem_resposta(&profile.local_path))??
+            .map_err(|erro| sinal::erro_ao_criar(&profile.local_path, &erro))?;
+    }
     fora_do_executor(move || {
         if do_computador {
             // Sem onde guardar, nem começa. A da rodada nasce com o primeiro

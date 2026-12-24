@@ -24,6 +24,8 @@ pub(super) struct Memoria {
     /// abriram, até onde se sabe.
     pub parcial: bool,
     pub fechadas: Vec<String>,
+    /// A pasta do computador em que o arquivo-sinal foi posto (ver `sinal`).
+    pub sinal: String,
     /// A última rodada anotada, pela lixeira dela, e o aviso que ela deixou:
     /// `(texto, código)`.
     pub rodada: String,

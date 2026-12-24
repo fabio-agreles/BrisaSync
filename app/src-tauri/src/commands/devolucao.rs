@@ -4,10 +4,10 @@
 //! sem nenhum erro ou depois da devolução, que copia da lixeira da rodada o que
 //! falta no destino, sem passar por cima de nada (ver `backup`).
 
-use super::backup::{alguns_nomes, copiar_ate_o_fim, erro_destino_vazio, DESTINO_VAZIO};
+use super::backup::{alguns_nomes, copiar_ate_o_fim};
 use super::previa::{erro_motor_parou, parar_simulacao};
 use super::sincronia::*;
-use super::{links, memoria, tipo_na_nuvem};
+use super::{links, memoria, sinal, tipo_na_nuvem};
 use crate::{
     error::{AppError, AppResult},
     models::{Modo, Profile},
@@ -226,19 +226,12 @@ fn faltam_no_computador(marca: &Marca, ocupados: &[String]) -> std::io::Result<V
     Ok(faltam.map(|relativo| com_barras(&relativo)).collect())
 }
 
-/// Confere a pasta do computador antes de devolver a ela. Com a lixeira da rodada
-/// cheia e a pasta vazia, o mais provável é um disco desmontado.
-fn conferir_no_computador(marca: &Marca, insistir: bool) -> AppResult<ADevolver> {
+/// Confere a pasta do computador antes de devolver a ela.
+fn conferir_no_computador(marca: &Marca) -> AppResult<ADevolver> {
     let pasta = Path::new(&marca.computador);
     // Ausente, a cópia criaria a pasta no disco do sistema.
     pasta_local_disponivel(pasta, true)?;
     let arquivos = arquivos_em(Path::new(&marca.lixeira))?;
-    let vazia = std::fs::read_dir(pasta)?
-        .flatten()
-        .all(|entrada| e_lixo_do_sistema(&entrada.file_name().to_string_lossy()));
-    if vazia && !arquivos.is_empty() && !insistir {
-        return Err(erro_destino_vazio(&marca.computador));
-    }
     let tem = !arquivos.is_empty();
     let mut ocupados = Vec::new();
     for relativo in arquivos {
@@ -365,10 +358,20 @@ fn erro_nao_voltaram(faltam: &[String]) -> AppError {
     ))
 }
 
+/// Ausente, a mensagem é a da pasta que sumiu.
+async fn pasta_e_sinal(pasta: &str, id: &str) -> AppResult<()> {
+    let raiz = PathBuf::from(pasta);
+    let existe = fora_do_executor(move || pasta_local_disponivel(&raiz, true));
+    tokio::time::timeout(PRAZO_DA_RECONFERENCIA, existe)
+        .await
+        .map_err(|_| erro_pasta_local_sem_resposta(pasta))???;
+    sinal::exigir(pasta, id).await
+}
+
 /// Copia de volta ao destino o que a rodada da `marca` tirou e não repôs, e tira
 /// a marca, depois de conferir cada item. Só com a vez e a pasta reservada. Não usa os filtros da pasta (o que
 /// foi tirado passou por eles), não toca no que já está lá nem passa por links.
-/// `insistir` = a pessoa mandou seguir com a pasta do computador vazia.
+/// `insistir` = a pessoa mandou seguir sem o `sinal` na pasta do computador.
 async fn devolver<F, Fut>(
     state: &AppState,
     id: &str,
@@ -402,8 +405,18 @@ where
         };
         (a_devolver, Vec::new())
     } else {
-        let da_marca = marca.clone();
-        let no_disco = fora_do_executor(move || conferir_no_computador(&da_marca, insistir));
+        let (da_marca, dona) = (marca.clone(), id.to_string());
+        if !insistir {
+            // Outra pasta no lugar dela: o disco certo segue sem as versões.
+            pasta_e_sinal(&marca.computador, id).await?;
+        }
+        let no_disco = fora_do_executor(move || {
+            let a_devolver = conferir_no_computador(&da_marca)?;
+            let raiz = Path::new(&da_marca.computador);
+            sinal::criar(raiz, &dona)
+                .map_err(|e| sinal::erro_ao_criar(&da_marca.computador, &e))?;
+            AppResult::Ok(a_devolver)
+        });
         let a_devolver = tokio::time::timeout(PRAZO_DA_RECONFERENCIA, no_disco)
             .await
             .map_err(|_| erro_pasta_local_sem_resposta(&marca.computador))???;
@@ -461,6 +474,15 @@ where
         avisar_dos_ocupados(state, id, marca, &a_devolver.ocupados).await;
     }
     tirar_marca(&state.dir, id, &marca.lixeira);
+    // A pasta já foi para outro lugar: no antigo não há mais o que esperar.
+    let mudou = {
+        let perfis = state.profiles.lock().await;
+        let perfil = perfis.iter().find(|perfil| perfil.id == id);
+        perfil.is_some_and(|perfil| perfil.local_path != marca.computador)
+    };
+    if mudou {
+        sinal::tirar_de(&marca.modo, &marca.computador, id).await;
+    }
     Ok(())
 }
 
@@ -563,7 +585,7 @@ where
         tirar_marca(&state.dir, id, &marca.lixeira);
         return Ok(true);
     }
-    if erro.code.as_deref() == Some(DESTINO_VAZIO) {
+    if erro.code.as_deref() == Some(sinal::DESTINO_TROCADO) {
         return Err(erro);
     }
     let destino = marca.destino();

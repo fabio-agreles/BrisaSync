@@ -2,14 +2,14 @@
 //! nada some nem é trocado no destino sem estar na lixeira ou voltar dela, e
 //! nada é escrito na origem.
 
-use super::backup::{DESTINO_VAZIO, ORIGEM_VAZIA};
+use super::backup::ORIGEM_VAZIA;
 use super::devolucao::{
     devolver_em_segundo_plano, devolver_ou_avisar, gravar_marca, ler_marca, Marca,
 };
 use super::files::{
     esvaziar_lixeira_da_nuvem, esvaziar_lixeira_local, separar_lixeira_local, varrer_lixeira,
 };
-use super::perfis::remover_pasta;
+use super::perfis::{aplicar_edicao, remover_pasta, tirar_sinal_antigo};
 use super::previa::prever;
 use super::sincronia::*;
 use super::teste_bisync::{
@@ -27,6 +27,7 @@ use std::time::{Duration, SystemTime};
 
 const MODOS: [Modo; 2] = [Modo::ParaNuvem, Modo::DaNuvem];
 const MB: usize = 1 << 20;
+const SINAL: &str = ".brisasync-backup";
 
 struct Cena {
     raiz: PathBuf,
@@ -41,9 +42,11 @@ struct Cena {
 /// Conteúdo de cada arquivo, pelo caminho relativo.
 type Arvore = BTreeMap<String, Vec<u8>>;
 
+/// Sem o arquivo-sinal do app.
 fn arvore(dir: &Path) -> Arvore {
     walk(dir)
         .into_iter()
+        .filter(|p| *p != dir.join(SINAL))
         .map(|p| {
             let rel = p.strip_prefix(dir).unwrap_or(&p).to_string_lossy();
             (rel.replace('\\', "/"), fs::read(dir.join(&p)).unwrap())
@@ -1297,13 +1300,14 @@ async fn devolucao_nao_vai_para_o_ponto_de_montagem_vazio() {
     stop_profile_jobs(&c.state, "p").await;
     let disco = c.raiz.join("disco");
     fs::rename(&c.local, &disco).unwrap();
-    fs::create_dir(&c.local).unwrap();
+    escrever(&c.local, "sobra.txt", "do ponto de montagem");
     devolver_em_segundo_plano(&c.state).await;
+    assert_eq!(c.erro().await.1.as_deref(), Some("destino_trocado"));
     let erro = c.rodar().await.unwrap_err();
-    assert_eq!(erro.code.as_deref(), Some(DESTINO_VAZIO), "{erro}");
-    assert!(c.tem_marca() && walk(&c.local).is_empty());
+    assert_eq!(erro.code.as_deref(), Some("destino_trocado"), "{erro}");
+    assert!(c.tem_marca() && walk(&c.local).len() == 1);
     // O disco voltou.
-    fs::remove_dir(&c.local).unwrap();
+    fs::remove_dir_all(&c.local).unwrap();
     fs::rename(&disco, &c.local).unwrap();
     c.rodar().await.unwrap();
     assert!(!c.tem_marca());
@@ -1321,6 +1325,7 @@ async fn devolucao_nao_vai_para_o_ponto_de_montagem_vazio() {
     start_profile(&c.state, "p", true).await.unwrap();
     c.concluir().await;
     assert!(!c.tem_marca());
+    assert_eq!(fs::read(c.local.join(SINAL)).unwrap(), b"p");
     assert_eq!(arvore(&c.local), arvore(&c.nuvem));
     c.encerrar().await;
 }
@@ -1707,6 +1712,9 @@ async fn devolucao_so_termina_com_cada_item_no_lugar_ou_avisado() {
             escrever_em(&guardados, nome, format!("antiga {nome}").as_bytes(), 90);
         }
         escrever_em(c.destino(), "Aula：1/dentro", b"da pessoa", 5);
+        if *modo == Modo::DaNuvem {
+            escrever(&c.local, SINAL, "p");
+        }
         let marca = Marca {
             modo: modo.clone(),
             nuvem: perfil.remote(),
@@ -1859,6 +1867,128 @@ async fn pasta_da_origem_que_nao_abre_nao_fica_em_dia() {
         assert_eq!(arvore(&c.nuvem), arvore(&c.local));
         c.encerrar().await;
     }
+}
+
+/// Quem diz que a pasta do computador é a do backup é o arquivo-sinal: outra no
+/// lugar não recebe nada, vazia ou não, e apagar o conteúdo dela é da pessoa.
+#[tokio::test]
+async fn so_grava_na_pasta_que_tem_o_sinal() {
+    let Some(c) = Cena::nova("sinal", &Modo::DaNuvem).await else {
+        return;
+    };
+    let sinal = c.local.join(SINAL);
+    escrever_em(&c.nuvem, "a.txt", b"a", 50);
+    // A nuvem tem um arquivo com o nome dele, e uma pasta mais fundo também pode.
+    escrever_em(&c.nuvem, SINAL, b"da pessoa", 50);
+    escrever_em(&c.nuvem, "s/.brisasync-backup", b"comum", 50);
+    let previa = prever(&c.state, "p").await.unwrap();
+    assert_eq!(previa.baixar.quantos, 2, "{:?}", previa.baixar.nomes);
+    assert!(!sinal.exists(), "a prévia não grava nada");
+    let origem = arvore(&c.nuvem);
+    c.rodar().await.unwrap();
+    assert_eq!(fs::read(&sinal).unwrap(), b"p");
+    assert_eq!(arvore(&c.local).len(), 2);
+
+    // Apagar tudo menos ele não é disco desconectado: baixa de novo.
+    fs::remove_file(c.local.join("a.txt")).unwrap();
+    fs::remove_dir_all(c.local.join("s")).unwrap();
+    c.rodar().await.unwrap();
+    assert_eq!(arvore(&c.local).len(), 2);
+    assert_eq!(c.erro().await, (None, None));
+
+    // Outra pasta no lugar.
+    let disco = c.raiz.join("disco");
+    fs::rename(&c.local, &disco).unwrap();
+    let trocas: [&dyn Fn(); 4] = [
+        &|| fs::create_dir(&c.local).unwrap(),
+        &|| escrever(&c.local, "sobra.txt", "x"),
+        &|| escrever(&c.local, SINAL, "outra-pasta"),
+        &|| fs::create_dir_all(c.local.join(SINAL)).unwrap(),
+    ];
+    for (i, trocar) in trocas.iter().enumerate() {
+        let _ = fs::remove_dir_all(&c.local);
+        trocar();
+        let antes = walk(&c.local);
+        for _ in 0..2 {
+            automatica(&c.state).await;
+            assert_eq!(c.erro().await.1.as_deref(), Some("destino_trocado"), "{i}");
+        }
+        let erro = prever(&c.state, "p").await.err().unwrap();
+        assert_eq!(erro.code.as_deref(), Some("destino_trocado"));
+        assert_eq!(walk(&c.local), antes, "gravou na pasta {i}");
+    }
+    let atividade = c.state.activity.lock().await.clone();
+    let avisos = atividade.iter().filter(|a| a.kind == "error").count();
+    assert_eq!(avisos, 1, "{atividade:?}");
+
+    // "Mesmo assim" adota a pasta, e as seguintes seguem sozinhas.
+    fs::remove_dir_all(&c.local).unwrap();
+    escrever(&c.local, "sobra.txt", "x");
+    start_profile(&c.state, "p", true).await.unwrap();
+    c.concluir().await;
+    assert_eq!(fs::read(&sinal).unwrap(), b"p");
+    assert_eq!(arvore(&c.local).len(), 3);
+    automatica(&c.state).await;
+    assert_eq!(c.erro().await, (None, None));
+    assert_eq!(arvore(&c.nuvem), origem);
+
+    remover_pasta(&c.state, "p").await.unwrap();
+    assert!(!sinal.exists() && c.local.join("a.txt").exists());
+    c.encerrar().await;
+}
+
+/// Trocada a pasta do computador, o sinal sai da antiga, mas só depois da
+/// devolução que ainda vai gravar nela.
+#[tokio::test]
+async fn sinal_sai_do_lugar_antigo_depois_da_devolucao() {
+    for pendente in [false, true] {
+        let Some(c) = Cena::nova("mudalugar", &Modo::DaNuvem).await else {
+            return;
+        };
+        let antes = doze_mudados(&c).await;
+        if pendente {
+            c.comecar_devagar().await;
+            stop_profile_jobs(&c.state, "p").await;
+        } else {
+            c.rodar().await.unwrap();
+        }
+        let sinal = c.local.join(SINAL);
+        let nova = c.raiz.join("nova");
+        fs::create_dir(&nova).unwrap();
+        let atual = {
+            let mut perfis = c.state.profiles.lock().await;
+            let mut editada = perfis[0].clone();
+            editada.local_path = nova.to_string_lossy().into();
+            let remoto = editada.remote_path.clone();
+            assert!(aplicar_edicao(&mut perfis[0], editada, &remoto));
+            perfis[0].clone()
+        };
+        super::memoria::esquecer(&c.state.dir, "p");
+        tirar_sinal_antigo(&c.state, &atual, &c.local.to_string_lossy()).await;
+        assert_eq!(sinal.exists(), pendente);
+        c.rodar().await.unwrap();
+        assert_eq!(c.erro().await, (None, None));
+        assert!(!sinal.exists() && !c.tem_marca());
+        conferir_volta(&c, &antes);
+        assert_eq!(arvore(&nova), arvore(&c.nuvem));
+        assert_eq!(fs::read(nova.join(SINAL)).unwrap(), b"p");
+        c.encerrar().await;
+    }
+}
+
+/// O sinal que sobrou numa pasta que agora é origem também não vai para a nuvem.
+#[tokio::test]
+async fn sinal_nao_sobe() {
+    let Some(c) = Cena::nova("sobesinal", &Modo::ParaNuvem).await else {
+        return;
+    };
+    escrever_em(&c.local, SINAL, b"antiga", 50);
+    escrever_em(&c.local, "a.txt", b"a", 50);
+    assert_eq!(prever(&c.state, "p").await.unwrap().enviar.quantos, 1);
+    c.rodar().await.unwrap();
+    assert_eq!(walk(&c.nuvem), [c.nuvem.join("a.txt")]);
+    assert_eq!(fs::read(c.local.join(SINAL)).unwrap(), b"antiga");
+    c.encerrar().await;
 }
 
 /// Uma rodada automática, com o que o agendador faz quando ela não começa.
