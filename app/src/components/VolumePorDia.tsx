@@ -1,4 +1,4 @@
-import { useState, type CSSProperties } from "react";
+import { useState, type CSSProperties, type KeyboardEvent } from "react";
 import { formatBytes } from "../lib/format";
 import { locale, useT } from "../lib/i18n";
 import type { DiaDeVolume } from "../lib/types";
@@ -6,8 +6,9 @@ import { dataDoDia, resumirVolume } from "../lib/volume";
 
 const PERIODOS = [7, 30];
 
-/// Quantos dados o app copiou em cada dia. As barras são só para os olhos: a
-/// tabela, invisível, diz o mesmo a quem usa leitor de tela.
+/// Quantos dados o app copiou em cada dia. O valor de um dia se lê escolhendo-o com
+/// as setas ou o toque, ou passando o mouse; a tabela, invisível, diz tudo de uma vez
+/// a quem usa leitor de tela.
 export function VolumePorDia({
   historico,
   hoje = new Date(),
@@ -17,12 +18,34 @@ export function VolumePorDia({
 }) {
   const t = useT();
   const [periodo, setPeriodo] = useState(PERIODOS[0]);
+  // Quantos dias atrás; o do mouse vale enquanto ele está sobre a barra.
+  const [escolhido, setEscolhido] = useState(0);
+  const [apontado, setApontado] = useState<number | null>(null);
   const { dias, total, contas, maior } = resumirVolume(historico, periodo, hoje);
   const numero = (n: number) => n.toLocaleString(locale());
   const data = (dia: string, opcoes: Intl.DateTimeFormatOptions) =>
     dataDoDia(dia).toLocaleDateString(locale(), opcoes);
   const curta = (dia: string) => data(dia, { day: "2-digit", month: "2-digit" });
+  const porExtenso = (dia: string) => data(dia, { day: "numeric", month: "long" });
   const titulo = t("Dados copiados por dia");
+  const ultimo = periodo - 1;
+  const lido = dias[ultimo - (apontado ?? escolhido)];
+  const naSelecao = dias[ultimo - escolhido];
+
+  const aoTeclar = (evento: KeyboardEvent) => {
+    const novo = {
+      ArrowLeft: escolhido + 1,
+      ArrowDown: escolhido + 1,
+      ArrowRight: escolhido - 1,
+      ArrowUp: escolhido - 1,
+      Home: ultimo,
+      End: 0,
+    }[evento.key];
+    if (novo === undefined) return;
+    evento.preventDefault();
+    setApontado(null);
+    setEscolhido(Math.min(ultimo, Math.max(0, novo)));
+  };
 
   return (
     <section className="card volume" aria-label={titulo}>
@@ -35,7 +58,10 @@ export function VolumePorDia({
                 key={n}
                 className={`chip ${periodo === n ? "active" : ""}`}
                 aria-pressed={periodo === n}
-                onClick={() => setPeriodo(n)}
+                onClick={() => {
+                  setPeriodo(n);
+                  setEscolhido(0);
+                }}
               >
                 {t("{n} dias", { n })}
               </button>
@@ -45,7 +71,7 @@ export function VolumePorDia({
       <div className="card-body">
         {historico.length === 0 ? (
           <p className="muted volume-vazio">
-            {t("Nada copiado ainda. Os números aparecem depois da primeira cópia.")}
+            {t("A contagem começa nesta versão do BrisaSync. Os números aparecem depois da próxima cópia.")}
           </p>
         ) : (
           <>
@@ -63,12 +89,27 @@ export function VolumePorDia({
                 <dd>{numero(total.recebidos)}</dd>
               </div>
             </dl>
-            <div className="volume-barras" aria-hidden="true">
-              {dias.map((dia) => (
+            <p className="volume-leitura" aria-hidden="true">
+              {curta(lido.dia)}: {formatBytes(lido.bytes)}
+            </p>
+            <div
+              className="volume-barras"
+              role="slider"
+              tabIndex={0}
+              aria-label={t("Dia")}
+              aria-valuemin={1}
+              aria-valuemax={periodo}
+              aria-valuenow={periodo - escolhido}
+              aria-valuetext={`${porExtenso(naSelecao.dia)}: ${formatBytes(naSelecao.bytes)}`}
+              onKeyDown={aoTeclar}
+              onMouseLeave={() => setApontado(null)}
+            >
+              {dias.map((dia, n) => (
                 <div
-                  className="volume-dia"
+                  className={`volume-dia ${dia === lido ? "lido" : ""}`}
                   key={dia.dia}
-                  data-dica={`${curta(dia.dia)} · ${formatBytes(dia.bytes)}`}
+                  onClick={() => setEscolhido(ultimo - n)}
+                  onMouseEnter={() => setApontado(ultimo - n)}
                 >
                   <span
                     className={dia.bytes > 0 ? "tem" : undefined}
@@ -101,7 +142,7 @@ export function VolumePorDia({
                 <tbody>
                   {dias.map((dia) => (
                     <tr key={dia.dia}>
-                      <th scope="row">{data(dia.dia, { day: "numeric", month: "long" })}</th>
+                      <th scope="row">{porExtenso(dia.dia)}</th>
                       <td>{formatBytes(dia.bytes)}</td>
                       <td>{numero(dia.enviados)}</td>
                       <td>{numero(dia.recebidos)}</td>

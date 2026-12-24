@@ -322,8 +322,8 @@ const EN: Record<string, string> = {
   "Atividade recente": "Recent activity",
   "Dados copiados por dia": "Data copied per day",
   "Dados copiados nos últimos {n} dias": "Data copied in the last {n} days",
-  "Nada copiado ainda. Os números aparecem depois da primeira cópia.":
-    "Nothing copied yet. The numbers appear after the first copy.",
+  "A contagem começa nesta versão do BrisaSync. Os números aparecem depois da próxima cópia.":
+    "Counting starts with this version of BrisaSync. The numbers appear after the next copy.",
   "Soma sincronização, backup e cópias pela aba Arquivos, mesmo as interrompidas.":
     "Adds up syncing, backup and copies from the Files tab, even interrupted ones.",
   "Arquivos enviados": "Files sent",

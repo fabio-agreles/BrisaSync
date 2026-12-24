@@ -81,8 +81,38 @@ describe("cartão de dados por dia", () => {
     expect(linhas[6]).toHaveTextContent("24 de dezembro1,0 MB1.2342");
     expect(linhas[0]).toHaveTextContent("18 de dezembro0 B00");
     const barras = container.querySelector(".volume-barras");
-    expect(barras).toHaveAttribute("aria-hidden", "true");
     expect(barras?.querySelectorAll(".tem")).toHaveLength(1);
+  });
+
+  it("o valor de cada dia aparece pelo teclado, pelo toque e pelo mouse", () => {
+    const { container } = render(<VolumePorDia historico={historico} hoje={HOJE} />);
+    const leitura = () => container.querySelector(".volume-leitura")?.textContent;
+    const grafico = screen.getByRole("slider", { name: "Dia" });
+    expect(grafico).toHaveAttribute("tabindex", "0");
+    expect(leitura()).toBe("24/12: 1,0 MB");
+    expect(grafico).toHaveAttribute("aria-valuetext", "24 de dezembro: 1,0 MB");
+    fireEvent.keyDown(grafico, { key: "ArrowRight" });
+    expect(leitura()).toBe("24/12: 1,0 MB");
+    fireEvent.keyDown(grafico, { key: "ArrowLeft" });
+    expect(leitura()).toBe("23/12: 0 B");
+    expect(grafico).toHaveAttribute("aria-valuenow", "6");
+    fireEvent.keyDown(grafico, { key: "Home" });
+    expect(leitura()).toBe("18/12: 0 B");
+    fireEvent.keyDown(grafico, { key: "End" });
+    expect(leitura()).toBe("24/12: 1,0 MB");
+
+    // Trocar o período volta para hoje; tocar numa barra a escolhe.
+    fireEvent.keyDown(grafico, { key: "Home" });
+    fireEvent.click(screen.getByRole("button", { name: "30 dias" }));
+    expect(leitura()).toBe("24/12: 1,0 MB");
+    const barras = container.querySelectorAll(".volume-dia");
+    fireEvent.click(barras[6]);
+    expect(leitura()).toBe("01/12: 3,0 MB");
+    // O mouse só espia: ao sair, volta o escolhido.
+    fireEvent.mouseEnter(barras[29]);
+    expect(leitura()).toBe("24/12: 1,0 MB");
+    fireEvent.mouseLeave(container.querySelector(".volume-barras")!);
+    expect(leitura()).toBe("01/12: 3,0 MB");
   });
 
   it("separa as contas só quando há mais de uma, mesmo já removida", () => {
@@ -96,7 +126,10 @@ describe("cartão de dados por dia", () => {
 
   it("sem histórico explica, sem gráfico nem escolha de período", () => {
     render(<VolumePorDia historico={[]} hoje={HOJE} />);
-    expect(screen.getByText(/Nada copiado ainda/)).toBeInTheDocument();
+    // Quem veio da versão anterior já copiou muita coisa.
+    expect(screen.getByText(/A contagem começa nesta versão/)).toBeInTheDocument();
+    expect(screen.queryByText(/Nada copiado/)).toBeNull();
+    expect(screen.queryByRole("slider")).toBeNull();
     expect(screen.queryByRole("table")).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
   });

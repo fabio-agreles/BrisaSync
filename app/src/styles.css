@@ -828,6 +828,18 @@ a {
   font-weight: 650;
 }
 
+.volume-leitura {
+  margin-bottom: 6px;
+  font-size: var(--fs-md);
+  color: var(--text-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.volume-barras:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
 .volume-barras {
   display: flex;
   height: 96px;
@@ -835,7 +847,6 @@ a {
 }
 
 .volume-dia {
-  position: relative;
   flex: 1;
   display: flex;
   align-items: flex-end;
@@ -843,8 +854,8 @@ a {
   padding: 0 1px;
 }
 
-.volume-dia:hover {
-  background: var(--surface-2);
+.volume-dia.lido {
+  background: var(--surface-3);
 }
 
 .volume-dia > span {
@@ -858,35 +869,6 @@ a {
 /* Pouco perto de um dia de pico ainda é diferente de nada. */
 .volume-dia > span.tem {
   min-height: 2px;
-}
-
-.volume-dia:hover::after {
-  content: attr(data-dica);
-  position: absolute;
-  bottom: calc(100% + 4px);
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 2;
-  padding: 4px 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-code);
-  background: var(--surface);
-  box-shadow: var(--shadow);
-  color: var(--text);
-  font-size: var(--fs-sm);
-  white-space: nowrap;
-  pointer-events: none;
-}
-
-.volume-dia:first-child:hover::after {
-  left: 0;
-  transform: none;
-}
-
-.volume-dia:last-child:hover::after {
-  left: auto;
-  right: 0;
-  transform: none;
 }
 
 .volume-datas {
