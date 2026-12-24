@@ -2,12 +2,13 @@ import { useEffect, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { Icon } from "./Icons";
 import { Modal } from "./Modal";
+import { EscolhaDoModo } from "./ModoDaPasta";
 import { type ToastKind } from "./Toasts";
 import { api, errorMessage, isDesktop } from "../lib/bridge";
 import { causaDoErro } from "../lib/erros";
 import { locale, useT } from "../lib/i18n";
 import { parentPath } from "../lib/format";
-import type { Account, RemoteEntry } from "../lib/types";
+import type { Account, Modo, NewProfile, RemoteEntry } from "../lib/types";
 
 export function AddFolderModal({
   accounts,
@@ -21,7 +22,7 @@ export function AddFolderModal({
   onClose: () => void;
   /** `verAntes`: adiciona desativada e abre a prévia, em vez de sincronizar. */
   onCreate: (
-    input: { account: string; remotePath: string; localPath: string },
+    input: Omit<NewProfile, "enabled">,
     verAntes: boolean,
   ) => Promise<void>;
   notify: (message: string, kind?: ToastKind) => void;
@@ -33,6 +34,7 @@ export function AddFolderModal({
   const [account, setAccount] = useState(inicial);
   const [remotePath, setRemotePath] = useState("");
   const [localPath, setLocalPath] = useState("");
+  const [modo, setModo] = useState<Modo>("doisSentidos");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -112,6 +114,7 @@ export function AddFolderModal({
           account,
           remotePath: remotePath.trim().replace(/^\/+|\/+$/g, ""),
           localPath: localPath.trim(),
+          modo,
         },
         verAntes,
       );
@@ -141,6 +144,8 @@ export function AddFolderModal({
         </>
       }
     >
+      <EscolhaDoModo modo={modo} onChange={setModo} disabled={busy} />
+
       <div className="field">
         <label htmlFor="folder-account">{t("Conta")}</label>
         <select

@@ -6,6 +6,11 @@
 /// reconhecida pelo texto, inclusive pelas frases amigáveis que o backend já
 /// escrevia (PT e EN). O texto bruto continua no tooltip.
 
+import { errorCode, errorMessage } from "./bridge";
+import { t } from "./i18n";
+import { eDoisSentidos } from "./modoDaPasta";
+import type { Profile } from "./types";
+
 export type IdCausa =
   | "autorizacao"
   | "onedrive_protegido"
@@ -17,7 +22,10 @@ export type IdCausa =
   | "espaco"
   | "limite"
   | "permissao"
-  | "pasta_ausente";
+  | "pasta_ausente"
+  | "origem_vazia"
+  | "destino_vazio"
+  | "devolucao_pendente";
 
 export type CausaDoErro = {
   id: IdCausa;
@@ -31,6 +39,8 @@ export type CausaDoErro = {
   pedeResync: boolean;
   /** `true` quando o conserto é na conta (a tela oferece ir até Contas). */
   naConta?: boolean;
+  /** Há a saída de fazer o backup mesmo assim: chave do texto que diz o que acontece. */
+  insistir?: string;
 };
 
 const CAUSAS: Record<IdCausa, Omit<CausaDoErro, "id">> = {
@@ -93,11 +103,48 @@ const CAUSAS: Record<IdCausa, Omit<CausaDoErro, "id">> = {
     acao: "A pasta pode ter sido apagada ou renomeada. Remova o par e adicione de novo.",
     pedeResync: false,
   },
+  origem_vazia: {
+    titulo: "Pasta de origem vazia",
+    acao: "O backup não foi alterado. Confira a pasta (se for um disco externo, conecte-o) e tente de novo.",
+    pedeResync: false,
+    insistir:
+      "Se ela está vazia de propósito, pode continuar: nada é apagado do backup. Este aviso volta enquanto a pasta estiver vazia.",
+  },
+  destino_vazio: {
+    titulo: "Pasta do backup vazia",
+    acao: "Nada foi baixado. Se for um disco externo, conecte-o e tente de novo.",
+    pedeResync: false,
+    insistir: "Se é esta mesmo a pasta, pode continuar: o BrisaSync baixa tudo de novo da nuvem.",
+  },
+  devolucao_pendente: {
+    titulo: "O backup parou no meio",
+    acao: "Algumas versões ainda estão na lixeira e voltam antes do próximo backup. Confira a internet e tente de novo. Se continuar, remova a pasta e adicione de novo.",
+    pedeResync: false,
+  },
 };
 
 /// Reconhecimento pelo texto, na ordem de precedência do backend. Cobre o texto
 /// bruto do rclone e as frases amigáveis (PT e EN) de `friendly_error`.
 const POR_TEXTO: { id: IdCausa; agulhas: string[] }[] = [
+  // As do backup primeiro: o texto delas traz caminhos e o erro que as causou.
+  // A pasta guarda só o texto quando a rodada nem começou.
+  {
+    id: "origem_vazia",
+    agulhas: ["se o vazio for intencional, escolha", "if the empty folder is intentional, choose"],
+  },
+  {
+    id: "destino_vazio",
+    agulhas: ["que guarda o backup, está vazia", "which holds the backup, is empty"],
+  },
+  {
+    id: "devolucao_pendente",
+    agulhas: [
+      "algumas versões ainda não voltaram para",
+      "some versions are not back in",
+      "a última cópia desta pasta não terminou",
+      "this folder's last copy did not finish",
+    ],
+  },
   {
     id: "autorizacao",
     agulhas: [
@@ -175,4 +222,22 @@ export function causaDoErro(texto: string, codigo?: string | null): CausaDoErro 
   const baixo = texto.toLowerCase();
   const regra = POR_TEXTO.find((item) => item.agulhas.some((agulha) => baixo.includes(agulha)));
   return regra ? montar(regra.id) : null;
+}
+
+/// A causa do erro gravado na pasta. Num backup, o texto pode trazer um nome de
+/// arquivo que imita um erro do outro motor: ressincronizar e trava não valem.
+export function causaDaPasta(profile: Profile): CausaDoErro | null {
+  if (!profile.lastError) return null;
+  const causa = causaDoErro(profile.lastError, profile.lastErrorCode);
+  const doOutroMotor = causa?.id === "ressincronizar" || causa?.id === "trava";
+  return doOutroMotor && !eDoisSentidos(profile) ? null : causa;
+}
+
+/// O texto de um pedido recusado, para os avisos. O do backend manda escolher
+/// "Ressincronizar" onde a pasta de backup oferece outro botão.
+export function mensagemDoErro(cause: unknown): string {
+  const texto = errorMessage(cause);
+  const causa = causaDoErro(texto, errorCode(cause));
+  if (!causa?.insistir) return texto;
+  return `${t(causa.titulo)}. ${t(causa.acao)} ${t("Para decidir, abra Pastas.")}`;
 }

@@ -142,7 +142,7 @@ export function Conflicts({
             <h3>{loading ? t("Verificando…") : t("Nenhum conflito")}</h3>
             <p>
               {t(
-                "Quando o mesmo arquivo muda dos dois lados, o BrisaSync avisa aqui em vez de escolher sozinho.",
+                "Quando o mesmo arquivo muda dos dois lados, o BrisaSync avisa aqui em vez de escolher sozinho. Pastas de backup não têm conflitos.",
               )}
             </p>
             {!loading ? (

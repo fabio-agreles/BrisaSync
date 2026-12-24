@@ -1,3 +1,4 @@
+import { eBackup, eDoisSentidos } from "./modoDaPasta";
 import type { Profile, Snapshot } from "./types";
 
 /**
@@ -15,7 +16,7 @@ import type { Profile, Snapshot } from "./types";
  *   `snapshot.queuedProfiles`); as pastas sincronizam uma de cada vez.
  * - `primeira`: nunca sincronizou e ainda não está rodando.
  * - `ressincronizar`: já sincronizou e precisa de uma ressincronização de fato
- *   (pastas excluídas mudaram, o rclone pediu etc.).
+ *   (pastas excluídas mudaram, o rclone pediu etc.). Só em dois sentidos.
  */
 export type EstadoDaPasta =
   | "sincronizando"
@@ -35,6 +36,8 @@ export function estadoDaPasta(
   if (profile.enabled && naFila?.includes(profile.id)) return "naFila";
   if (profile.lastError) return "erro";
   if (!profile.enabled) return "desativada";
+  // O backup não nasce com `resyncNeeded`: a primeira vez é a que falta em `lastSync`.
+  if (eBackup(profile)) return profile.lastSync == null ? "primeira" : "emDia";
   if (profile.resyncNeeded) return profile.lastSync == null ? "primeira" : "ressincronizar";
   return "emDia";
 }
@@ -62,7 +65,20 @@ export function dicaDaFila(
  * a tela leva ao diálogo de confirmação. É `Profile::espera_ressincronizar`.
  */
 export function esperaRessincronizar(profile: Profile): boolean {
-  return profile.resyncNeeded && profile.lastErrorCode === "ressincronizar";
+  return (
+    eDoisSentidos(profile) && profile.resyncNeeded && profile.lastErrorCode === "ressincronizar"
+  );
+}
+
+/** A pasta parou na trava de exclusões ou de mudanças em massa, que só existe
+ *  em dois sentidos: o backup não apaga nada. */
+export function barrada(profile: Profile): boolean {
+  return eDoisSentidos(profile) && profile.deletesBlocked === true;
+}
+
+/** Uma rodada comum seria recusada até a pessoa escolher no aviso da pasta. */
+export function esperaDecisao(profile: Profile): boolean {
+  return barrada(profile) || esperaRessincronizar(profile);
 }
 
 /**
@@ -72,7 +88,7 @@ export function esperaRessincronizar(profile: Profile): boolean {
  * ressincronizar), mas o texto não pode falar em exclusões.
  */
 export function barradaPorTodasAsMudancas(profile: Profile): boolean {
-  return profile.deletesBlocked === true && profile.lastErrorCode === "todos_mudaram";
+  return barrada(profile) && profile.lastErrorCode === "todos_mudaram";
 }
 
 /**

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Icon, type IconName } from "./Icons";
 
@@ -43,6 +43,14 @@ export function MenuAcoes({
     setAberto(false);
     if (devolverFoco) gatilho.current?.focus();
   };
+
+  // Nas últimas linhas da tela, o menu sobe o bastante para caber inteiro: rolar o
+  // fecharia, e os itens de baixo ficariam fora de alcance.
+  useLayoutEffect(() => {
+    if (!aberto || !menu.current) return;
+    const teto = Math.max(8, window.innerHeight - menu.current.offsetHeight - 8);
+    setPosicao((atual) => (atual.top > teto ? { ...atual, top: teto } : atual));
+  }, [aberto]);
 
   // Ao abrir, o foco vai para o primeiro item.
   useEffect(() => {

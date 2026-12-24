@@ -14,6 +14,7 @@ Sincronização bidirecional entre pastas do seu computador e **Google Drive**, 
 ## Destaques
 
 - **Sincronização de verdade nos dois sentidos**: alterações no computador e na nuvem descem e sobem sozinhas.
+- **Backup em um só sentido, por pasta**: copie só do computador para a nuvem ou só da nuvem para o computador. O que você apaga na origem continua na cópia.
 - **Quatro provedores** no mesmo lugar: Google Drive, OneDrive, Dropbox e Nextcloud, com opção de usar credenciais próprias do Google ou do Dropbox.
 - **Detecção rápida na nuvem**: consulta leve às APIs de alterações do Google Drive, OneDrive e Dropbox a cada 30 segundos (e à raiz da conta no Nextcloud). Só a pasta que contém a mudança roda.
 - **Seguro por padrão**:

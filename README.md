@@ -14,6 +14,7 @@ Two-way sync between folders on your computer and **Google Drive**, **OneDrive**
 ## Highlights
 
 - **Real two-way sync**: changes made locally and in the cloud travel both ways automatically, not a one-way mirror.
+- **One-way backup, per folder**: copy only from the computer to the cloud, or only from the cloud to the computer. What you delete at the source stays in the copy.
 - **Four cloud providers** in one place: Google Drive, OneDrive, Dropbox, and Nextcloud, with the option to use your own Google or Dropbox app credentials.
 - **Fast cloud change detection**: light polling of the Google Drive, OneDrive, and Dropbox change APIs every 30 seconds (and of the account root on Nextcloud). Only the folder that contains the change runs.
 - **Safe by default**:

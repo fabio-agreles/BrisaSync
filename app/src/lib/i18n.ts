@@ -181,8 +181,8 @@ const EN: Record<string, string> = {
   "15 min": "15 min",
   "Até amanhã": "Until tomorrow",
   "Em caso de conflito": "On conflict",
-  "O que fazer quando o mesmo arquivo muda nos dois lados.":
-    "What to do when the same file changes on both sides.",
+  "O que fazer quando o mesmo arquivo muda nos dois lados. Não vale para pastas de backup.":
+    "What to do when the same file changes on both sides. Does not apply to backup folders.",
   "Perguntar": "Ask",
   "Mais recente": "Newer",
   "Nuvem": "Cloud",
@@ -246,7 +246,8 @@ const EN: Record<string, string> = {
   // ---- títulos das telas (topo) ----------------------------------------
   "O estado das suas pastas em uma olhada": "The state of your folders at a glance",
   "Navegue pela nuvem sem baixar nada": "Browse the cloud without downloading anything",
-  "Escolha o que fica igual nos dois lados": "Pick what stays the same on both sides",
+  "Sincronização e backup de cada pasta":
+    "Sync and backup for each folder",
   "Envios, conflitos e erros em ordem": "Uploads, conflicts and errors in order",
   "Nada é sobrescrito sem você ver": "Nothing is overwritten without you seeing it",
   "Contas, banda e comportamento do app": "Accounts, bandwidth and app behavior",
@@ -494,13 +495,14 @@ const EN: Record<string, string> = {
   "A pasta é criada se não existir.": "The folder is created if it does not exist.",
 
   // ---- pastas -----------------------------------------------------------
-  "Pastas sincronizadas": "Synced folders",
+  "Suas pastas":
+    "Your folders",
   "Cada pasta liga uma pasta da nuvem a uma pasta local.":
     "Each folder links a cloud folder to a local folder.",
   "Conecte uma conta antes de escolher pastas.": "Connect an account before choosing folders.",
   "Nenhuma pasta ainda": "No folders yet",
-  "Escolha uma pasta na nuvem e uma pasta local. O BrisaSync mantém as duas iguais, nos dois sentidos.":
-    "Pick a cloud folder and a local folder. BrisaSync keeps both identical, in both directions.",
+  "Escolha uma pasta na nuvem e uma pasta local. O BrisaSync mantém as duas iguais ou guarda em uma o backup da outra.":
+    "Pick a cloud folder and a local folder. BrisaSync keeps both identical, or keeps a backup of one in the other.",
   "Raiz da conta": "Account root",
   "{erro} — Ressincronizar {pasta}": "{erro} — Resync {pasta}",
   // Resync só com confirmação (auditoria da rc.4)
@@ -526,8 +528,8 @@ const EN: Record<string, string> = {
   "Ativar": "Enable",
   "Desativar pasta": "Disable folder",
   "Ativar pasta": "Enable folder",
-  "As mudanças dos dois lados são propagadas. Ao alterar caminhos, a próxima sincronização refaz a comparação completa.":
-    "Changes on both sides are propagated. When you change paths, the next sync redoes the full comparison.",
+  "Nas pastas de dois sentidos, as mudanças de um lado vão para o outro. Ao alterar caminhos, a próxima sincronização refaz a comparação completa.":
+    "In two-way folders, changes on one side go to the other. When you change paths, the next sync redoes the full comparison.",
   "Remover pasta?": "Remove folder?",
   "Rede": "Network",
   "Proxy": "Proxy",
@@ -633,8 +635,8 @@ const EN: Record<string, string> = {
   "Apagar todo o histórico": "Delete the whole history",
   "Limpar": "Clear",
   "Nada registrado": "Nothing recorded",
-  "As sincronizações, conflitos e erros aparecem aqui em ordem.":
-    "Syncs, conflicts and errors show up here in order.",
+  "As sincronizações, os backups, os conflitos e os erros aparecem aqui em ordem.":
+    "Syncs, backups, conflicts and errors appear here in order.",
   "ocultar": "hide",
   "ver arquivos": "see files",
   "mostrar mais": "show more",
@@ -669,8 +671,8 @@ const EN: Record<string, string> = {
   "Verificar de novo": "Check again",
   "Verificando…": "Checking…",
   "Nenhum conflito": "No conflicts",
-  "Quando o mesmo arquivo muda dos dois lados, o BrisaSync avisa aqui em vez de escolher sozinho.":
-    "When the same file changes on both sides, BrisaSync tells you here instead of choosing by itself.",
+  "Quando o mesmo arquivo muda dos dois lados, o BrisaSync avisa aqui em vez de escolher sozinho. Pastas de backup não têm conflitos.":
+    "When the same file changes on both sides, BrisaSync tells you here instead of choosing by itself. Backup folders have no conflicts.",
   "Na nuvem": "In the cloud",
   "Neste computador": "On this computer",
   "versão não encontrada": "version not found",
@@ -699,8 +701,8 @@ const EN: Record<string, string> = {
   "não encontrado": "not found",
   "indisponível": "unavailable",
   "Modo bisync": "Bisync mode",
-  "Duas vias, com ressincronização automática ao mudar caminhos.":
-    "Two-way, with automatic resync when paths change.",
+  "Duas vias, com ressincronização automática ao mudar caminhos. As pastas de backup só copiam.":
+    "Two-way, with automatic resync when paths change. Backup folders only copy.",
   ativo: "active",
   "Você está no modo demonstração (navegador).": "You are in demo mode (browser).",
   "Instale o rclone ou defina BRISASYNC_RCLONE.": "Install rclone or set BRISASYNC_RCLONE.",
@@ -896,6 +898,12 @@ const EN: Record<string, string> = {
   // ---- atividade gerada pelo backend (títulos fixos) --------------------
   "Sincronização concluída": "Sync finished",
   "Falha na sincronização": "Sync failed",
+  "Backup iniciado": "Backup started",
+  "Backup concluído": "Backup finished",
+  "Falha no backup": "Backup failed",
+  "Versões devolvidas": "Versions put back",
+  "Versões ainda não devolvidas": "Versions not put back yet",
+  "Versões guardadas na lixeira": "Versions kept in the trash",
   "Falha": "Failure",
   "Falha ao retomar": "Could not resume",
   "Conta conectada": "Account connected",
@@ -934,8 +942,8 @@ const EN: Record<string, string> = {
   "Google Drive, OneDrive, Dropbox ou Nextcloud via login direto.":
     "Google Drive, OneDrive, Dropbox, or Nextcloud via direct sign-in.",
   "Escolher a primeira pasta": "Choose the first folder",
-  "Defina a pasta local e a pasta remota que ficarão iguais nos dois lados.":
-    "Pick the local folder and remote folder to keep identical on both sides.",
+  "Escolha a pasta da nuvem, a do computador e se elas ficam iguais ou se uma é o backup da outra.":
+    "Pick the cloud folder, the computer folder, and whether they stay identical or one is the backup of the other.",
   // Tarefa 10 da auditoria
   "{enviados} de {total} arquivos enviados para {conta}:{caminho}.":
     "{enviados} of {total} files uploaded to {conta}:{caminho}.",
@@ -1255,6 +1263,67 @@ const EN: Record<string, string> = {
     "Folder added, but turned off. Turn it on in Folders whenever you like.",
   "Deixar desativada": "Leave it off",
   "Remover pasta": "Remove folder",
+  // ---- pastas de backup --------------------------------------------------
+  "O que fazer com esta pasta": "What to do with this folder",
+  "Dois sentidos": "Two-way",
+  "Os dois lados ficam iguais: o que muda ou é apagado em um também muda no outro.":
+    "Both sides stay identical: what changes or is deleted on one also changes on the other.",
+  "Backup do computador na nuvem": "Back up the computer to the cloud",
+  "O que você apagar no computador continua na nuvem.":
+    "What you delete on the computer stays in the cloud.",
+  "Backup na nuvem": "Backup in the cloud",
+  "Backup da nuvem no computador": "Back up the cloud to the computer",
+  "O que for apagado na nuvem continua no computador.":
+    "What is deleted in the cloud stays on the computer.",
+  "Backup no computador": "Backup on the computer",
+  "Modo desconhecido": "Unknown mode",
+  "Esta escolha não muda depois. Para trocar, remova a pasta e adicione de novo.":
+    "This choice can't be changed later. To switch, remove the folder and add it again.",
+  "Se você editar a cópia, a versão original volta na próxima vez. A sua fica na lixeira por 30 dias.":
+    "If you edit the copy, the original version comes back next time. Yours stays in the trash for 30 days.",
+  "Cada versão substituída ocupa espaço na lixeira por 30 dias. Arquivos grandes que mudam sempre (caixa de e-mail, banco de dados) podem ocupar bastante.":
+    "Each replaced version takes up space in the trash for 30 days. Large files that change all the time (mailbox, database) can take up a lot.",
+  "Pasta de origem vazia": "Source folder is empty",
+  "O backup não foi alterado. Confira a pasta (se for um disco externo, conecte-o) e tente de novo.":
+    "The backup was not changed. Check the folder (if it is an external disk, plug it in) and try again.",
+  "Se ela está vazia de propósito, pode continuar: nada é apagado do backup. Este aviso volta enquanto a pasta estiver vazia.":
+    "If it is empty on purpose, you can go ahead: nothing is deleted from the backup. This notice comes back while the folder is empty.",
+  "Pasta do backup vazia": "Backup folder is empty",
+  "Nada foi baixado. Se for um disco externo, conecte-o e tente de novo.":
+    "Nothing was downloaded. If it is an external disk, plug it in and try again.",
+  "Se é esta mesmo a pasta, pode continuar: o BrisaSync baixa tudo de novo da nuvem.":
+    "If this is the right folder, you can go ahead: BrisaSync downloads everything from the cloud again.",
+  "O backup parou no meio": "Backup stopped midway",
+  "Algumas versões ainda estão na lixeira e voltam antes do próximo backup. Confira a internet e tente de novo. Se continuar, remova a pasta e adicione de novo.":
+    "Some versions are still in the trash and will be put back before the next backup. Check your internet and try again. If it keeps happening, remove the folder and add it again.",
+  "Para decidir, abra Pastas.": "To decide, open Folders.",
+  "Fazer o backup mesmo assim": "Back up anyway",
+  "Fazer o backup de {pasta} mesmo assim?": "Back up {pasta} anyway?",
+  "{erro} — Decidir sobre o backup de {pasta}": "{erro} — Decide about the backup of {pasta}",
+  "Fazer backup agora": "Back up now",
+  "Fazer backup de {pasta}": "Back up {pasta}",
+  "fazendo backup": "backing up",
+  "primeiro backup": "first backup",
+  "removendo…": "removing…",
+  "Pode levar até um minuto, se um backup parou no meio.":
+    "It can take up to a minute if a backup stopped midway.",
+  "Nas pastas de backup, nada é apagado na cópia.":
+    "In backup folders, nothing is deleted from the copy.",
+  "Nada é apagado, nem no computador nem na nuvem. O BrisaSync só deixa de fazer o backup desta pasta.":
+    "Nothing is deleted, neither on the computer nor in the cloud. BrisaSync just stops backing up this folder.",
+  "Seleção salva. Vale a partir do próximo backup.":
+    "Selection saved. It applies from the next backup.",
+  "Subpastas do backup": "Backup subfolders",
+  "Desmarque as subpastas que não devem entrar no backup.":
+    "Uncheck the subfolders that should not be backed up.",
+  "A lista mostra as que já estão na nuvem.": "The list shows the ones already in the cloud.",
+  "Pasta adicionada. Fazendo o primeiro backup…": "Folder added. Making the first backup…",
+  "Backup iniciado.": "Backup started.",
+  "Prévia feita às {hora}. Nenhum arquivo foi alterado. O que mudar até o backup pode mudar esta lista.":
+    "Preview made at {hora}. No file was changed. Anything that changes before the backup may change this list.",
+  "Nada é apagado no backup. O que for substituído fica na lixeira por 30 dias.":
+    "Nothing is deleted from the backup. Whatever is replaced stays in the trash for 30 days.",
+  "Nada a copiar: o backup está em dia.": "Nothing to copy: the backup is up to date.",
 };
 
 export type ChaveDeTraducao = keyof typeof EN;

@@ -1,17 +1,20 @@
 import { useEffect, useState } from "react";
 import { Icon } from "../components/Icons";
+import { ModoDaPasta } from "../components/ModoDaPasta";
 import { MenuAcoes, type ItemDoMenu } from "../components/MenuAcoes";
 import { Modal } from "../components/Modal";
 import { api, errorMessage } from "../lib/bridge";
 import { joinPath, relativeTime } from "../lib/format";
 import {
+  barrada,
   barradaPorTodasAsMudancas,
   dicaDaFila,
   esperaRessincronizar,
   estadoDaPasta,
 } from "../lib/estadoDaPasta";
-import { causaDoErro } from "../lib/erros";
+import { causaDaPasta } from "../lib/erros";
 import { useT } from "../lib/i18n";
+import { eBackup, eDoisSentidos, modoDaPasta } from "../lib/modoDaPasta";
 import type { Account, Profile, RemoteEntry } from "../lib/types";
 
 /// Erros do rclone são longos ("bisync aborted", "a pasta na nuvem está
@@ -33,6 +36,7 @@ export function Folders({
   notify,
   runningProfiles,
   queuedProfiles,
+  removendo,
   onOpenAccounts,
   repeticaoAutomatica = true,
 }: {
@@ -49,6 +53,8 @@ export function Folders({
   runningProfiles?: string[];
   /** Pastas esperando a vez, de `snapshot.queuedProfiles`. */
   queuedProfiles?: string[];
+  /** Pastas sendo removidas: a remoção pode esperar um backup devolver arquivos. */
+  removendo?: string[];
   notify: (message: string, kind?: "info" | "ok" | "error") => void;
   /** Leva à tela onde as contas são geridas (cartão Contas da Visão geral). */
   onOpenAccounts?: () => void;
@@ -63,6 +69,9 @@ export function Folders({
   // Todo resync pedido nesta tela passa por aqui: ele junta os dois lados e
   // traz de volta o que foi apagado de um deles.
   const [ressincronizando, setRessincronizando] = useState<Profile | null>(null);
+
+  // Backup com um dos lados vazio: a pessoa escolhe se continua.
+  const [insistindo, setInsistindo] = useState<Profile | null>(null);
 
   const itensDoMenu = (profile: Profile): ItemDoMenu[] => [
     ...(onPreview
@@ -123,7 +132,7 @@ export function Folders({
     <div>
       <div className="toolbar">
         <div>
-          <strong style={{ fontSize: "var(--fs-base)" }}>{t("Pastas sincronizadas")}</strong>
+          <strong style={{ fontSize: "var(--fs-base)" }}>{t("Suas pastas")}</strong>
           <div className="muted" style={{ fontSize: "var(--fs-sm)" }}>
             {t("Cada pasta liga uma pasta da nuvem a uma pasta local.")}
           </div>
@@ -151,7 +160,7 @@ export function Folders({
             <h3>{t("Nenhuma pasta ainda")}</h3>
             <p>
               {t(
-                "Escolha uma pasta na nuvem e uma pasta local. O BrisaSync mantém as duas iguais, nos dois sentidos.",
+                "Escolha uma pasta na nuvem e uma pasta local. O BrisaSync mantém as duas iguais ou guarda em uma o backup da outra.",
               )}
             </p>
             <button className="btn primary" onClick={onAddFolder} disabled={accounts.length === 0}>
@@ -163,6 +172,9 @@ export function Folders({
           profiles.map((profile) => {
             const provider =
               accounts.find((account) => account.name === profile.account)?.provider ?? "other";
+            const backup = eBackup(profile);
+            const estado = estadoDaPasta(profile, runningProfiles, queuedProfiles);
+            const saindo = removendo?.includes(profile.id) === true;
             return (
             <div className="folder-row" key={profile.id}>
               <div className="folder-name">
@@ -187,15 +199,30 @@ export function Folders({
                     {profile.remotePath || t("Raiz da conta")}
                   </strong>
                   <div className="folder-path" title={profile.localPath}>
-                    {profile.account} → {profile.localPath}
+                    {profile.account} {modoDaPasta(profile)?.seta ?? "·"} {profile.localPath}
                   </div>
+                  <ModoDaPasta profile={profile} />
                 </div>
               </div>
 
               <div className="folder-state">
-                {estadoDaPasta(profile, runningProfiles) === "sincronizando" ? (
-                  <span className="badge info">{t("sincronizando")}</span>
-                ) : estadoDaPasta(profile, runningProfiles, queuedProfiles) === "naFila" ? (
+                {saindo ? (
+                  <>
+                    <span className="badge muted" role="status">
+                      <Icon name="refresh" size={12} className="spin" />
+                      {t("removendo…")}
+                    </span>
+                    {backup ? (
+                      <div className="folder-hint">
+                        {t("Pode levar até um minuto, se um backup parou no meio.")}
+                      </div>
+                    ) : null}
+                  </>
+                ) : estado === "sincronizando" ? (
+                  <span className="badge info">
+                    {backup ? t("fazendo backup") : t("sincronizando")}
+                  </span>
+                ) : estado === "naFila" ? (
                   <span className="badge muted" title={dicaDaFila(profiles, runningProfiles, t)}>
                     {t("na fila")}
                   </span>
@@ -205,7 +232,7 @@ export function Folders({
                   // inclusive o desconhecido, só tenta de novo, sem pular a
                   // conferência de segurança.
                   (() => {
-                    const causa = causaDoErro(profile.lastError, profile.lastErrorCode);
+                    const causa = causaDaPasta(profile);
                     const naConta = causa?.naConta === true && onOpenAccounts !== undefined;
                     const tentarDeNovo = causa?.pedeResync !== true && !naConta;
                     const textoDaAcao = causa
@@ -215,6 +242,8 @@ export function Folders({
                       : "";
                     const pasta = profile.remotePath || profile.account;
                     const dica = causa ? textoDaAcao : t("Clique para tentar de novo.");
+                    const insistir = causa?.insistir !== undefined;
+                    const naTrava = barrada(profile);
                     const todasMudaram = barradaPorTodasAsMudancas(profile);
                     return (
                       <>
@@ -223,8 +252,10 @@ export function Folders({
                           title={
                             todasMudaram
                               ? `${profile.lastError}\n\n${t("Clique para escolher: confirmar as alterações ou ressincronizar.")}`
-                              : profile.deletesBlocked
+                              : naTrava
                                 ? `${profile.lastError}\n\n${t("Clique para escolher: confirmar as exclusões ou restaurar os arquivos.")}`
+                                : insistir
+                                ? dica
                                 : `${profile.lastError}\n\n${dica}`
                           }
                           aria-label={
@@ -233,11 +264,16 @@ export function Folders({
                                   erro: profile.lastError,
                                   pasta,
                                 })
-                              : profile.deletesBlocked
+                              : naTrava
                               ? t("{erro} — Decidir sobre as exclusões em {pasta}", {
                                   erro: profile.lastError,
                                   pasta,
                                 })
+                              : insistir
+                                ? t("{erro} — Decidir sobre o backup de {pasta}", {
+                                    erro: t(causa.titulo),
+                                    pasta,
+                                  })
                               : naConta
                                 ? t("{erro} — Abrir Contas ({pasta})", {
                                     erro: profile.lastError,
@@ -254,8 +290,10 @@ export function Folders({
                                   })
                           }
                           onClick={() =>
-                            profile.deletesBlocked
+                            naTrava
                               ? setBlocked(profile)
+                              : insistir
+                              ? setInsistindo(profile)
                               : naConta
                                 ? onOpenAccounts?.()
                                 : tentarDeNovo
@@ -264,11 +302,11 @@ export function Folders({
                           }
                         >
                           <Icon name="alert" size={12} />
-                          {causa && !profile.deletesBlocked
+                          {causa && !naTrava
                             ? t(causa.titulo)
                             : resumoDoErro(profile.lastError)}
                         </button>
-                        {causa && !profile.deletesBlocked ? (
+                        {causa && !naTrava ? (
                           <div className="folder-hint">
                             {textoDaAcao}
                             {naConta ? (
@@ -279,6 +317,14 @@ export function Folders({
                                 </button>
                               </>
                             ) : null}
+                            {insistir ? (
+                              <>
+                                {" "}
+                                <button className="link" onClick={() => setInsistindo(profile)}>
+                                  {t("Fazer o backup mesmo assim")}
+                                </button>
+                              </>
+                            ) : null}
                           </div>
                         ) : null}
                       </>
@@ -286,9 +332,11 @@ export function Folders({
                   })()
                 ) : !profile.enabled ? (
                   <span className="badge muted">{t("desativada")}</span>
-                ) : profile.resyncNeeded && profile.lastSync == null ? (
-                  <span className="badge muted">{t("primeira sincronização")}</span>
-                ) : profile.resyncNeeded ? (
+                ) : estado === "primeira" ? (
+                  <span className="badge muted">
+                    {backup ? t("primeiro backup") : t("primeira sincronização")}
+                  </span>
+                ) : estado === "ressincronizar" ? (
                   <span className="badge warn">{t("precisa ressincronizar")}</span>
                 ) : (
                   <span className="badge ok">
@@ -311,11 +359,11 @@ export function Folders({
               <div className="folder-actions">
                 <button
                   className="tiny-btn"
-                  title={t("Sincronizar agora")}
-                  aria-label={t("Sincronizar {pasta}", {
+                  title={backup ? t("Fazer backup agora") : t("Sincronizar agora")}
+                  aria-label={t(backup ? "Fazer backup de {pasta}" : "Sincronizar {pasta}", {
                     pasta: profile.remotePath || profile.account,
                   })}
-                  disabled={!profile.enabled}
+                  disabled={!profile.enabled || saindo}
                   // Só sincroniza: se a pasta precisa de resync por uma edição, o
                   // backend faz o resync com a trava de lado vazio. `true` aqui
                   // seria um resync forçado, que pula essa conferência. O resync
@@ -332,16 +380,19 @@ export function Folders({
                   className={`switch ${profile.enabled ? "on" : ""}`}
                   role="switch"
                   aria-checked={profile.enabled}
+                  disabled={saindo}
                   title={profile.enabled ? t("Desativar") : t("Ativar")}
                   aria-label={profile.enabled ? t("Desativar pasta") : t("Ativar pasta")}
                   onClick={() => void onUpdate({ id: profile.id, enabled: !profile.enabled })}
                 />
-                <MenuAcoes
-                  rotulo={t("Mais ações de {pasta}", {
-                    pasta: profile.remotePath || profile.account,
-                  })}
-                  itens={itensDoMenu(profile)}
-                />
+                {saindo ? null : (
+                  <MenuAcoes
+                    rotulo={t("Mais ações de {pasta}", {
+                      pasta: profile.remotePath || profile.account,
+                    })}
+                    itens={itensDoMenu(profile)}
+                  />
+                )}
               </div>
             </div>
             );
@@ -350,9 +401,14 @@ export function Folders({
       </section>
 
       <p className="muted" style={{ fontSize: "var(--fs-sm)", marginTop: 10 }}>
-        {t(
-          "As mudanças dos dois lados são propagadas. Ao alterar caminhos, a próxima sincronização refaz a comparação completa.",
-        )}
+        {profiles.length === 0 || profiles.some(eDoisSentidos)
+          ? t(
+              "Nas pastas de dois sentidos, as mudanças de um lado vão para o outro. Ao alterar caminhos, a próxima sincronização refaz a comparação completa.",
+            )
+          : null}
+        {profiles.some(eBackup)
+          ? ` ${t("Nas pastas de backup, nada é apagado na cópia.")}`
+          : null}
       </p>
 
       {confirming ? (
@@ -377,9 +433,17 @@ export function Folders({
           }
         >
           <p style={{ fontSize: "var(--fs-md)", color: "var(--text-soft)" }}>
-            {t("A pasta local")} <strong>{confirming.localPath}</strong>{" "}
-            {t(
-              "não será apagada nem enviada. Apenas o par de sincronização sai do BrisaSync.",
+            {eBackup(confirming) ? (
+              t(
+                "Nada é apagado, nem no computador nem na nuvem. O BrisaSync só deixa de fazer o backup desta pasta.",
+              )
+            ) : (
+              <>
+                {t("A pasta local")} <strong>{confirming.localPath}</strong>{" "}
+                {t(
+                  "não será apagada nem enviada. Apenas o par de sincronização sai do BrisaSync.",
+                )}
+              </>
             )}
           </p>
         </Modal>
@@ -507,6 +571,17 @@ export function Folders({
         </Modal>
       ) : null}
 
+      {insistindo ? (
+        <InsistirNoBackup
+          profile={insistindo}
+          onClose={() => setInsistindo(null)}
+          onSync={(insistir) => {
+            onSync(insistindo.id, insistir);
+            setInsistindo(null);
+          }}
+        />
+      ) : null}
+
       {selecting ? (
         <SelectiveSyncModal
           profile={selecting}
@@ -516,13 +591,62 @@ export function Folders({
             // apareceu e a janela fica aberta para tentar de novo.
             const salvou = await onUpdate(
               { id: selecting.id, excludedFolders },
-              t("Seleção salva. A próxima sincronização aplicará os filtros."),
+              eBackup(selecting)
+                ? t("Seleção salva. Vale a partir do próximo backup.")
+                : t("Seleção salva. A próxima sincronização aplicará os filtros."),
             );
             if (salvou) setSelecting(null);
           }}
         />
       ) : null}
     </div>
+  );
+}
+
+/// Um dos lados do backup está vazio. Continuar é escolha da pessoa.
+function InsistirNoBackup({
+  profile,
+  onClose,
+  onSync,
+}: {
+  profile: Profile;
+  onClose: () => void;
+  onSync: (insistir: boolean) => void;
+}) {
+  const t = useT();
+  const causa = causaDaPasta(profile);
+  const texto = { fontSize: "var(--fs-md)", color: "var(--text-soft)" };
+  return (
+    <Modal
+      title={t("Fazer o backup de {pasta} mesmo assim?", {
+        pasta: profile.remotePath || profile.account,
+      })}
+      onClose={onClose}
+      footer={
+        <>
+          <button className="btn ghost" onClick={onClose}>
+            {t("Cancelar")}
+          </button>
+          <button className="btn" onClick={() => onSync(true)}>
+            {t("Fazer o backup mesmo assim")}
+          </button>
+          <button className="btn primary" onClick={() => onSync(false)}>
+            {t("Tentar de novo")}
+          </button>
+        </>
+      }
+    >
+      <p style={texto}>
+        {causa ? `${t(causa.titulo)}: ` : null}
+        <strong>
+          {causa?.id === "origem_vazia" && profile.modo === "daNuvem"
+            ? `${profile.account}:${profile.remotePath}`
+            : profile.localPath}
+        </strong>
+        {causa ? `. ${t(causa.acao)}` : null}
+      </p>
+      {causa?.insistir ? <p style={texto}>{t(causa.insistir)}</p> : null}
+    </Modal>
   );
 }
 
@@ -568,6 +692,7 @@ function SelectiveSyncModal({
     };
   }, [profile.account, profile.remotePath, subPath]);
 
+  const backup = eBackup(profile);
   const segments = subPath.split("/").filter(Boolean);
 
   const isExcluded = (relPath: string) => {
@@ -593,7 +718,7 @@ function SelectiveSyncModal({
 
   return (
     <Modal
-      title={t("Sincronização seletiva")}
+      title={backup ? t("Subpastas do backup") : t("Sincronização seletiva")}
       onClose={onClose}
       footer={
         <>
@@ -609,8 +734,14 @@ function SelectiveSyncModal({
         </>
       }
     >
+      <ModoDaPasta profile={profile} />
       <p className="muted" style={{ fontSize: "var(--fs-md)", marginBottom: 12 }}>
-        {t("Desmarque as subpastas que não devem ser baixadas para este computador.")}
+        {backup
+          ? t("Desmarque as subpastas que não devem entrar no backup.")
+          : t("Desmarque as subpastas que não devem ser baixadas para este computador.")}
+        {profile.modo === "paraNuvem"
+          ? ` ${t("A lista mostra as que já estão na nuvem.")}`
+          : null}
       </p>
 
       <div className="breadcrumb" style={{ marginBottom: 10 }}>

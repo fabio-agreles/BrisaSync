@@ -1,7 +1,9 @@
 import { useCallback, useRef, useState } from "react";
 import { api, errorCode, errorMessage } from "../lib/bridge";
+import { mensagemDoErro } from "../lib/erros";
 import { t as tr } from "../lib/i18n";
-import type { Profile, Snapshot } from "../lib/types";
+import { eBackup } from "../lib/modoDaPasta";
+import type { NewProfile, Profile, Snapshot } from "../lib/types";
 
 type NotifyFn = (message: string, kind?: "info" | "ok" | "error") => void;
 
@@ -17,6 +19,10 @@ export function useProfiles(
   // Uma edição por pasta de cada vez (`update_profile` grava o perfil inteiro).
   const filaDeEdicao = useRef(new Map<string, Promise<unknown>>());
 
+  // Pastas sendo removidas: um backup interrompido devolve arquivos antes, e isso
+  // pode levar até um minuto.
+  const [removendo, setRemovendo] = useState<string[]>([]);
+
   const refreshProfiles = useCallback(async () => {
     setProfiles(await api.listProfiles());
   }, []);
@@ -26,11 +32,14 @@ export function useProfiles(
       try {
         const snapshot = await api.startSync(id, resync, force);
         setSnapshot(snapshot);
+        const pasta = profilesRef.current.find((item) => item.id === id);
         // As pastas sincronizam uma de cada vez: o pedido pode ter ficado na fila.
         notify(
           snapshot.queuedProfiles?.includes(id)
             ? tr("Na fila: começa quando a outra pasta terminar.")
-            : tr("Sincronização iniciada."),
+            : pasta && eBackup(pasta)
+              ? tr("Backup iniciado.")
+              : tr("Sincronização iniciada."),
           "ok",
         );
       } catch (cause) {
@@ -38,7 +47,7 @@ export function useProfiles(
         // barradas à espera da escolha: nada falhou, só não dá para iniciar.
         const semFalha = ["pasta_sincronizando", "confirmar_depois", "escolha_pendente"];
         notify(
-          errorMessage(cause),
+          mensagemDoErro(cause),
           semFalha.includes(errorCode(cause) ?? "") ? "info" : "error",
         );
       }
@@ -92,12 +101,15 @@ export function useProfiles(
 
   const deleteProfile = useCallback(
     async (id: string) => {
+      setRemovendo((ids) => [...ids, id]);
       try {
         await api.deleteProfile(id);
         await refreshProfiles();
         notify(tr("Pasta removida."), "ok");
       } catch (cause) {
         notify(errorMessage(cause), "error");
+      } finally {
+        setRemovendo((ids) => ids.filter((item) => item !== id));
       }
     },
     [notify, refreshProfiles],
@@ -107,14 +119,22 @@ export function useProfiles(
     // `verAntes`: a pasta nasce desativada, para a prévia vir antes de qualquer
     // sincronização.
     async (
-      input: { account: string; remotePath: string; localPath: string },
+      input: Omit<NewProfile, "enabled">,
       verAntes = false,
     ): Promise<Profile> => {
       const profile = await api.createProfile({ ...input, enabled: !verAntes });
+      profilesRef.current = [...profilesRef.current, profile];
       setProfiles((items) => [...items, profile]);
       if (verAntes) return profile;
-      notify(tr("Pasta adicionada. Sincronizando pela primeira vez…"), "ok");
-      void syncProfile(profile.id, true);
+      const backup = eBackup(profile);
+      notify(
+        backup
+          ? tr("Pasta adicionada. Fazendo o primeiro backup…")
+          : tr("Pasta adicionada. Sincronizando pela primeira vez…"),
+        "ok",
+      );
+      // Num backup não há o que juntar: forçar só pularia as conferências dele.
+      void syncProfile(profile.id, !backup);
       return profile;
     },
     [notify, syncProfile],
@@ -122,6 +142,7 @@ export function useProfiles(
 
   return {
     profiles,
+    removendo,
     setProfiles,
     refreshProfiles,
     syncProfile,

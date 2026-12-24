@@ -11,6 +11,7 @@ import type {
   Snapshot,
   Transfer,
 } from "./types";
+import { eBackup, modoDaPasta } from "./modoDaPasta";
 
 const now = () => Date.now();
 
@@ -52,7 +53,8 @@ const initialTransfers: Transfer[] = [
  */
 /// Cenários para conferir estados da interface no modo demonstração:
 /// `?estado=novo` (pasta que nunca sincronizou), `vazio` (sem pastas),
-/// `desativadas` (nenhuma ativa), `auth` e `rede` (pasta com erro).
+/// `desativadas` (nenhuma ativa), `auth` e `rede` (pasta com erro), `backup`
+/// (pastas de backup em dia, novas e com cada erro próprio delas).
 function cenarioDasPastas(lista: Profile[]): Profile[] {
   const estado =
     typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("estado") : null;
@@ -78,9 +80,41 @@ function cenarioDasPastas(lista: Profile[]): Profile[] {
       return lista.map((p, i) =>
         i === 0 ? { ...p, lastError: "dial tcp: lookup www.googleapis.com: no such host", lastErrorCode: "rede" } : p,
       );
+    case "backup":
+      return [lista[0], ...pastasDeBackup(lista[1])];
     default:
       return lista;
   }
+}
+
+/// Os erros vêm como o motor os grava na pasta: só o texto, sem código.
+function pastasDeBackup(base: Profile): Profile[] {
+  const pasta = (id: string, nome: string, extra: Partial<Profile>): Profile => ({
+    ...base,
+    id,
+    remotePath: nome,
+    localPath: `~/BrisaSync/${nome}`,
+    modo: "paraNuvem",
+    ...extra,
+  });
+  return [
+    pasta("backup-1", "Fotos", {}),
+    pasta("backup-2", "Contratos", { modo: "daNuvem" }),
+    pasta("backup-3", "Notas fiscais", { lastSync: null }),
+    pasta("backup-4", "Disco externo", {
+      lastError:
+        "a pasta do computador está vazia (disco desconectado?). O backup na nuvem não foi alterado. Se o vazio for intencional, escolha Ressincronizar.",
+    }),
+    pasta("backup-5", "Arquivo da família", {
+      modo: "daNuvem",
+      lastError:
+        "a pasta ~/BrisaSync/Arquivo da família, que guarda o backup, está vazia (disco desconectado?). Nada foi baixado. Para baixar tudo de novo, escolha Ressincronizar.",
+    }),
+    pasta("backup-6", "Projetos antigos", {
+      lastError:
+        "a última cópia parou no meio e algumas versões ainda não voltaram para pessoal:Projetos antigos. Elas estão guardadas na lixeira; a próxima cópia só começa depois de devolvê-las: dial tcp: i/o timeout",
+    }),
+  ];
 }
 
 class DemoBackend {
@@ -281,10 +315,11 @@ class DemoBackend {
       remotePath: input.remotePath,
       localPath: input.localPath,
       enabled: input.enabled,
-      resyncNeeded: true,
+      resyncNeeded: !eBackup(input),
       lastSync: null,
       lastError: null,
       lastBytes: 0,
+      modo: input.modo ?? "doisSentidos",
     };
     this.profiles = [...this.profiles, profile];
     this.pushActivity("info", "Pasta adicionada", `${profile.remotePath} → ${profile.localPath}`, profile.id);
@@ -297,13 +332,15 @@ class DemoBackend {
     const excludedChanged =
       JSON.stringify(prev?.excludedFolders ?? []) !==
       JSON.stringify(profile.excludedFolders ?? []);
-    const next = excludedChanged ? { ...profile, resyncNeeded: true } : { ...profile };
+    const next = excludedChanged && !eBackup(profile) ? { ...profile, resyncNeeded: true } : { ...profile };
     this.profiles = this.profiles.map((item) => (item.id === profile.id ? next : item));
     return next;
   }
 
   async deleteProfile(id: string) {
-    await delay(120);
+    // Um backup parado no meio devolve arquivos antes de sair.
+    const pendente = this.profiles.find((item) => item.id === id)?.lastError?.includes("devolvê-las");
+    await delay(pendente ? 4000 : 120);
     this.profiles = this.profiles.filter((item) => item.id !== id);
   }
 
@@ -326,12 +363,16 @@ class DemoBackend {
     }
     this.pushActivity(
       "sync",
-      resync
+      profile && eBackup(profile)
+        ? "Backup iniciado"
+        : resync
         ? "Ressincronização iniciada"
         : force
           ? "Exclusões confirmadas"
           : "Sincronização iniciada",
-      profile ? `${profile.account}:${profile.remotePath} ↔ ${profile.localPath}` : "pasta",
+      profile
+        ? `${profile.account}:${profile.remotePath} ${modoDaPasta(profile)?.seta} ${profile.localPath}`
+        : "pasta",
       id,
     );
     return this.snapshot();
@@ -351,7 +392,27 @@ class DemoBackend {
       bytes,
       nomes,
     });
-    const ressincroniza = this.profiles.find((item) => item.id === id)?.resyncNeeded ?? false;
+    const pasta = this.profiles.find((item) => item.id === id);
+    if (pasta && eBackup(pasta)) {
+      if (pasta.lastError?.includes("vazi")) {
+        const code = pasta.modo === "daNuvem" ? "destino_vazio" : "origem_vazia";
+        throw { code, message: pasta.lastError };
+      }
+      const sobe = pasta.modo === "paraNuvem";
+      const copiar = grupo(null, "2026/12/praia.jpg", "2026/12/trilha.jpg", "2026/12/vídeo.mp4");
+      return {
+        enviar: sobe ? copiar : grupo(),
+        baixar: sobe ? grupo() : copiar,
+        apagarAqui: grupo(),
+        apagarNaNuvem: grupo(),
+        conflitos: grupo(),
+        barrada: null,
+        ressincroniza: false,
+        parcial: false,
+        feitaEm: now(),
+      };
+    }
+    const ressincroniza = pasta?.resyncNeeded ?? false;
     return {
       enviar: grupo(3.1 * MB, "Orçamento 2026.ods", "briefing/escopo.md"),
       baixar: grupo(

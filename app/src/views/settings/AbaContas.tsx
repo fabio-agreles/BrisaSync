@@ -223,7 +223,7 @@ export function AbaContas({
             <div className="row-text">
               <div className="row-title">{t("Modo bisync")}</div>
               <div className="row-desc">
-                {t("Duas vias, com ressincronização automática ao mudar caminhos.")}
+                {t("Duas vias, com ressincronização automática ao mudar caminhos. As pastas de backup só copiam.")}
               </div>
             </div>
             <div className="row-control">

@@ -3,9 +3,10 @@ import { Icon } from "./Icons";
 import { Modal } from "./Modal";
 import { api, errorCode, errorMessage } from "../lib/bridge";
 import { causaDoErro } from "../lib/erros";
-import { dicaDaFila, esperaRessincronizar } from "../lib/estadoDaPasta";
+import { dicaDaFila, esperaDecisao } from "../lib/estadoDaPasta";
 import { clock, formatBytes } from "../lib/format";
 import { useT } from "../lib/i18n";
+import { eBackup } from "../lib/modoDaPasta";
 import type { GrupoDaPrevia, Previa, Profile } from "../lib/types";
 
 /// Reaberta logo depois de fechar, a pasta ainda pode estar presa à prévia
@@ -42,13 +43,16 @@ export function PreviaModal({
   onClose: () => void;
   /** Pasta nova e a janela fechada pelo X, Esc ou clique fora. */
   onSairSemEscolher?: () => void;
-  onSync: () => Promise<void>;
+  /** `insistir`: fazer o backup mesmo com um dos lados vazio. */
+  onSync: (insistir: boolean) => Promise<void>;
   onDelete: () => Promise<void>;
 }) {
   const t = useT();
   const id = profile.id;
   const [previa, setPrevia] = useState<Previa | null>(null);
   const [erro, setErro] = useState<string | null>(null);
+  // O erro é um lado vazio do backup: a pessoa pode mandar continuar.
+  const [insistir, setInsistir] = useState<string | null>(null);
   const [tentativa, setTentativa] = useState(0);
   const [ocupado, setOcupado] = useState(false);
   // O pedido de prévia em curso, para cancelar só ele.
@@ -65,6 +69,7 @@ export function PreviaModal({
     let vivo = true;
     setPrevia(null);
     setErro(null);
+    setInsistir(null);
     // No próximo tique: o modo estrito do React monta, desmonta e monta de novo,
     // e a segunda prévia encontraria a pasta ocupada pela primeira.
     const inicio = setTimeout(() => {
@@ -85,6 +90,7 @@ export function PreviaModal({
             if (!vale()) return;
             const texto = errorMessage(cause);
             const causa = causaDoErro(texto, errorCode(cause));
+            setInsistir(causa?.insistir ?? null);
             setErro(causa ? `${t(causa.titulo)}. ${t(causa.acao)}` : texto);
           }
           if (vale()) emCurso.current = null;
@@ -112,7 +118,8 @@ export function PreviaModal({
   const carregando = previa === null && erro === null;
   const naFrente = (runningProfiles ?? []).filter((outra) => outra !== id);
   // Nestas a sincronização comum é recusada: a escolha é feita no aviso da pasta.
-  const esperaEscolha = profile.deletesBlocked === true || esperaRessincronizar(profile);
+  const esperaEscolha = esperaDecisao(profile);
+  const backup = eBackup(profile);
   const podeSincronizar = nova || (previa !== null && profile.enabled && !esperaEscolha);
 
   return (
@@ -142,14 +149,23 @@ export function PreviaModal({
               {t("Tentar de novo")}
             </button>
           ) : null}
-          {podeSincronizar ? (
+          {insistir !== null && (nova || profile.enabled) ? (
+            <button
+              className="btn"
+              onClick={() => void encerrarCom(() => onSync(true))}
+              disabled={ocupado}
+            >
+              {t("Fazer o backup mesmo assim")}
+            </button>
+          ) : null}
+          {podeSincronizar && insistir === null ? (
             <button
               className="btn primary"
-              onClick={() => void encerrarCom(onSync)}
+              onClick={() => void encerrarCom(() => onSync(false))}
               disabled={ocupado}
             >
               <Icon name="refresh" size={15} />
-              {t("Sincronizar agora")}
+              {backup ? t("Fazer backup agora") : t("Sincronizar agora")}
             </button>
           ) : null}
         </>
@@ -169,16 +185,25 @@ export function PreviaModal({
             <Icon name="alert" size={16} />
             <span>
               {t("Não foi possível fazer a prévia")}: {erro}
+              {insistir !== null ? ` ${t(insistir)}` : null}
             </span>
           </div>
         ) : null}
-        {previa ? <Resultado previa={previa} esperaEscolha={esperaEscolha} /> : null}
+        {previa ? <Resultado previa={previa} esperaEscolha={esperaEscolha} backup={backup} /> : null}
       </div>
     </Modal>
   );
 }
 
-function Resultado({ previa, esperaEscolha }: { previa: Previa; esperaEscolha: boolean }) {
+function Resultado({
+  previa,
+  esperaEscolha,
+  backup,
+}: {
+  previa: Previa;
+  esperaEscolha: boolean;
+  backup: boolean;
+}) {
   const t = useT();
   const n = (grupo: GrupoDaPrevia) => ({ n: grupo.quantos });
   const { enviar, baixar, apagarAqui, apagarNaNuvem, conflitos } = previa;
@@ -220,11 +245,22 @@ function Resultado({ previa, esperaEscolha }: { previa: Previa; esperaEscolha: b
   return (
     <>
       <p className="muted" style={{ fontSize: "var(--fs-sm)", margin: "0 0 10px" }}>
-        {t(
-          "Prévia feita às {hora}. Nenhum arquivo foi alterado. O que mudar até a sincronização pode mudar esta lista.",
-          { hora: clock(previa.feitaEm) },
-        )}
+        {backup
+          ? t(
+              "Prévia feita às {hora}. Nenhum arquivo foi alterado. O que mudar até o backup pode mudar esta lista.",
+              { hora: clock(previa.feitaEm) },
+            )
+          : t(
+              "Prévia feita às {hora}. Nenhum arquivo foi alterado. O que mudar até a sincronização pode mudar esta lista.",
+              { hora: clock(previa.feitaEm) },
+            )}
       </p>
+      {backup ? (
+        <div className="banner info" style={{ marginBottom: 10 }}>
+          <Icon name="info" size={16} />
+          {t("Nada é apagado no backup. O que for substituído fica na lixeira por 30 dias.")}
+        </div>
+      ) : null}
       {previa.ressincroniza ? (
         <div className="banner info" style={{ marginBottom: 10 }}>
           <Icon name="info" size={16} />
@@ -269,7 +305,11 @@ function Resultado({ previa, esperaEscolha }: { previa: Previa; esperaEscolha: b
         </details>
       ))}
       {comMudanca.length === 0 && !previa.barrada ? (
-        <p>{t("Nada a mudar: os dois lados estão iguais.")}</p>
+        <p>
+          {backup
+            ? t("Nada a copiar: o backup está em dia.")
+            : t("Nada a mudar: os dois lados estão iguais.")}
+        </p>
       ) : null}
       {esperaEscolha ? <p>{t("Para decidir, feche e toque no aviso da pasta.")}</p> : null}
     </>

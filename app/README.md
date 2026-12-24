@@ -33,6 +33,7 @@ o rclone embutido.
 | Contas Google Drive/OneDrive via OAuth | ✅ (autorização no navegador; no Google quem recebe o retorno é o próprio app) |
 | Progresso ao vivo, pausar/retomar, sincronizar agora | ✅ |
 | Pastas (criar, ativar, remover, ressincronizar) | ✅ |
+| Backup em um só sentido por pasta (computador → nuvem ou nuvem → computador) | ✅ |
 | Navegação da nuvem (somente leitura) | ✅ |
 | Atividade persistida | ✅ |
 | Conflitos: detectar, comparar e resolver com sincronização imediata pós-resolução | ✅ |
@@ -330,7 +331,10 @@ pendências (`$HOME` apenas, `aarch64`, metainfo), veja
    usuário e uma senha de aplicativo. Nomeie a conta como quiser.
 2. **Adicionar pasta** → escolha a conta, navegue pelas pastas da nuvem na lista
    (dá para digitar o caminho também; vazio = raiz) e a pasta local. O app cria a
-   pasta local e inicia um `bisync` com `--resync`.
+   pasta local e inicia um `bisync` com `--resync`. Na mesma janela dá para escolher
+   backup em vez de dois sentidos: só um lado é copiado para o outro, e nada é
+   apagado na cópia. A escolha não muda depois; para trocar, remova a pasta e
+   adicione de novo.
 3. Daí em diante é automático: mudanças na pasta local sobem em segundos (o app
    observa os arquivos) e a nuvem é conferida no intervalo escolhido em **Ajustes**
    (1, 5, 15, 30 ou 60 minutos). Verificações sem novidade não ocupam a atividade.

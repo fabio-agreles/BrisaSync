@@ -202,6 +202,18 @@ describe("Folders: menu de ações", () => {
     expect(document.activeElement).toBe(gatilho);
   });
 
+  it("perto do fim da janela, o menu sobe para caber inteiro", () => {
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(430);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      bottom: window.innerHeight - 20,
+      right: 900,
+    } as DOMRect);
+    montar({ ...base, lastError: null });
+    abrirMenu();
+    expect(screen.getByRole("menu").style.top).toBe(`${window.innerHeight - 430 - 8}px`);
+    vi.restoreAllMocks();
+  });
+
   it("marca o intervalo atual e Remover pede confirmação", () => {
     montar({ ...base, lastError: null, syncIntervalMin: 5 });
     abrirMenu();

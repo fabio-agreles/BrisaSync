@@ -1,11 +1,13 @@
 import { useState, type CSSProperties } from "react";
 import { Icon } from "../components/Icons";
+import { ModoDaPasta } from "../components/ModoDaPasta";
 import { MenuAcoes } from "../components/MenuAcoes";
 import { Modal } from "../components/Modal";
 import { resumoTexto } from "../lib/files";
 import { clock, formatBytes, formatEta, formatSpeed, relativeTime } from "../lib/format";
 import { dicaDaFila, estadoDaPasta, estadoGeral, textoDePastasComErro } from "../lib/estadoDaPasta";
 import { useT } from "../lib/i18n";
+import { eBackup } from "../lib/modoDaPasta";
 import type { Account, AccountUsage, ActivityEntry, Profile, Snapshot } from "../lib/types";
 
 function activityIcon(kind: string) {
@@ -492,6 +494,7 @@ export function Dashboard({
                         {profile.remotePath || profile.account}
                       </div>
                       <div className="mini-detail">{profile.localPath}</div>
+                      {eBackup(profile) ? <ModoDaPasta profile={profile} /> : null}
                     </div>
                     <div
                       style={{
@@ -504,6 +507,7 @@ export function Dashboard({
                       }}
                     >
                       <SeloDaPasta
+                        backup={eBackup(profile)}
                         estado={estadoDaPasta(
                           profile,
                           snapshot.runningProfiles,
@@ -514,8 +518,8 @@ export function Dashboard({
                       <button
                         className="tiny-btn"
                         onClick={() => onSyncProfile(profile.id)}
-                        title={t("Sincronizar esta pasta")}
-                        aria-label={t("Sincronizar {pasta}", {
+                        title={eBackup(profile) ? t("Fazer backup agora") : t("Sincronizar esta pasta")}
+                        aria-label={t(eBackup(profile) ? "Fazer backup de {pasta}" : "Sincronizar {pasta}", {
                           pasta: profile.remotePath || profile.account,
                         })}
                       >
@@ -654,15 +658,17 @@ export function CotaDaConta({ item, onRefresh }: { item: AccountUsage; onRefresh
 
 function SeloDaPasta({
   estado,
+  backup,
   dicaNaFila,
 }: {
   estado: ReturnType<typeof estadoDaPasta>;
+  backup: boolean;
   dicaNaFila: string;
 }) {
   const t = useT();
   switch (estado) {
     case "sincronizando":
-      return <span className="badge info">{t("sincronizando")}</span>;
+      return <span className="badge info">{backup ? t("fazendo backup") : t("sincronizando")}</span>;
     case "naFila":
       return (
         <span className="badge muted" title={dicaNaFila}>
@@ -674,7 +680,11 @@ function SeloDaPasta({
     case "desativada":
       return <span className="badge muted">{t("desativada")}</span>;
     case "primeira":
-      return <span className="badge muted">{t("primeira sincronização")}</span>;
+      return (
+        <span className="badge muted">
+          {backup ? t("primeiro backup") : t("primeira sincronização")}
+        </span>
+      );
     case "ressincronizar":
       return <span className="badge warn">{t("precisa ressincronizar")}</span>;
     default:

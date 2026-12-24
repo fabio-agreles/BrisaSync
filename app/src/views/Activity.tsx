@@ -209,7 +209,7 @@ export function Activity({
               <Icon name="activity" size={28} />
             </div>
             <h3>{t("Nada registrado")}</h3>
-            <p>{t("As sincronizações, conflitos e erros aparecem aqui em ordem.")}</p>
+            <p>{t("As sincronizações, os backups, os conflitos e os erros aparecem aqui em ordem.")}</p>
           </div>
         </section>
       ) : (

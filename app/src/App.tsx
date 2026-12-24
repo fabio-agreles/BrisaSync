@@ -16,6 +16,7 @@ import { useProfiles } from "./hooks/useProfiles";
 import { useUsage } from "./hooks/useUsage";
 import { api, errorMessage, isDesktop, subscribe } from "./lib/bridge";
 import { definirIdioma, t as tr, useIdioma } from "./lib/i18n";
+import { eBackup } from "./lib/modoDaPasta";
 import type { Account, MudancaNosAjustes, Settings, Snapshot, UpdateInfo, ViewId } from "./lib/types";
 import { Activity } from "./views/Activity";
 import { Conflicts } from "./views/Conflicts";
@@ -52,7 +53,7 @@ const DEFAULT_SETTINGS: Settings = {
 const TITLES: Record<ViewId, { title: string; subtitle: string }> = {
   dashboard: { title: "Visão geral", subtitle: "O estado das suas pastas em uma olhada" },
   files: { title: "Arquivos", subtitle: "Navegue pela nuvem sem baixar nada" },
-  folders: { title: "Pastas", subtitle: "Escolha o que fica igual nos dois lados" },
+  folders: { title: "Pastas", subtitle: "Sincronização e backup de cada pasta" },
   activity: { title: "Atividade", subtitle: "Envios, conflitos e erros em ordem" },
   conflicts: { title: "Conflitos", subtitle: "Nada é sobrescrito sem você ver" },
   trash: { title: "Lixeira", subtitle: "Restaure ou apague de vez o que foi descartado" },
@@ -141,6 +142,7 @@ export default function App() {
   } = useEngineStatus(profilesState, notify);
   const {
     profiles,
+    removendo,
     setProfiles,
     refreshProfiles,
     syncProfile,
@@ -679,6 +681,7 @@ export default function App() {
               repeticaoAutomatica={settings.autoRetry || settings.autoSync}
               runningProfiles={snapshot.runningProfiles}
               queuedProfiles={snapshot.queuedProfiles}
+              removendo={removendo}
               notify={notify}
             />
           ) : null}
@@ -782,13 +785,14 @@ export default function App() {
           onSairSemEscolher={() =>
             notify(tr("Pasta adicionada, mas desativada. Ative em Pastas quando quiser."), "info")
           }
-          onSync={async () => {
+          onSync={async (insistir) => {
             if (!pastaDaPrevia.enabled) {
               const ativou = await updateProfile({ id: pastaDaPrevia.id, enabled: true });
               if (!ativou) return;
             }
-            // A primeira sincronização é sempre a que junta os dois lados.
-            await syncProfile(pastaDaPrevia.id, previa.nova);
+            // Em dois sentidos, a primeira é sempre a que junta os dois lados.
+            const juntar = previa.nova && !eBackup(pastaDaPrevia);
+            await syncProfile(pastaDaPrevia.id, juntar || insistir);
           }}
           onDelete={() => deleteProfile(pastaDaPrevia.id)}
         />

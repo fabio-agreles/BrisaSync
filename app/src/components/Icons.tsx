@@ -18,6 +18,7 @@ type IconName =
   | "upload"
   | "download"
   | "arrow-right"
+  | "both-ways"
   | "chevron-left"
   | "chevron-right"
   | "chevron-down"
@@ -69,6 +70,7 @@ const STROKE: Record<IconName, string[]> = {
   cloud: ["M17.5 19a4.5 4.5 0 0 0 .5-9 6 6 0 0 0-11.6-1.6A4 4 0 0 0 7 19z"],
   upload: ["M12 16V4", "M6 10l6-6 6 6", "M4 20h16"],
   download: ["M12 4v12", "M6 10l6 6 6-6", "M4 20h16"],
+  "both-ways": ["M3 12h18", "M7 8l-4 4 4 4", "M17 8l4 4-4 4"],
   "arrow-right": ["M5 12h14", "M13 6l6 6-6 6"],
   "chevron-left": ["M15 6l-6 6 6 6"],
   "chevron-right": ["M9 6l6 6-6 6"],

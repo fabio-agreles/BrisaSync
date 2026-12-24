@@ -194,7 +194,7 @@ export function AbaSincronizacao({
             <div className="row-text">
               <div className="row-title">{t("Em caso de conflito")}</div>
               <div className="row-desc">
-                {t("O que fazer quando o mesmo arquivo muda nos dois lados.")}
+                {t("O que fazer quando o mesmo arquivo muda nos dois lados. Não vale para pastas de backup.")}
               </div>
             </div>
             <div className="row-control">

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, errorCode, errorMessage } from "../lib/bridge";
 import { t as tr } from "../lib/i18n";
-import { esperaRessincronizar } from "../lib/estadoDaPasta";
+import { mensagemDoErro } from "../lib/erros";
+import { esperaDecisao } from "../lib/estadoDaPasta";
 import type { EngineStatus, Profile, Snapshot } from "../lib/types";
 
 const EMPTY_SNAPSHOT: Snapshot = {
@@ -57,9 +58,7 @@ export function useEngineStatus(profiles: Profile[], notify: NotifyFn) {
     // Pasta com exclusões barradas espera a decisão do usuário: rodar de novo
     // só repetiria o bloqueio. A que espera confirmar um resync também, e o
     // backend a recusaria.
-    const targets = ativas.filter(
-      (profile) => !profile.deletesBlocked && !esperaRessincronizar(profile),
-    );
+    const targets = ativas.filter((profile) => !esperaDecisao(profile));
     const barradas = ativas.length - targets.length;
     if (targets.length === 0) {
       notify(
@@ -82,7 +81,7 @@ export function useEngineStatus(profiles: Profile[], notify: NotifyFn) {
     // começou, avisa sem dizer "Sincronização iniciada".
     const falha = rejeitadas.find((motivo) => errorCode(motivo) !== "pasta_sincronizando");
     if (falha !== undefined) {
-      notify(errorMessage(falha), "error");
+      notify(mensagemDoErro(falha), "error");
     } else if (rejeitadas.length === results.length) {
       notify(errorMessage(rejeitadas[0]), "info");
     } else {

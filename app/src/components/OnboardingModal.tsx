@@ -61,7 +61,7 @@ export function OnboardingModal({
             <div>
               <div className="onb-title">{t("Escolher a primeira pasta")}</div>
               <div className="onb-desc">
-                {t("Defina a pasta local e a pasta remota que ficarão iguais nos dois lados.")}
+                {t("Escolha a pasta da nuvem, a do computador e se elas ficam iguais ou se uma é o backup da outra.")}
               </div>
             </div>
           </div>
