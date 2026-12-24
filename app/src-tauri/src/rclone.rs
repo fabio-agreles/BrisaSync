@@ -130,6 +130,8 @@ struct Inner {
     fim: tokio::sync::Notify,
     /// Onde o motor em uso fica anotado (ver `motor_orfao`).
     registro: Option<PathBuf>,
+    /// Motores de antes que talvez ainda estejam vivos.
+    duvidas: std::sync::Mutex<Vec<crate::motor_orfao::Registro>>,
 }
 
 impl Rclone {
@@ -160,6 +162,7 @@ impl Rclone {
                 fim: tokio::sync::Notify::new(),
                 geracao: AtomicU64::new(0),
                 registro,
+                duvidas: Default::default(),
             }),
         }
     }
@@ -300,6 +303,7 @@ impl Rclone {
                 _ => {
                     *guard = None;
                     self.inner.rodando.store(false, Ordering::SeqCst);
+                    self.anotar_saida();
                     false
                 }
             },
@@ -320,14 +324,74 @@ impl Rclone {
         self.inner.geracao.load(Ordering::SeqCst)
     }
 
-    /// Encerra o motor que sobrou de uma execução anterior, se nenhum subiu ainda.
+    fn duvidas(&self) -> Vec<crate::motor_orfao::Registro> {
+        let duvidas = self.inner.duvidas.lock();
+        duvidas.unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// O motor deste app saiu com certeza: o registro dele não serve mais.
+    fn anotar_saida(&self) {
+        if let Some(registro) = &self.inner.registro {
+            crate::motor_orfao::saiu(registro, &self.duvidas());
+        }
+    }
+
+    /// Encerra os motores que sobraram de execuções anteriores. Só com a trava do
+    /// daemon e nenhum em uso.
+    async fn resolver_anteriores(&self) {
+        if let Some(registro) = &self.inner.registro {
+            let ficaram = crate::motor_orfao::resolver(registro, &self.duvidas()).await;
+            *self.inner.duvidas.lock().unwrap_or_else(|e| e.into_inner()) = ficaram;
+            self.anotar_saida();
+        }
+    }
+
+    /// Encerra o motor que sobrou de uma execução anterior, se nenhum subiu
+    /// ainda. Erro = pode haver um vivo, e os backups vão esperar.
     pub async fn encerrar_anterior(&self) -> AppResult<()> {
         let guard = self.inner.daemon.lock().await;
-        match &self.inner.registro {
-            Some(registro) if guard.is_none() => {
-                crate::motor_orfao::encerrar_anterior(registro).await
+        if guard.is_none() {
+            self.resolver_anteriores().await;
+        }
+        drop(guard);
+        self.sem_motor_anterior().await
+    }
+
+    /// Erro enquanto um motor de antes talvez esteja vivo: o que ele ainda grava
+    /// passaria por cima do que um backup confere. Chamada antes de cada um.
+    pub async fn sem_motor_anterior(&self) -> AppResult<()> {
+        let guard = self.inner.daemon.lock().await;
+        let antes = self.duvidas();
+        if antes.is_empty() {
+            return Ok(());
+        }
+        let ficaram = crate::motor_orfao::resolver_estes(antes.clone()).await;
+        let resultado = match ficaram.is_empty() {
+            true => Ok(()),
+            false => Err(crate::motor_orfao::erro_da_duvida()),
+        };
+        if ficaram != antes {
+            *self.inner.duvidas.lock().unwrap_or_else(|e| e.into_inner()) = ficaram;
+            match guard.as_ref().and_then(|daemon| daemon.child.id()) {
+                Some(pid) => {
+                    if let Ok(binario) = self.binary().await {
+                        self.registrar_motor(pid, &binario);
+                    }
+                }
+                None => self.anotar_saida(),
             }
-            _ => Ok(()),
+        }
+        resultado
+    }
+
+    /// Sem espaço ou sem permissão, o motor segue sem registro: uma queda do app
+    /// o deixaria solto, mas o app funciona.
+    fn registrar_motor(&self, pid: u32, binario: &Path) {
+        if let Some(registro) = &self.inner.registro {
+            let duvidas = self.duvidas();
+            if let Err(erro) = crate::motor_orfao::registrar(registro, pid, binario, &duvidas) {
+                eprintln!("registro do motor: {erro}");
+            }
         }
     }
 
@@ -363,14 +427,13 @@ impl Rclone {
                 _ => {
                     *guard = None;
                     self.inner.rodando.store(false, Ordering::SeqCst);
+                    self.anotar_saida();
                 }
             }
         }
 
         let binary = self.binary().await?;
-        if let Some(registro) = &self.inner.registro {
-            crate::motor_orfao::encerrar_anterior(registro).await?;
-        }
+        self.resolver_anteriores().await;
 
         let (usuario, senha) = credenciais()?;
         let proxy = self.current_proxy();
@@ -382,15 +445,8 @@ impl Rclone {
             ))
         })?;
 
-        if let (Some(registro), Some(pid)) = (&self.inner.registro, child.id()) {
-            // Sem a anotação, uma queda do app deixaria este motor solto.
-            if let Err(erro) = crate::motor_orfao::registrar(registro, pid) {
-                let _ = child.start_kill();
-                return Err(AppError::new(crate::idioma::escolhe(
-                    format!("não foi possível gravar na pasta de dados do BrisaSync, então o motor não começou. Confira o espaço em disco ({erro})"),
-                    format!("could not write to the BrisaSync data folder, so the engine did not start. Check the disk space ({erro})"),
-                )));
-            }
+        if let Some(pid) = child.id() {
+            self.registrar_motor(pid, &binary);
         }
 
         let Some(stderr) = child.stderr.take() else {
@@ -694,13 +750,16 @@ impl Rclone {
             .await;
             if tokio::time::timeout_at(limite, daemon.child.wait())
                 .await
-                .is_ok()
+                .is_ok_and(|saida| saida.is_ok())
             {
+                self.anotar_saida();
                 return;
             }
         }
         let _ = daemon.child.start_kill();
-        let _ = daemon.child.wait().await;
+        if daemon.child.wait().await.is_ok() {
+            self.anotar_saida();
+        }
     }
 }
 
@@ -1131,6 +1190,46 @@ mod tests {
         assert!(rclone.ensure().await.is_err());
         rclone.stop_gracioso(Duration::from_secs(1)).await;
         assert!(inicio.elapsed() < Duration::from_secs(1));
+    }
+
+    /// Pasta de dados sem espaço, só para leitura ou com um registro que não se
+    /// deixa ler: o motor sobe, como sempre subiu. Saindo ele, o registro também sai.
+    #[tokio::test]
+    async fn registro_do_motor_nunca_impede_ele_de_subir() {
+        if Rclone::find_binary().is_none() {
+            eprintln!("rclone ausente: pulando o teste de integração");
+            return;
+        }
+        let raiz = std::env::temp_dir().join(format!("brisasync-registro-{}", std::process::id()));
+        std::fs::create_dir_all(raiz.join("pasta")).unwrap();
+        std::fs::write(raiz.join("arquivo"), b"x").unwrap();
+        let ruins = [raiz.join("arquivo/motor.json"), raiz.join("pasta")];
+        for registro in ruins {
+            let rclone = Rclone::com_registro(registro);
+            rclone.ensure().await.expect("o motor não subiu");
+            rclone.stop().await;
+        }
+        let bom = raiz.join("motor.json");
+        for sai_sozinho in [false, true] {
+            let rclone = Rclone::com_registro(bom.clone());
+            rclone.ensure().await.unwrap();
+            assert!(bom.exists());
+            if sai_sozinho {
+                let _ = rclone
+                    .call("core/quit", json!({}), Duration::from_secs(5))
+                    .await;
+                for _ in 0..100 {
+                    if !rclone.is_running().await {
+                        break;
+                    }
+                    sleep(Duration::from_millis(50)).await;
+                }
+            } else {
+                rclone.stop().await;
+            }
+            assert!(!bom.exists(), "sobrou o registro (sozinho: {sai_sozinho})");
+        }
+        let _ = std::fs::remove_dir_all(&raiz);
     }
 
     #[tokio::test]

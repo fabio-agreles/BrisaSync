@@ -11,6 +11,7 @@ use super::{links, memoria, tipo_na_nuvem};
 use crate::{
     error::{AppError, AppResult},
     models::{Modo, Profile},
+    motor_orfao::MOTOR_ANTERIOR,
     state::{write_bytes, AppState},
 };
 use serde::{Deserialize, Serialize};
@@ -304,6 +305,7 @@ where
 {
     conferir().await?;
     state.rclone.ensure().await?;
+    state.rclone.sem_motor_anterior().await?;
     // O motor não confirmou o começo dela (`RODADA_INCERTA`) e ela pode estar
     // copiando ainda, sem registro.
     let geracao = state.rclone.geracao();
@@ -562,11 +564,15 @@ pub(crate) async fn devolver_em_segundo_plano(state: &AppState) -> bool {
         if rodadas_suspensas(state) {
             break;
         }
-        TENTADAS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get_or_insert_with(HashSet::new)
-            .insert(marca.lixeira.clone());
+        let espera = |e: &AppError| e.code.as_deref() == Some(MOTOR_ANTERIOR);
+        // À espera do motor anterior nada foi tentado: volta no próximo ciclo.
+        if !resultado.as_ref().is_err_and(espera) {
+            TENTADAS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_or_insert_with(HashSet::new)
+                .insert(marca.lixeira.clone());
+        }
         if pararam() {
             break;
         }

@@ -3,7 +3,9 @@
 //! nada é escrito na origem.
 
 use super::backup::{DESTINO_VAZIO, ORIGEM_VAZIA};
-use super::devolucao::{devolver_em_segundo_plano, devolver_ou_avisar, ler_marca};
+use super::devolucao::{
+    devolver_em_segundo_plano, devolver_ou_avisar, gravar_marca, ler_marca, Marca,
+};
 use super::files::{
     esvaziar_lixeira_da_nuvem, esvaziar_lixeira_local, separar_lixeira_local, varrer_lixeira,
 };
@@ -1374,6 +1376,70 @@ async fn pasta_dentro_da_lixeira_da_nuvem_e_recusada() {
         }
         c.encerrar().await;
     }
+}
+
+/// Um motor de antes que talvez esteja vivo segura só o backup; os dois sentidos
+/// seguem como sempre. Quando ele some, o backup volta sozinho.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn duvida_do_motor_anterior_segura_so_o_backup() {
+    let Some(c) = Cena::nova("duvida", &Modo::ParaNuvem).await else {
+        return;
+    };
+    c.state.rclone.stop().await;
+    let programa = c.raiz.join("rclone");
+    fs::copy("/bin/sleep", &programa).unwrap();
+    let mut antigo = std::process::Command::new(&programa)
+        .arg("60")
+        .spawn()
+        .unwrap();
+    // Anotado sem o início: o nome bate e nada mais prova que é ele.
+    let anotado =
+        |pid: u32| serde_json::json!({ "pid": pid, "inicio": "", "programa": "/x/rclone" });
+    let registro = serde_json::json!({
+        "motor": { "motor": anotado(antigo.id()), "app": anotado(0) }
+    });
+    fs::write(c.state.dir.join("motor.json"), registro.to_string()).unwrap();
+    escrever(&c.local, "a.txt", "a");
+    let outra = c.raiz.join("outra");
+    escrever(&outra, "o.txt", "o");
+    let mut perfil = c.state.profiles.lock().await[0].clone();
+    perfil.id = "q".into();
+    perfil.modo = Modo::DoisSentidos;
+    perfil.resync_needed = true;
+    perfil.remote_path = "outra-nuvem".into();
+    perfil.local_path = outra.to_string_lossy().into();
+    c.state.profiles.lock().await.push(perfil);
+
+    start_profile_auto(&c.state, "q").await.unwrap();
+    concluir(&c.state).await;
+    assert!(c.base.join("outra-nuvem/o.txt").exists());
+    let erro = c.rodar().await.unwrap_err();
+    assert_eq!(erro.code.as_deref(), Some("motor_anterior"));
+    assert!(walk(&c.nuvem).is_empty());
+    // Nem a devolução em segundo plano, que não gasta com isso a sua tentativa.
+    let conta = c.state.profiles.lock().await[0].account.clone();
+    let marca = Marca {
+        modo: Modo::ParaNuvem,
+        nuvem: format!("{conta}:nuvem"),
+        computador: c.local.to_string_lossy().into(),
+        lixeira: format!("{conta}:.brisasync-lixeira/p/2026-12-24/duvida"),
+        grupo: String::new(),
+        guardou: false,
+    };
+    gravar_marca(&c.state.dir, "p", &marca).unwrap();
+    for _ in 0..2 {
+        devolver_em_segundo_plano(&c.state).await;
+        assert!(c.tem_marca());
+    }
+    assert!(antigo.try_wait().unwrap().is_none(), "matou na dúvida");
+    antigo.kill().unwrap();
+    antigo.wait().unwrap();
+    devolver_em_segundo_plano(&c.state).await;
+    assert!(!c.tem_marca(), "não tentou de novo");
+    c.rodar().await.unwrap();
+    assert!(c.nuvem.join("a.txt").exists());
+    c.encerrar().await;
 }
 
 /// Uma rodada automática, com o que o agendador faz quando ela não começa.

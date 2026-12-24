@@ -103,7 +103,13 @@ pub fn run() {
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let estado = handle.state::<AppState>();
-                if let Err(erro) = estado.rclone.encerrar_anterior().await {
+                let resultado = estado.rclone.encerrar_anterior().await;
+                // Só o backup espera: sem nenhum, não há o que avisar.
+                let ha_backup = {
+                    let perfis = estado.profiles.lock().await;
+                    perfis.iter().any(|p| p.modo.e_backup())
+                };
+                if let (Err(erro), true) = (resultado, ha_backup) {
                     let titulo =
                         idioma::texto("Motor anterior ainda aberto", "Previous engine still open");
                     estado

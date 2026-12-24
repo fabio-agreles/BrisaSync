@@ -488,6 +488,7 @@ async fn preparar(state: &AppState, id: &str, pedido: Pedido) -> AppResult<Pront
         }
     }
     state.rclone.ensure().await?;
+    state.rclone.sem_motor_anterior().await?;
     let preparo = async {
         validar_pasta_local_permitida(state, &profile.local_path).await?;
         conferir_computador(&profile).await?;
