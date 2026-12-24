@@ -255,6 +255,12 @@ fn analisar(
                     i = j;
                 } else {
                     problema.get_or_insert(SemPar::Chave);
+                    // Dentro de outra chave, chegar ao fim sem fechar quer dizer
+                    // que a de fora também não fecha e vai descartar isto: reler
+                    // o resto a cada nível dobraria o trabalho por chave aberta.
+                    if em_chave {
+                        return (pecas, p.len());
+                    }
                     pecas.push(Peca::Letra('{'));
                     i += 1;
                 }
@@ -495,6 +501,20 @@ mod testes {
         for arquivo in ["relatorio.docx", "build/saida.txt", "node_modules"] {
             assert!(!f.exclui(arquivo, false), "{arquivo} deveria entrar");
         }
+    }
+
+    /// Uma lista de regras pode vir de um arquivo importado: chaves abertas e
+    /// nunca fechadas não podem prender a conferência.
+    #[test]
+    fn muitas_chaves_sem_par_sao_recusadas_na_hora() {
+        let (avisar, resposta) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let recusou = validar_regra(&"{".repeat(500)).is_err()
+                && validar_regra(&"{a,".repeat(300)).is_err();
+            let _ = avisar.send(recusou);
+        });
+        let prazo = std::time::Duration::from_secs(10);
+        assert_eq!(resposta.recv_timeout(prazo), Ok(true));
     }
 
     #[test]
