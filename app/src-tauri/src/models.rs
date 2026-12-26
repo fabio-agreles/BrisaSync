@@ -181,6 +181,8 @@ pub struct Snapshot {
     pub running_profiles: Vec<String>,
     /// Ids das pastas que esperam outra terminar para começar (vazio em pausa).
     pub queued_profiles: Vec<String>,
+    /// Por que a sincronização automática está esperando (`condicoes`).
+    pub esperando: Option<crate::condicoes::Motivo>,
 }
 
 impl Snapshot {
@@ -198,6 +200,7 @@ impl Snapshot {
             jobs: 0,
             running_profiles: Vec::new(),
             queued_profiles: Vec::new(),
+            esperando: None,
         }
     }
 }
@@ -385,6 +388,31 @@ pub struct Settings {
     /// perguntar; 0 = só quando passar da metade, que vale sempre.
     #[serde(default = "default_max_exclusoes")]
     pub max_exclusoes: u64,
+    /// Sozinho, só sincroniza neste horário do computador, em minutos desde a
+    /// meia-noite (ver `condicoes`). `None` = a qualquer hora.
+    #[serde(default, deserialize_with = "minuto_do_arquivo")]
+    pub janela_inicio: Option<u16>,
+    #[serde(default, deserialize_with = "minuto_do_arquivo")]
+    pub janela_fim: Option<u16>,
+    /// Sozinho, espera a tomada com a bateria abaixo desta porcentagem.
+    #[serde(default, deserialize_with = "porcentagem_do_arquivo")]
+    pub pausar_na_bateria: Option<u8>,
+    /// Sozinho, espera sair de uma rede marcada como limitada no sistema.
+    #[serde(default)]
+    pub pausar_em_rede_limitada: bool,
+}
+
+/// Um número que não cabe no campo não pode invalidar o arquivo inteiro: vira o
+/// maior valor, que `condicoes` ignora e `save_settings` recusa.
+fn minuto_do_arquivo<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<u16>, D::Error> {
+    let valor = Option::<Value>::deserialize(de)?;
+    Ok(valor.map(|valor| serde_json::from_value(valor).unwrap_or(u16::MAX)))
+}
+
+/// Como `minuto_do_arquivo`.
+fn porcentagem_do_arquivo<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<u8>, D::Error> {
+    let valor = Option::<Value>::deserialize(de)?;
+    Ok(valor.map(|valor| serde_json::from_value(valor).unwrap_or(u8::MAX)))
 }
 
 fn default_conflict_policy() -> String {
@@ -434,6 +462,10 @@ impl Default for Settings {
             conflict_policy: default_conflict_policy(),
             check_updates: true,
             max_exclusoes: default_max_exclusoes(),
+            janela_inicio: None,
+            janela_fim: None,
+            pausar_na_bateria: None,
+            pausar_em_rede_limitada: false,
         }
     }
 }

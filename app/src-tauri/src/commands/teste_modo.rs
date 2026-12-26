@@ -46,6 +46,7 @@ async fn nenhuma_rodada_de_backup_chega_ao_bisync() {
                     confirmar_exclusoes,
                     manual: true,
                     segue_o_automatico: false,
+                    espera_condicoes: false,
                     previa,
                 };
                 let recusa = preparar_rodada(&state, "p", pedido).await.map(|_| ());

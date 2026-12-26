@@ -142,16 +142,22 @@ fn hoje() -> String {
 }
 
 fn dia_local_em(segundos: i64) -> String {
-    match data_local(segundos) {
-        Some((ano, mes, dia)) => format!("{ano:04}-{mes:02}-{dia:02}"),
+    match relogio_local(segundos) {
+        Some(((ano, mes, dia), _)) => format!("{ano:04}-{mes:02}-{dia:02}"),
         // Sem o fuso, a data de Greenwich ainda separa os dias.
         None => nome_do_dia(segundos.div_euclid(86_400)),
     }
 }
 
+/// Minutos desde a meia-noite, no relógio do computador.
+pub(crate) fn minuto_local_em(segundos: i64) -> Option<u16> {
+    relogio_local(segundos).map(|(_, minuto)| minuto)
+}
+
 /// O `std` não sabe o fuso, e uma dependência nova mudaria o `Cargo.lock`.
+/// Devolve a data e os minutos desde a meia-noite.
 #[cfg(unix)]
-fn data_local(segundos: i64) -> Option<(i64, u32, u32)> {
+fn relogio_local(segundos: i64) -> Option<((i64, u32, u32), u16)> {
     use std::ffi::{c_int, c_long};
 
     /// `struct tm`: estes campos são os primeiros em todo Unix; a folga passa do
@@ -180,11 +186,12 @@ fn data_local(segundos: i64) -> Option<(i64, u32, u32)> {
         !localtime_r(&tempo, &mut tm).is_null()
     };
     let (mes, dia) = (u32::try_from(tm.mes).ok()?, u32::try_from(tm.dia).ok()?);
-    lido.then(|| (i64::from(tm.ano) + 1900, mes + 1, dia))
+    let minuto = u16::try_from(tm.hora * 60 + tm.minuto).ok()?;
+    lido.then(|| ((i64::from(tm.ano) + 1900, mes + 1, dia), minuto))
 }
 
 #[cfg(windows)]
-fn data_local(segundos: i64) -> Option<(i64, u32, u32)> {
+fn relogio_local(segundos: i64) -> Option<((i64, u32, u32), u16)> {
     /// `SYSTEMTIME`.
     #[repr(C)]
     #[derive(Default)]
@@ -217,7 +224,10 @@ fn data_local(segundos: i64) -> Option<(i64, u32, u32)> {
         FileTimeToSystemTime(&arquivo, &mut universal) != 0
             && SystemTimeToTzSpecificLocalTime(std::ptr::null(), &universal, &mut local) != 0
     };
-    lido.then(|| (local.ano.into(), local.mes.into(), local.dia.into()))
+    lido.then(|| {
+        let data = (local.ano.into(), local.mes.into(), local.dia.into());
+        (data, local.hora * 60 + local.minuto)
+    })
 }
 
 // ----------------------------------------------------------- o que se guarda ---

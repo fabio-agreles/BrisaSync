@@ -148,7 +148,7 @@ impl Cena {
         }
     }
 
-    fn tem_marca(&self) -> bool {
+    pub(super) fn tem_marca(&self) -> bool {
         ler_marca(&self.state.dir, "p").unwrap().is_some()
     }
 
@@ -164,11 +164,11 @@ impl Cena {
         Ok(())
     }
 
-    async fn concluir(&self) {
+    pub(super) async fn concluir(&self) {
         concluir(&self.state).await;
     }
 
-    async fn lento(&self, taxa: &str) {
+    pub(super) async fn lento(&self, taxa: &str) {
         let mut ajustes = self.state.settings.lock().await;
         ajustes.bandwidth_up = taxa.into();
         ajustes.bandwidth_down = taxa.into();

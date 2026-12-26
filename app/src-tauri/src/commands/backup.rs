@@ -734,7 +734,12 @@ async fn disparar(
     }
     reiniciar_se_o_proxy_mudou(state).await;
     state.rclone.ensure().await?;
-    let conferir = || conferir_espera(state, id, pedido);
+    // Devolver o que já saiu do lugar não espera horário, bateria nem rede.
+    let da_devolucao = Pedido {
+        espera_condicoes: false,
+        ..pedido
+    };
+    let conferir = || conferir_espera(state, id, da_devolucao);
     let devolveu = resolver_marca(state, &pronta.profile, pedido.force_resync, conferir).await?;
     if deve_esperar(state, id, pedido) {
         return Err(espera::erro_em_espera());

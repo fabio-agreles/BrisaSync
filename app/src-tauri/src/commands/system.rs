@@ -118,6 +118,12 @@ pub async fn broken_rules(state: State<'_, AppState>) -> AppResult<Vec<String>> 
     Ok(regras_recusadas(&*state.settings.lock().await))
 }
 
+/// O sistema sabe dizer se a rede é limitada? Sem isso a opção não aparece.
+#[tauri::command]
+pub async fn metered_supported(state: State<'_, AppState>) -> AppResult<bool> {
+    Ok(state.condicoes.sabe_da_rede().await)
+}
+
 /// As opções da tela para `Settings::max_exclusoes`.
 pub(super) const LIMITES_DE_EXCLUSOES: [u64; 4] = [0, 100, 500, 1000];
 
@@ -143,6 +149,23 @@ fn validar_limites(atual: &Settings, novo: &Settings) -> AppResult<()> {
         return Err(AppError::new(crate::idioma::texto(
             "limite de exclusões inválido: escolha uma das opções",
             "invalid deletion limit: pick one of the options",
+        )));
+    }
+    let janela = |ajustes: &Settings| (ajustes.janela_inicio, ajustes.janela_fim);
+    if janela(atual) != janela(novo)
+        && !crate::condicoes::janela_vale(novo.janela_inicio, novo.janela_fim)
+    {
+        return Err(AppError::new(crate::idioma::texto(
+            "horário inválido: escolha o início e o fim",
+            "invalid schedule: pick the start and the end",
+        )));
+    }
+    if atual.pausar_na_bateria != novo.pausar_na_bateria
+        && !crate::condicoes::limite_da_bateria_vale(novo.pausar_na_bateria)
+    {
+        return Err(AppError::new(crate::idioma::texto(
+            "limite de bateria inválido: escolha de 1% a 100%",
+            "invalid battery limit: pick from 1% to 100%",
         )));
     }
     Ok(())
@@ -575,6 +598,10 @@ pub(super) fn montar_relatorio(ctx: &ContextoRelatorio<'_>) -> String {
         "- sincronização automática: {} (a cada {} min)\n",
         if settings.auto_sync { "sim" } else { "não" },
         settings.sync_interval_min
+    ));
+    texto.push_str(&format!(
+        "- só sincroniza sozinho: {}\n",
+        crate::condicoes::para_o_diagnostico(settings)
     ));
     texto.push_str(&format!(
         "- tentar de novo sozinho: {}\n",
@@ -1616,6 +1643,35 @@ mod testes_limites {
         }
         // Um valor já gravado não impede de salvar os outros ajustes.
         assert!(validar_limites(&com(7), &com(7)).is_ok());
+    }
+
+    #[test]
+    fn horario_e_bateria_impossiveis_sao_recusados() {
+        let atual = Settings::default();
+        let com = |janela_inicio, janela_fim, pausar_na_bateria| Settings {
+            janela_inicio,
+            janela_fim,
+            pausar_na_bateria,
+            ..Settings::default()
+        };
+        for novo in [
+            com(Some(1320), Some(360), Some(30)),
+            com(Some(480), Some(480), None),
+            com(None, None, Some(100)),
+        ] {
+            assert!(validar_limites(&atual, &novo).is_ok(), "{novo:?}");
+        }
+        for novo in [
+            com(Some(1440), Some(0), None),
+            com(Some(0), Some(u16::MAX), None),
+            com(Some(0), None, None),
+            com(None, None, Some(0)),
+            com(None, None, Some(101)),
+        ] {
+            assert!(validar_limites(&atual, &novo).is_err(), "{novo:?}");
+            // Um valor já gravado não impede de salvar os outros ajustes.
+            assert!(validar_limites(&novo, &novo).is_ok(), "{novo:?}");
+        }
     }
 
     #[test]

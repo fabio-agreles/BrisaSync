@@ -158,6 +158,8 @@ pub struct AppState {
     pub vez_da_rodada: Mutex<()>,
     /// Quanto o app copiou em cada dia (`crate::volume`).
     pub volume: std::sync::Arc<crate::volume::Volume>,
+    /// Quando o automático pode rodar, e as pastas que esperam por isso.
+    pub condicoes: crate::condicoes::Condicoes,
     /// Pastas que esperam `vez_da_rodada` (ver `entrar_na_fila`).
     na_fila: std::sync::Mutex<HashSet<String>>,
     /// Prévias em curso (preparando, esperando a vez ou simulando). Não são
@@ -535,6 +537,7 @@ impl AppState {
             lixeira_nuvem: LixeiraNaNuvem::default(),
             vez_da_rodada: Mutex::new(()),
             volume: std::sync::Arc::new(volume),
+            condicoes: crate::condicoes::Condicoes::default(),
             na_fila: std::sync::Mutex::new(HashSet::new()),
             previas: std::sync::Mutex::default(),
         }
@@ -930,6 +933,7 @@ impl AppState {
     /// daemon novo): sai do mapa e é devolvido para quem chama dar o desfecho
     /// dele, em vez de ser substituído em silêncio.
     pub async fn registrar_job(&self, job_id: u64, record: JobRecord) -> Option<JobRecord> {
+        self.condicoes.comecou(&record.profile_id);
         let mut jobs = self.jobs.lock().await;
         let orfao = match jobs.get(&job_id) {
             Some(antigo) if !antigo.done && antigo.geracao != record.geracao => {

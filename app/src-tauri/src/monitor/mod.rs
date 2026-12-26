@@ -55,6 +55,18 @@ async fn tick(app: &AppHandle) {
         // sem isto elas nunca mais seriam lidas e o autosync manteria os perfis
         // como ocupados para sempre. Encerra os órfãos e libera os perfis.
         reconciliar_jobs_orfaos(app, &state, vista).await;
+        // Barrada, nenhuma rodada automática sobe o motor. A devolução de um backup
+        // interrompido precisa dele e não espera.
+        if state.condicoes.motivo().is_some() {
+            if crate::commands::ha_devolucao_a_tentar(&state) {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = app.state::<AppState>().rclone.ensure().await;
+                });
+            }
+            mostrar_status_ocioso(app, &state).await;
+            return;
+        }
         set_status(
             app,
             Estado::Offline,
@@ -388,6 +400,8 @@ async fn mostrar_status_ocioso(app: &AppHandle, state: &AppState) {
             Estado::Erro,
             crate::idioma::texto("uma pasta falhou", "a folder failed"),
         );
+    } else if let Some(motivo) = state.condicoes.motivo() {
+        set_status(app, Estado::Parado, motivo.texto());
     } else {
         set_status(
             app,
@@ -1327,7 +1341,7 @@ async fn agendar_repeticao(
 /// É uma tentativa automática (`start_profile_auto`): se ela mesma falhar
 /// antes de a rodada começar, o erro vai para a pasta e, sendo transitório e
 /// havendo tentativas, reagenda com a espera seguinte em vez de parar aqui.
-fn schedule_retry(app: &AppHandle, profile_id: String, wait: Duration) {
+pub(crate) fn schedule_retry(app: &AppHandle, profile_id: String, wait: Duration) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(wait).await;

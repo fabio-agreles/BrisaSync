@@ -94,6 +94,10 @@ fn cheio_de_segredos(home: &Path) -> (Settings, Vec<Profile>) {
         conflict_policy: "newer".into(),
         check_updates: false,
         max_exclusoes: 100,
+        janela_inicio: Some(1320),
+        janela_fim: Some(360),
+        pausar_na_bateria: Some(30),
+        pausar_em_rede_limitada: true,
     };
     let mut fotos = pasta("Drive 1", "Fotos", &home.join("Fotos"), Modo::ParaNuvem);
     fotos.id = "SEGREDO-6".into();
@@ -165,6 +169,10 @@ fn todo_campo_foi_decidido() {
         "closeQuits",
         "checkUpdates",
         "maxExclusoes",
+        "janelaInicio",
+        "janelaFim",
+        "pausarNaBateria",
+        "pausarEmRedeLimitada",
         "proxy",
     ];
     let mut todos = lista(&ajustes_que_vao);
@@ -273,7 +281,7 @@ fn ida_e_volta_preserva_ajustes_regras_e_modos() {
 
     let feita = avaliar(&bytes, &pc).unwrap();
     assert!(feita.resumo.ajustes_recusados.is_empty() && feita.resumo.regras_recusadas.is_empty());
-    assert_eq!(feita.resumo.ajustes.len(), 13, "{:?}", feita.resumo.ajustes);
+    assert_eq!(feita.resumo.ajustes.len(), 17, "{:?}", feita.resumo.ajustes);
     let proxy = feita
         .resumo
         .ajustes
@@ -393,6 +401,45 @@ fn ajuste_com_valor_ruim_fica_como_esta() {
         let feita = avaliar(&arquivo(json!({ "ajustes": { "proxy": proxy } })), &pc).unwrap();
         assert_eq!(feita.resumo.ajustes_recusados, ["proxy"]);
         assert!(!json!(feita.resumo).to_string().contains("SEGREDO"));
+    }
+}
+
+/// Os quatro ajustes de quando sincronizar sozinho: desligado também viaja, e um
+/// horário pela metade não entra.
+#[test]
+fn quando_sincronizar_sozinho_vai_e_volta() {
+    let mut pc = computador(Path::new("/home/ana"));
+    let desligado = montar_arquivo(&Settings::default(), &[], &[], None).unwrap();
+    pc.ajustes.janela_inicio = Some(1320);
+    pc.ajustes.janela_fim = Some(360);
+    pc.ajustes.pausar_na_bateria = Some(30);
+    let feita = avaliar(&desligado, &pc).unwrap();
+    let mudancas: Vec<_> = feita.resumo.ajustes.iter().map(|m| json!(m)).collect();
+    assert_eq!(
+        mudancas,
+        [
+            json!({ "campo": "janelaInicio", "de": 1320, "para": null }),
+            json!({ "campo": "janelaFim", "de": 360, "para": null }),
+            json!({ "campo": "pausarNaBateria", "de": 30, "para": null }),
+        ]
+    );
+    // Um arquivo sem os campos não mexe neles.
+    let feita = avaliar(&arquivo(json!({ "ajustes": {} })), &pc).unwrap();
+    assert!(feita.resumo.ajustes.is_empty() && feita.resumo.ajustes_recusados.is_empty());
+
+    let pc = computador(Path::new("/home/ana"));
+    for (ajustes, recusados) in [
+        (
+            json!({ "janelaInicio": 1440, "janelaFim": 60 }),
+            &["janelaInicio", "janelaFim"][..],
+        ),
+        (json!({ "janelaInicio": 60 }), &["janelaInicio"]),
+        (json!({ "pausarNaBateria": 0 }), &["pausarNaBateria"]),
+        (json!({ "pausarNaBateria": 101 }), &["pausarNaBateria"]),
+    ] {
+        let feita = avaliar(&arquivo(json!({ "ajustes": ajustes })), &pc).unwrap();
+        assert!(feita.resumo.ajustes.is_empty(), "{ajustes}");
+        assert_eq!(feita.resumo.ajustes_recusados, recusados, "{ajustes}");
     }
 }
 

@@ -2,6 +2,7 @@
 //! início, pausa e parada.
 
 use super::*;
+use crate::condicoes::FORA_DAS_CONDICOES;
 use crate::filtro::Filtro;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -1128,9 +1129,28 @@ pub async fn start_profile(state: &AppState, id: &str, force_resync: bool) -> Ap
     start_profile_with(state, id, force_resync, false, true).await
 }
 
-/// Pedido vindo do agendador: sem aviso de conclusão quando nada mudou.
+/// Quem pediu a rodada.
+#[derive(Clone, Copy, PartialEq)]
+enum Origem {
+    Pessoa,
+    /// Um envio da aba Arquivos, que a pessoa acabou de pedir: sem os avisos de um
+    /// pedido, mas também sem esperar horário, bateria ou rede.
+    Envio,
+    Automatico,
+}
+
+/// Pedido vindo do agendador: sem aviso de conclusão quando nada mudou. Fora das
+/// condições dos Ajustes (`condicoes`) não começa, e a pasta fica guardada para o
+/// agendador pedi-la ao liberar.
 pub async fn start_profile_auto(state: &AppState, id: &str) -> AppResult<Snapshot> {
     start_profile_with(state, id, false, false, false).await
+}
+
+pub(super) async fn start_profile_depois_do_envio(
+    state: &AppState,
+    id: &str,
+) -> AppResult<Snapshot> {
+    pedir_rodada(state, id, false, false, Origem::Envio).await
 }
 
 /// O usuário confirmou as exclusões que a trava `maxDelete` barrou (ou as
@@ -1246,6 +1266,8 @@ pub(super) struct Pedido {
     /// Rodada automática pedida com a sincronização automática ligada: desiste
     /// se ela for desligada antes de começar.
     pub segue_o_automatico: bool,
+    /// Só começa quando o horário, a bateria e a rede deixam (`condicoes`).
+    pub espera_condicoes: bool,
     /// Só uma prévia (`previa.rs`): vale também para pasta desativada, não cria
     /// nada e desiste quando pedem a parada dela.
     pub previa: bool,
@@ -1332,8 +1354,9 @@ pub(super) async fn vez_livre(state: &AppState) -> Option<tokio::sync::MutexGuar
     state.pending_jobs().await.is_empty().then_some(vez)
 }
 
-/// O pedido ainda vale? Pausa, pasta desativada ou removida e automático
-/// desligado desistem com códigos que os chamadores tratam em silêncio.
+/// O pedido ainda vale? Pausa, pasta desativada ou removida, automático desligado
+/// e condições dos Ajustes desistem com códigos que os chamadores tratam em
+/// silêncio. Só antes de a rodada começar: uma em andamento não é parada por isso.
 pub(super) async fn conferir_espera(state: &AppState, id: &str, pedido: Pedido) -> AppResult<()> {
     if rodadas_suspensas(state) {
         return Err(erro_pausada());
@@ -1359,7 +1382,27 @@ pub(super) async fn conferir_espera(state: &AppState, id: &str, pedido: Pedido) 
             ),
         ));
     }
-    Ok(())
+    conferir_condicoes(state, id, pedido).await
+}
+
+/// Recusa a rodada automática fora do horário, da bateria ou da rede escolhidos nos
+/// Ajustes, e guarda a pasta para o agendador pedi-la ao liberar.
+async fn conferir_condicoes(state: &AppState, id: &str, pedido: Pedido) -> AppResult<()> {
+    if !pedido.espera_condicoes {
+        return Ok(());
+    }
+    let ajustes = state.settings.lock().await.clone();
+    if state.condicoes.avaliar(&ajustes).await.is_none() {
+        return Ok(());
+    }
+    state.condicoes.adiar(id, pedido.segue_o_automatico);
+    Err(AppError::com_codigo(
+        FORA_DAS_CONDICOES,
+        crate::idioma::texto(
+            "a sincronização automática está esperando o horário, a tomada ou outra rede",
+            "automatic sync is waiting for the scheduled time, for power or for another network",
+        ),
+    ))
 }
 
 /// Espera `trabalho` conferindo a cada `PASSO_DA_FILA` se o pedido ainda vale;
@@ -1466,6 +1509,22 @@ pub(super) async fn start_profile_with(
     confirmar_exclusoes: bool,
     manual: bool,
 ) -> AppResult<Snapshot> {
+    let origem = if manual {
+        Origem::Pessoa
+    } else {
+        Origem::Automatico
+    };
+    pedir_rodada(state, id, force_resync, confirmar_exclusoes, origem).await
+}
+
+async fn pedir_rodada(
+    state: &AppState,
+    id: &str,
+    force_resync: bool,
+    confirmar_exclusoes: bool,
+    origem: Origem,
+) -> AppResult<Snapshot> {
+    let manual = origem == Origem::Pessoa;
     // Um segundo pedido para a mesma pasta (bandeja + janela, dois cliques
     // rápidos) devolveria duas tarefas bisync concorrentes brigando pelo mesmo
     // arquivo de trava. Se já existe um pedido em preparação ou na fila,
@@ -1495,9 +1554,15 @@ pub(super) async fn start_profile_with(
         force_resync,
         confirmar_exclusoes,
         manual,
-        segue_o_automatico: !manual && state.settings.lock().await.auto_sync,
+        segue_o_automatico: origem != Origem::Pessoa && state.settings.lock().await.auto_sync,
+        espera_condicoes: origem == Origem::Automatico,
         previa: false,
     };
+    // Antes de preparar: a conferência dos dois lados já gastaria bateria e rede.
+    if let Err(erro) = conferir_condicoes(state, id, pedido).await {
+        state.end_start(id).await;
+        return Err(erro);
+    }
     if e_backup {
         return super::backup::iniciar(state, id, pedido).await;
     }
@@ -3544,6 +3609,7 @@ pub(crate) fn falha_de_retomada(error: &AppError, pausado_agora: bool) -> bool {
                     | ESCOLHA_PENDENTE
                     | AUTOMATICO_DESLIGADO
                     | super::espera::EM_ESPERA
+                    | FORA_DAS_CONDICOES
             )
         )
 }
@@ -5071,6 +5137,7 @@ mod tests {
             confirmar_exclusoes,
             manual: true,
             segue_o_automatico: false,
+            espera_condicoes: false,
             previa: false,
         };
         let novas = vec!["- *.tmp".to_string(), "- *.iso".to_string()];

@@ -467,6 +467,7 @@ pub(super) async fn prever_pedido(
         confirmar_exclusoes: profile.deletes_blocked,
         manual: true,
         segue_o_automatico: false,
+        espera_condicoes: false,
         previa: true,
     };
     let resultado = if profile.modo.e_backup() {

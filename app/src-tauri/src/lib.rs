@@ -11,6 +11,7 @@ mod autostart;
 mod autostart;
 mod autosync;
 mod commands;
+mod condicoes;
 mod cota;
 mod error;
 mod exclusoes;
@@ -192,6 +193,7 @@ pub fn run() {
             commands::get_settings,
             commands::save_settings,
             commands::broken_rules,
+            commands::metered_supported,
             commands::set_autostart,
             commands::autostart_enabled,
             commands::reveal_path,

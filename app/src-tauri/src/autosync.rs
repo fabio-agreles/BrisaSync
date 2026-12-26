@@ -16,8 +16,9 @@
 
 use crate::{
     commands::{regras_de_filtro, start_profile_auto},
+    condicoes::{Motivo, FORA_DAS_CONDICOES},
     filtro::Filtro,
-    models::{now_ms, Modo, Profile},
+    models::{now_ms, Modo, Profile, Settings},
     remote_changes::{Alcance, RemoteWatcher},
     state::AppState,
 };
@@ -126,7 +127,8 @@ struct Shared {
     /// Pastas com mudança na nuvem ainda não atendida. O cursor de mudanças
     /// avança por conta: se a pasta estava ocupada (ou na carência) quando a
     /// consulta achou a mudança, ela fica guardada aqui em vez de se perder
-    /// até a próxima rodada por intervalo.
+    /// até a próxima rodada por intervalo. As rodadas adiadas pelas condições dos
+    /// Ajustes voltam por aqui.
     nuvem: Mutex<HashSet<String>>,
     /// Perfis cujas marcas já voltaram à fila depois de uma preparação que
     /// falhou: uma vez por sequência de falhas, para não girar sem fim.
@@ -1079,6 +1081,7 @@ async fn supervise<W: Watcher + ?Sized>(
     if crate::commands::rodadas_suspensas(state) {
         shared.clear_dirty();
         nuvem.publicar(HashSet::new());
+        mostrar_motivo(app, state, None).await;
         return;
     }
 
@@ -1090,9 +1093,18 @@ async fn supervise<W: Watcher + ?Sized>(
         if let Some(watcher) = watcher.as_deref_mut() {
             let _ = sync_watches(watcher, shared, &HashMap::new()).await;
         }
+        repetir_as_adiadas(app, state, &settings).await;
         return;
     }
 
+    let motivo = state.condicoes.avaliar(&settings).await;
+    mostrar_motivo(app, state, motivo).await;
+    if motivo.is_none() {
+        // Uma rodada que não pôde começar volta como uma mudança por atender.
+        for id in state.condicoes.tomar_adiadas() {
+            shared.marcar_nuvem(&id);
+        }
+    }
     let profiles = state.profiles.lock().await.clone();
     let pending: HashSet<String> = state
         .pending_jobs()
@@ -1132,6 +1144,69 @@ async fn supervise<W: Watcher + ?Sized>(
     nuvem.publicar(active_accounts);
     let changed_accounts = nuvem.recebidas();
 
+    let vez = pastas_da_vez(
+        shared,
+        &profiles,
+        &pending,
+        &ocupadas,
+        &changed_accounts,
+        interval,
+        motivo.is_some(),
+    );
+    for (profile, marcas) in vez {
+        // Cada pasta prepara a própria rodada em tarefa separada: a conferência
+        // de segurança de uma árvore lenta não atrasa as outras pastas.
+        let app = app.clone();
+        let shared = Arc::clone(shared);
+        let id = profile.id.clone();
+        let local_path = profile.local_path.clone();
+        tauri::async_runtime::spawn(async move {
+            let state = app.state::<AppState>();
+            iniciar_automatica(&app, &state, &shared, &id, &local_path, marcas).await;
+        });
+    }
+}
+
+/// Põe na tela por que o automático espera, só quando muda.
+async fn mostrar_motivo(app: &AppHandle, state: &AppState, motivo: Option<Motivo>) {
+    if state.condicoes.mostrar(motivo) {
+        let _ = app.emit("sync://snapshot", crate::commands::snapshot(state).await);
+    }
+}
+
+/// Com a sincronização automática desligada ainda há as novas tentativas depois de
+/// uma falha: as que esperavam o horário, a bateria ou a rede saem ao liberar.
+async fn repetir_as_adiadas(app: &AppHandle, state: &AppState, settings: &Settings) {
+    state.condicoes.esquecer_as_do_automatico();
+    let motivo = if state.condicoes.ha_adiadas() {
+        state.condicoes.avaliar(settings).await
+    } else {
+        None
+    };
+    mostrar_motivo(app, state, motivo).await;
+    if motivo.is_none() {
+        for id in state.condicoes.tomar_adiadas() {
+            crate::monitor::schedule_retry(app, id, Duration::ZERO);
+        }
+    }
+}
+
+/// O que o agendador consumiu para pedir a rodada: `(por_nuvem, por_mudanca)`.
+type Marcas = (bool, Option<Instant>);
+
+/// As pastas que pedem rodada agora, com as marcas delas já consumidas.
+/// `barrado` = o horário, a bateria ou a rede não deixam (`condicoes`): ninguém
+/// roda, e as marcas ficam para quando liberar.
+fn pastas_da_vez<'a>(
+    shared: &Shared,
+    profiles: &'a [Profile],
+    pending: &HashSet<String>,
+    ocupadas: &HashSet<String>,
+    changed_accounts: &[HashMap<String, Alcance>],
+    interval: Duration,
+    barrado: bool,
+) -> Vec<(&'a Profile, Marcas)> {
+    let mut vez = Vec::new();
     // Pasta com exclusões barradas espera o usuário decidir (confirmar ou
     // restaurar); rodá-la de novo só repetiria o mesmo erro. A que espera a
     // confirmação de um resync também: rodá-la seria ressincronizar sem ela.
@@ -1140,11 +1215,11 @@ async fn supervise<W: Watcher + ?Sized>(
     }) {
         // Guardada antes de olhar se a pasta está ocupada: o cursor da conta
         // já avançou, então esta é a única chance de não perder a mudança.
-        if mudou_na_nuvem(profile, &changed_accounts) {
+        if mudou_na_nuvem(profile, changed_accounts) {
             shared.marcar_nuvem(&profile.id);
         }
 
-        if ocupada(shared, &profile.id, &pending, &ocupadas) {
+        if ocupada(shared, &profile.id, pending, ocupadas) {
             continue;
         }
 
@@ -1166,24 +1241,15 @@ async fn supervise<W: Watcher + ?Sized>(
         let por_intervalo = ocioso >= profile_interval;
         let (por_mudanca, por_nuvem) = shared.gatilhos(&profile.id, ocioso);
 
-        if !por_intervalo && !por_mudanca && !por_nuvem {
+        if barrado || (!por_intervalo && !por_mudanca && !por_nuvem) {
             continue;
         }
 
         let marcas = shared.consumir_marcas(&profile.id, por_mudanca, por_nuvem);
         shared.note_attempt(&profile.id);
-
-        // Cada pasta prepara a própria rodada em tarefa separada: a conferência
-        // de segurança de uma árvore lenta não atrasa as outras pastas.
-        let app = app.clone();
-        let shared = Arc::clone(shared);
-        let id = profile.id.clone();
-        let local_path = profile.local_path.clone();
-        tauri::async_runtime::spawn(async move {
-            let state = app.state::<AppState>();
-            iniciar_automatica(&app, &state, &shared, &id, &local_path, marcas).await;
-        });
+        vez.push((profile, marcas));
     }
+    vez
 }
 
 /// Alguma das mudanças achadas nas contas pede rodada da pasta? Num backup do
@@ -1205,7 +1271,7 @@ async fn iniciar_automatica(
     shared: &Shared,
     id: &str,
     local_path: &str,
-    (por_nuvem, por_mudanca): (bool, Option<Instant>),
+    (por_nuvem, por_mudanca): Marcas,
 ) {
     let Err(error) = start_profile_auto(state, id).await else {
         shared.rodada_comecou(id);
@@ -1242,7 +1308,8 @@ async fn iniciar_automatica(
 /// Falha de preparação que devolve as marcas e vira erro na pasta. Pausa
 /// (inclusive manutenção), pasta alterada e pasta já ocupada não: quem as
 /// causou dispara a pasta de novo. Automático desligado também não: religado,
-/// o intervalo pede a rodada.
+/// o intervalo pede a rodada. Nem fora das condições: a pasta já está guardada em
+/// `Condicoes::adiar`.
 fn deve_restaurar(error: &crate::error::AppError) -> bool {
     use crate::commands::{
         AUTOMATICO_DESLIGADO, EM_ESPERA, ESCOLHA_PENDENTE, PASTA_ALTERADA, PASTA_SINCRONIZANDO,
@@ -1258,13 +1325,14 @@ fn deve_restaurar(error: &crate::error::AppError) -> bool {
                 | ESCOLHA_PENDENTE
                 | AUTOMATICO_DESLIGADO
                 | EM_ESPERA
+                | FORA_DAS_CONDICOES
         )
     )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{alvos, mudou_na_nuvem};
+    use super::{alvos, mudou_na_nuvem, pastas_da_vez, Marcas};
     use super::{
         desde_a_ultima_rodada, deve_restaurar, handle_event, ignored, ocupada, relevant,
         sobrou_mudanca, sync_watches, Alvo, Durante, FiltroGuardado, Observada, Shared, COOLDOWN,
@@ -2004,6 +2072,85 @@ mod tests {
             assert_eq!(observadas.len(), usize::from(do_computador), "{modo:?}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn pasta_em_dia(id: &str) -> Profile {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "account": "A", "remotePath": id, "localPath": format!("/x/{id}"),
+            "enabled": true, "resyncNeeded": false,
+            "lastSync": crate::models::now_ms() - 60_000,
+        }))
+        .unwrap()
+    }
+
+    /// Um tique do agendador com o intervalo de uma hora: quem roda e com quê.
+    fn tique(
+        shared: &Shared,
+        perfis: &[Profile],
+        nuvem: &[HashMap<String, Alcance>],
+        barrado: bool,
+    ) -> Vec<(String, Marcas)> {
+        let vazio = HashSet::new();
+        let hora = std::time::Duration::from_secs(3600);
+        pastas_da_vez(shared, perfis, &vazio, &vazio, nuvem, hora, barrado)
+            .into_iter()
+            .map(|(perfil, marcas)| (perfil.id.clone(), marcas))
+            .collect()
+    }
+
+    /// O que muda com o automático barrado espera, e roda uma vez ao liberar.
+    #[test]
+    fn mudanca_vista_enquanto_barrado_roda_uma_vez_ao_liberar() {
+        let shared = Shared::default();
+        let mut perfis = vec![
+            pasta_em_dia("local"),
+            pasta_em_dia("nuvem"),
+            pasta_em_dia("parada"),
+            pasta_em_dia("vencida"),
+            pasta_em_dia("para-nuvem"),
+            pasta_em_dia("da-nuvem"),
+        ];
+        perfis[1].account = "B".into();
+        perfis[3].last_sync = Some(1);
+        perfis[4].modo = Modo::ParaNuvem;
+        perfis[5].modo = Modo::DaNuvem;
+        perfis[5].account = "B".into();
+        let edicao = pronta();
+        for id in ["local", "para-nuvem"] {
+            shared.dirty.lock().unwrap().insert(id.into(), edicao);
+        }
+        // O cursor da conta avança uma vez só: a notícia não volta.
+        let noticia = [HashMap::from([("B".to_string(), Alcance::Conta)])];
+        assert!(tique(&shared, &perfis, &noticia, true).is_empty());
+        for _ in 0..20 {
+            assert!(tique(&shared, &perfis, &[], true).is_empty());
+        }
+
+        let mut vez = tique(&shared, &perfis, &[], false);
+        vez.sort();
+        assert_eq!(
+            vez,
+            [
+                ("da-nuvem".to_string(), (true, None)),
+                ("local".to_string(), (false, Some(edicao))),
+                ("nuvem".to_string(), (true, None)),
+                ("para-nuvem".to_string(), (false, Some(edicao))),
+                ("vencida".to_string(), (false, None)),
+            ]
+        );
+        for _ in 0..20 {
+            assert!(tique(&shared, &perfis, &[], false).is_empty(), "repetiu");
+        }
+    }
+
+    /// Reaberto, o app não lembra das mudanças: o intervalo vencido as cobre.
+    #[test]
+    fn reaberto_barrado_a_conferencia_periodica_cobre() {
+        let shared = Shared::default();
+        let mut perfil = pasta_em_dia("p");
+        perfil.last_sync = Some(1);
+        assert!(tique(&shared, &[perfil.clone()], &[], true).is_empty());
+        assert_eq!(tique(&shared, &[perfil], &[], false).len(), 1);
     }
 
     #[test]

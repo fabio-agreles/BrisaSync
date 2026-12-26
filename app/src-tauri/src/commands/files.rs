@@ -1,6 +1,6 @@
 use super::{
     completar_onedrive, falha_manual_conta, list_accounts_inner, remote_fs, require_account,
-    snapshot, split_remote, start_profile, start_profile_auto,
+    sincronia::start_profile_depois_do_envio, snapshot, split_remote, start_profile,
 };
 use crate::{
     error::{AppError, AppResult},
@@ -1007,7 +1007,7 @@ pub async fn upload_file(
 /// computador agora, em vez de esperar o agendador. Pastas desativadas, com
 /// exclusões barradas ou com tudo pausado ficam como estão — o agendador
 /// também não as rodaria. Falha não desfaz o envio; só fica na atividade.
-async fn sincronizar_depois_do_envio(state: &AppState, cobertos: &[String]) {
+pub(super) async fn sincronizar_depois_do_envio(state: &AppState, cobertos: &[String]) {
     if cobertos.is_empty() || state.paused.load(Ordering::SeqCst) {
         return;
     }
@@ -1025,7 +1025,7 @@ async fn sincronizar_depois_do_envio(state: &AppState, cobertos: &[String]) {
         .map(|p| p.id.clone())
         .collect();
     for id in prontas {
-        if let Err(erro) = start_profile_auto(state, &id).await {
+        if let Err(erro) = start_profile_depois_do_envio(state, &id).await {
             // Pausa ou pasta desativada durante a espera na fila não é falha.
             if !falha_manual_conta(&erro, state.paused.load(Ordering::SeqCst)) {
                 continue;

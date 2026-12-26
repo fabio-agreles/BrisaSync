@@ -263,9 +263,11 @@ pub async fn snapshot(state: &AppState) -> Snapshot {
     } else {
         None
     };
+    let esperando = state.condicoes.motivo().filter(|_| !paused);
     if !state.rclone.provavelmente_rodando() {
         return Snapshot {
             pause_until,
+            esperando,
             ..Snapshot::stopped(paused)
         };
     }
@@ -296,6 +298,7 @@ pub async fn snapshot(state: &AppState) -> Snapshot {
             jobs: 0,
             running_profiles,
             queued_profiles,
+            esperando,
             ..Snapshot::stopped(paused)
         };
     }
@@ -310,6 +313,7 @@ pub async fn snapshot(state: &AppState) -> Snapshot {
             return Snapshot {
                 running_profiles,
                 queued_profiles,
+                esperando,
                 ..Snapshot::stopped(paused)
             }
         }
@@ -334,6 +338,7 @@ pub async fn snapshot(state: &AppState) -> Snapshot {
         jobs: running_ids.len(),
         running_profiles,
         queued_profiles,
+        esperando,
     }
 }
 
@@ -390,6 +395,9 @@ mod teste_backup;
 
 #[cfg(test)]
 mod teste_bisync;
+
+#[cfg(test)]
+mod teste_condicoes;
 
 #[cfg(test)]
 mod teste_listas;

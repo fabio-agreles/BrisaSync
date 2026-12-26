@@ -104,8 +104,25 @@ pub(super) struct Ajustes {
     check_updates: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_exclusoes: Option<u64>,
+    /// Aqui `null` é "desligado", diferente de ausente.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "presente")]
+    janela_inicio: Option<Option<u16>>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "presente")]
+    janela_fim: Option<Option<u16>>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "presente")]
+    pausar_na_bateria: Option<Option<u8>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pausar_em_rede_limitada: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     proxy: Option<String>,
+}
+
+fn presente<'de, D, T>(de: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::deserialize(de).map(Some)
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -275,6 +292,10 @@ pub(super) fn montar_arquivo(
         conflict_policy,
         check_updates,
         max_exclusoes,
+        janela_inicio,
+        janela_fim,
+        pausar_na_bateria,
+        pausar_em_rede_limitada,
     } = ajustes;
     // Versões antigas aceitavam qualquer texto nos limites.
     let limite = |valor: &String| limite_vale(valor).then(|| valor.trim().to_string());
@@ -295,6 +316,10 @@ pub(super) fn montar_arquivo(
             close_quits: Some(*close_quits),
             check_updates: Some(*check_updates),
             max_exclusoes: Some(*max_exclusoes),
+            janela_inicio: Some(*janela_inicio),
+            janela_fim: Some(*janela_fim),
+            pausar_na_bateria: Some(*pausar_na_bateria),
+            pausar_em_rede_limitada: Some(*pausar_em_rede_limitada),
             proxy: crate::rede::proxy_sem_credenciais(proxy),
         },
         regras: ignore_rules.clone(),
@@ -648,6 +673,35 @@ fn conferir_ajustes(
         &mut atual.max_exclusoes,
         &novos.max_exclusoes,
         |limite| super::system::LIMITES_DE_EXCLUSOES.contains(limite),
+    );
+    // Os dois horários só valem juntos.
+    let janela_vale = crate::condicoes::janela_vale(
+        novos.janela_inicio.unwrap_or(atual.janela_inicio),
+        novos.janela_fim.unwrap_or(atual.janela_fim),
+    );
+    conferir.campo(
+        "janelaInicio",
+        &mut atual.janela_inicio,
+        &novos.janela_inicio,
+        |_| janela_vale,
+    );
+    conferir.campo(
+        "janelaFim",
+        &mut atual.janela_fim,
+        &novos.janela_fim,
+        |_| janela_vale,
+    );
+    conferir.campo(
+        "pausarNaBateria",
+        &mut atual.pausar_na_bateria,
+        &novos.pausar_na_bateria,
+        |limite| crate::condicoes::limite_da_bateria_vale(*limite),
+    );
+    conferir.campo(
+        "pausarEmRedeLimitada",
+        &mut atual.pausar_em_rede_limitada,
+        &novos.pausar_em_rede_limitada,
+        sempre,
     );
 
     // O proxy daqui é comparado e mostrado sem usuário e senha. Se ele os tem,
