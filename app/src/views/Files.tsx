@@ -736,10 +736,11 @@ export function Files({
                               : t("Copiar para outra nuvem")
                           }
                           aria-label={t("Copiar {nome} para outra nuvem", { nome: entry.name })}
-                          disabled={copiando}
+                          // Com `disabled`, o foco que volta do diálogo se perderia.
+                          aria-disabled={copiando}
                           onClick={(event) => {
                             event.stopPropagation();
-                            setACopiar({ conta: atual.account, item: entry });
+                            if (!copiando) setACopiar({ conta: atual.account, item: entry });
                           }}
                         >
                           <Icon name="copy" size={14} />

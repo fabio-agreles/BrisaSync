@@ -243,6 +243,21 @@ export function causaDaPasta(profile: Profile): CausaDoErro | null {
   return doOutroMotor && !eDoisSentidos(profile) ? null : causa;
 }
 
+/// O que muda no conselho quando o erro é de uma cópia entre nuvens: ela não tenta de
+/// novo sozinha.
+const ACAO_NA_COPIA: Partial<Record<IdCausa, string>> = {
+  rede: "Confira a internet e repita a cópia.",
+  limite: "Aguarde alguns minutos e repita a cópia.",
+  pasta_ausente: "Atualize a lista de arquivos e repita a cópia.",
+};
+
+/// Um erro ou motivo da cópia entre nuvens. O motor do app já o manda em palavras; se
+/// escapar um texto técnico, a causa conhecida toma o lugar dele.
+export function textoDaCopia(texto: string): string {
+  const causa = causaDoErro(texto);
+  return causa ? `${t(causa.titulo)}. ${t(ACAO_NA_COPIA[causa.id] ?? causa.acao)}` : texto;
+}
+
 /// O texto de um pedido recusado, para os avisos: quando há uma escolha a fazer, o
 /// que aconteceu e onde escolher.
 export function mensagemDoErro(cause: unknown): string {

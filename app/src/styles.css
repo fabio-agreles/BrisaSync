@@ -1372,12 +1372,23 @@ a {
   color: var(--muted);
 }
 
+.btn[aria-disabled="true"],
+.tiny-btn[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .tiny-btn:hover {
   background: var(--surface-3);
   color: var(--text);
 }
 
 /* ---------- cópia entre nuvens ---------- */
+
+/* Só recebe foco por código, ao fechar o painel. */
+.content:focus {
+  outline: none;
+}
 
 .copia-nuvens {
   padding: 14px 16px;

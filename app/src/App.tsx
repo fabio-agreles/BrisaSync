@@ -137,6 +137,7 @@ export default function App() {
   const { usage, setUsage, usageErro, refreshUsage } = useUsage();
   const { volume, refreshVolume } = useVolume();
   const entreNuvens = useCopiaEntreNuvens(notify);
+  const conteudo = useRef<HTMLElement>(null);
   // Esvaziar a lixeira na nuvem libera espaço: relê a cota sem esperar a validade.
   const recarregarCota = useCallback(() => void refreshUsage(true), [refreshUsage]);
   const [profilesState, setProfilesState] = useState<import("./lib/types").Profile[]>([]);
@@ -661,14 +662,18 @@ export default function App() {
           onStatusClick={() => setView("dashboard")}
         />
 
-        <main className="content">
+        <main className="content" ref={conteudo} tabIndex={-1}>
           {entreNuvens.copia ? (
             <CopiaEntreNuvens
               copia={entreNuvens.copia}
               profiles={profiles}
               onCancelar={() => void entreNuvens.cancelar()}
               onPular={() => void entreNuvens.pular()}
-              onDispensar={() => void entreNuvens.dispensar()}
+              onDispensar={() => {
+                // O botão some com o painel; o foco fica no conteúdo.
+                conteudo.current?.focus({ preventScroll: true });
+                void entreNuvens.dispensar();
+              }}
             />
           ) : null}
           {view === "dashboard" ? (

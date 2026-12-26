@@ -1507,10 +1507,25 @@ const EN: Record<string, string> = {
     "In the check, {n} match by size. These clouds do not allow comparing the content.",
   "Na conferência, 1 está igual à origem.": "In the check, 1 is identical to the source.",
   "Na conferência, {n} estão iguais à origem.": "In the check, {n} are identical to the source.",
-  "1 não dá para conferir: a nuvem de origem não informa o tamanho.":
-    "1 can't be checked: the source cloud does not report its size.",
-  "{n} não dá para conferir: a nuvem de origem não informa o tamanho.":
-    "{n} can't be checked: the source cloud does not report their size.",
+  "Confira a internet e repita a cópia.": "Check your internet and repeat the copy.",
+  "Aguarde alguns minutos e repita a cópia.": "Wait a few minutes and repeat the copy.",
+  "Atualize a lista de arquivos e repita a cópia.": "Refresh the file list and repeat the copy.",
+  "Muitos arquivos pequenos demoram: vão ao lugar um a um. As pastas sincronizadas no destino esperam até a cópia terminar.":
+    "Many small files take a while: they are put in place one by one. Synced folders at the destination wait until the copy finishes.",
+  "Copiando “{nome}”: vendo o que já existe no destino":
+    "Copying “{nome}”: looking at what already exists at the destination",
+  "Copiando “{nome}”: enviando os arquivos": "Copying “{nome}”: sending the files",
+  "Copiando “{nome}”: conferindo o que chegou": "Copying “{nome}”: checking what arrived",
+  "Copiando “{nome}”: pondo os arquivos no lugar": "Copying “{nome}”: putting the files in place",
+  "Copiando “{nome}”: conferindo com a origem": "Copying “{nome}”: checking against the source",
+  "1 não deu para conferir: a nuvem não informa o tamanho ou não deixou ler.":
+    "1 could not be checked: the cloud does not report its size or did not allow reading it.",
+  "{n} não deu para conferir: a nuvem não informa o tamanho ou não deixou ler.":
+    "{n} could not be checked: the cloud does not report their size or did not allow reading them.",
+  "A nova tentativa espera a tomada.": "The next attempt is waiting for power.",
+  "A nova tentativa espera outra rede.": "The next attempt is waiting for another network.",
+  "A nova tentativa espera o horário escolhido nos Ajustes.":
+    "The next attempt is waiting for the hours chosen in Settings.",
 };
 
 export type ChaveDeTraducao = keyof typeof EN;

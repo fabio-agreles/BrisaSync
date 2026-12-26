@@ -1,5 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CopiaEntreNuvens } from "../components/CopiaEntreNuvens";
 import { useCopiaEntreNuvens } from "../hooks/useCopiaEntreNuvens";
@@ -112,6 +113,8 @@ describe("Arquivos: copiar para outra nuvem", () => {
     expect(dialogo.getByText(/passam por este computador/)).toBeInTheDocument();
     expect(dialogo.getByText(/arquivos do Office/)).toBeInTheDocument();
     expect(dialogo.getByText(/Nada é apagado nem substituído/)).toBeInTheDocument();
+    expect(dialogo.getByText(/Muitos arquivos pequenos demoram/)).toBeInTheDocument();
+    expect(dialogo.getByText(/no destino esperam até a cópia terminar/)).toBeInTheDocument();
     fireEvent.click(await dialogo.findByTitle("Usar Documentos"));
     fireEvent.click(dialogo.getByRole("button", { name: "Copiar" }));
     await waitFor(() => expect(onCopiaIniciada).toHaveBeenCalled());
@@ -134,7 +137,50 @@ describe("Arquivos: copiar para outra nuvem", () => {
   it("com uma cópia em curso não começa outra", async () => {
     tela(contas, { copiando: true });
     const botao = await screen.findByRole("button", { name: "Copiar Projetos para outra nuvem" });
-    expect(botao).toBeDisabled();
+    expect(botao).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(botao);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("ao começar, o foco volta ao botão da linha e fica nele", async () => {
+    vi.spyOn(api, "copyBetweenClouds").mockResolvedValue(7);
+    const Tela = () => {
+      const [copiando, setCopiando] = useState(false);
+      return (
+        <Files
+          accounts={contas}
+          account="pessoal"
+          path=""
+          onAccount={nada}
+          onPath={nada}
+          onAddAccount={nada}
+          notify={nada}
+          copiando={copiando}
+          onCopiaIniciada={() => setCopiando(true)}
+        />
+      );
+    };
+    render(<Tela />);
+    const botao = await screen.findByRole("button", { name: "Copiar Projetos para outra nuvem" });
+    botao.focus();
+    fireEvent.click(botao);
+    fireEvent.click(screen.getByRole("button", { name: "Copiar" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(botao).toHaveAttribute("aria-disabled", "true");
+    // Desabilitado de verdade, o navegador tiraria o foco dele.
+    expect(botao).not.toBeDisabled();
+    expect(botao).toHaveFocus();
+  });
+
+  it("o erro do diálogo também chega em palavras", async () => {
+    vi.spyOn(api, "copyBetweenClouds").mockRejectedValue({
+      message: "rclone operations/fsinfo: dial tcp: lookup x: no such host",
+    });
+    tela();
+    fireEvent.click(await screen.findByRole("button", { name: "Copiar nota.txt para outra nuvem" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copiar" }));
+    expect(await screen.findByText(/Sem conexão com a nuvem\. Confira a internet/)).toBeInTheDocument();
+    expect(screen.queryByText(/rclone/)).toBeNull();
   });
 });
 
@@ -193,7 +239,7 @@ describe("painel da cópia", () => {
       /2 não foram copiados/,
       /1 está diferente da origem/,
       /1 confere pelo tamanho/,
-      /1 não dá para conferir/,
+      /1 não deu para conferir/,
     ]) {
       expect(screen.getByText(texto)).toBeInTheDocument();
     }
@@ -225,6 +271,54 @@ describe("painel da cópia", () => {
     painel(copia({ fase: "terminada", resultado: resultado({ erro: "o motor parou" }) }));
     expect(screen.getByText("A cópia parou antes do fim")).toBeInTheDocument();
     expect(screen.getByText("o motor parou")).toBeInTheDocument();
+  });
+});
+
+describe("leitor de tela e textos do motor", () => {
+  const mostrar = (c: ProgressoDaCopia) => (
+    <CopiaEntreNuvens copia={c} profiles={[]} onCancelar={nada} onPular={nada} onDispensar={nada} />
+  );
+
+  it("anuncia só a mudança de fase e o fim, sem os números que correm", () => {
+    const { rerender } = render(mostrar(copia()));
+    const anuncio = screen.getByRole("status");
+    expect(anuncio).toHaveTextContent("Copiando “Projetos”: enviando os arquivos");
+    const antes = anuncio.textContent;
+    rerender(mostrar(copia({ bytes: 3 * 1024 * 1024 })));
+    expect(screen.getByRole("status")).toBe(anuncio);
+    expect(anuncio.textContent).toBe(antes);
+    rerender(mostrar(copia({ fase: "movendo", feitos: 1 })));
+    expect(anuncio).toHaveTextContent("pondo os arquivos no lugar");
+    rerender(mostrar(copia({ fase: "terminada", resultado: resultado() })));
+    expect(screen.getByRole("status")).toBe(anuncio);
+    expect(anuncio).toHaveTextContent("Cópia concluída. 3 arquivos copiados.");
+  });
+
+  it("cancelando, o botão segue com o foco", () => {
+    const { rerender } = render(mostrar(copia()));
+    const botao = screen.getByRole("button", { name: "Cancelar" });
+    botao.focus();
+    rerender(mostrar(copia({ cancelando: true })));
+    expect(screen.getByRole("button", { name: "Cancelando…" })).toHaveFocus();
+    expect(botao).not.toBeDisabled();
+  });
+
+  it("um texto do motor que escape vira causa e saída", () => {
+    render(
+      mostrar(
+        copia({
+          fase: "terminada",
+          resultado: resultado({
+            erro: "googleapi: Error 403: storageQuotaExceeded",
+            falhas: 1,
+            detalhesDasFalhas: [{ nome: "a.txt", motivo: "open /x: permission denied" }],
+          }),
+        }),
+      ),
+    );
+    expect(screen.getByText(/Sem espaço\. Libere espaço/)).toBeInTheDocument();
+    expect(screen.getByText(/a\.txt \(Sem permissão\./)).toBeInTheDocument();
+    expect(screen.queryByText(/googleapi|permission denied/)).toBeNull();
   });
 });
 

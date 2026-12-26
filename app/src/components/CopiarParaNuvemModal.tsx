@@ -3,6 +3,7 @@ import { Icon } from "./Icons";
 import { Modal } from "./Modal";
 import { PastaNaNuvem } from "./PastaNaNuvem";
 import { api, errorMessage } from "../lib/bridge";
+import { textoDaCopia } from "../lib/erros";
 import { useT } from "../lib/i18n";
 import type { Account, RemoteEntry } from "../lib/types";
 
@@ -40,7 +41,7 @@ export function CopiarParaNuvemModal({
       onComecou();
       onClose();
     } catch (cause) {
-      setError(errorMessage(cause));
+      setError(textoDaCopia(errorMessage(cause)));
       setBusy(false);
     }
   };
@@ -99,6 +100,11 @@ export function CopiarParaNuvemModal({
           <p>
             {t(
               "Os dados passam por este computador e usam a sua internet para baixar e enviar. Deixe o app aberto até terminar.",
+            )}
+          </p>
+          <p>
+            {t(
+              "Muitos arquivos pequenos demoram: vão ao lugar um a um. As pastas sincronizadas no destino esperam até a cópia terminar.",
             )}
           </p>
           <p>

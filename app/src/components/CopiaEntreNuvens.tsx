@@ -1,5 +1,6 @@
 import type { CSSProperties } from "react";
 import { Icon } from "./Icons";
+import { textoDaCopia } from "../lib/erros";
 import { formatBytes } from "../lib/format";
 import { useT } from "../lib/i18n";
 import type { FaseDaCopia, Local, Profile, ProgressoDaCopia, ResultadoDaCopia } from "../lib/types";
@@ -31,6 +32,11 @@ export function CopiaEntreNuvens({
 
   return (
     <section className="card copia-nuvens" aria-label={t("Cópia entre nuvens")}>
+      <p className="sr-only" role="status">
+        {resultado
+          ? `${tituloDoFim(resultado, t)}. ${textoDosCopiados(resultado, t)}`
+          : anuncioDaFase(copia, t)}
+      </p>
       <div className="copia-topo">
         <Icon name="copy" size={16} />
         <div className="copia-titulo">
@@ -48,7 +54,7 @@ export function CopiaEntreNuvens({
             {t("Pular conferência")}
           </button>
         ) : (
-          <button className="btn small" onClick={onCancelar} disabled={copia.cancelando}>
+          <button className="btn small" aria-disabled={copia.cancelando} onClick={copia.cancelando ? undefined : onCancelar}>
             {copia.cancelando ? t("Cancelando…") : t("Cancelar")}
           </button>
         )}
@@ -67,9 +73,7 @@ export function CopiaEntreNuvens({
           >
             <span className="active" style={{ "--p": parte ?? 0 } as CSSProperties} />
           </div>
-          <p className="copia-fase" role="status">
-            {textoDaFase(copia, t)}
-          </p>
+          <p>{textoDaFase(copia, t)}</p>
           {esperam.length > 0 ? (
             <p className="muted">
               {esperam.length === 1
@@ -111,6 +115,24 @@ function textoDaFase(copia: ProgressoDaCopia, t: Tr): string {
   return textos[copia.fase]();
 }
 
+/** Para o leitor de tela: muda com a fase, não com os números. */
+function anuncioDaFase({ fase, nome }: ProgressoDaCopia, t: Tr): string {
+  const textos: Record<FaseDaCopia, string> = {
+    comparando: t("Copiando “{nome}”: vendo o que já existe no destino", { nome }),
+    enviando: t("Copiando “{nome}”: enviando os arquivos", { nome }),
+    conferindo: t("Copiando “{nome}”: conferindo o que chegou", { nome }),
+    movendo: t("Copiando “{nome}”: pondo os arquivos no lugar", { nome }),
+    verificando: t("Copiando “{nome}”: conferindo com a origem", { nome }),
+    terminada: "",
+  };
+  return textos[fase];
+}
+
+function textoDosCopiados({ copiados }: ResultadoDaCopia, t: Tr): string {
+  if (copiados === 0) return t("Nenhum arquivo copiado.");
+  return t(copiados === 1 ? "1 arquivo copiado." : "{n} arquivos copiados.", { n: copiados });
+}
+
 function tituloDoFim(r: ResultadoDaCopia, t: Tr): string {
   if (r.erro) return t("A cópia parou antes do fim");
   if (r.cancelada) return t("Cópia cancelada");
@@ -123,14 +145,10 @@ function Resultado({ r, t }: { r: ResultadoDaCopia; t: Tr }) {
   const c = r.conferencia;
   return (
     <ul className="copia-resultado">
-      {r.erro ? <Linha tipo="erro" texto={r.erro} /> : null}
+      {r.erro ? <Linha tipo="erro" texto={textoDaCopia(r.erro)} /> : null}
       <Linha
         tipo="ok"
-        texto={
-          r.copiados === 0
-            ? t("Nenhum arquivo copiado.")
-            : conta(r.copiados, "1 arquivo copiado.", "{n} arquivos copiados.")
-        }
+        texto={textoDosCopiados(r, t)}
       />
       {r.iguais > 0 ? (
         <Linha
@@ -184,7 +202,7 @@ function Resultado({ r, t }: { r: ResultadoDaCopia; t: Tr }) {
           tipo="erro"
           texto={conta(r.falhas, "1 não foi copiado.", "{n} não foram copiados.")}
           nomes={lista(
-            r.detalhesDasFalhas.map(({ nome, motivo }) => `${nome} (${motivo})`),
+            r.detalhesDasFalhas.map(({ nome, motivo }) => `${nome} (${textoDaCopia(motivo)})`),
             r.falhas,
             t,
           )}
@@ -224,8 +242,8 @@ function Resultado({ r, t }: { r: ResultadoDaCopia; t: Tr }) {
           tipo="info"
           texto={conta(
             c.semComoSaber,
-            "1 não dá para conferir: a nuvem de origem não informa o tamanho.",
-            "{n} não dá para conferir: a nuvem de origem não informa o tamanho.",
+            "1 não deu para conferir: a nuvem não informa o tamanho ou não deixou ler.",
+            "{n} não deu para conferir: a nuvem não informa o tamanho ou não deixou ler.",
           )}
         />
       ) : null}
