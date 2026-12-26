@@ -7,7 +7,7 @@ import { Modal } from "../components/Modal";
 import { resumoTexto } from "../lib/files";
 import { clock, formatBytes, formatEta, formatSpeed, relativeTime } from "../lib/format";
 import { explicacaoDaEspera, tituloDaEspera } from "../lib/condicoes";
-import { dicaDaFila, estadoDaPasta, estadoGeral, textoDePastasComErro } from "../lib/estadoDaPasta";
+import { dicaDaFila, esperaDaPasta, estadoDaPasta, estadoGeral, textoDePastasComErro } from "../lib/estadoDaPasta";
 import { useT } from "../lib/i18n";
 import { eBackup } from "../lib/modoDaPasta";
 import type { Account, AccountUsage, ActivityEntry, DiaDeVolume, Profile, Snapshot } from "../lib/types";
@@ -525,7 +525,7 @@ export function Dashboard({
                           profile,
                           snapshot.runningProfiles,
                           snapshot.queuedProfiles,
-                          snapshot.esperando,
+                          esperaDaPasta(snapshot, profile.id),
                         )}
                         esperando={snapshot.esperando}
                         dicaNaFila={dicaDaFila(profiles, snapshot.runningProfiles, t)}

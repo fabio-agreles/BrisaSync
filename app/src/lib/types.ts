@@ -70,6 +70,9 @@ export type Snapshot = {
   queuedProfiles?: string[];
   /** Por que a sincronização automática está esperando. */
   esperando?: Espera | null;
+  /** Só estas pastas esperam (automático desligado, com uma nova tentativa
+   *  adiada); ausente ou `null` = todas. */
+  esperandoPastas?: string[] | null;
 };
 
 /** O que falta para a sincronização automática voltar. */

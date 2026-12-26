@@ -725,6 +725,7 @@ export default function App() {
               runningProfiles={snapshot.runningProfiles}
               queuedProfiles={snapshot.queuedProfiles}
               esperando={snapshot.esperando}
+              esperandoPastas={snapshot.esperandoPastas}
               removendo={removendo}
               notify={notify}
             />

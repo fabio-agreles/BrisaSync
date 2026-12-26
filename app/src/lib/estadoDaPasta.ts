@@ -15,7 +15,8 @@ import type { Espera, Profile, Snapshot } from "./types";
  * - `naFila`: a rodada foi pedida e espera a de outra pasta terminar (vem de
  *   `snapshot.queuedProfiles`); as pastas sincronizam uma de cada vez.
  * - `esperando`: a sincronização automática espera o horário, a tomada ou outra
- *   rede (vem de `snapshot.esperando`). Não é erro, e o pedido da pessoa funciona.
+ *   rede (ver `esperaDaPasta`). Não é erro, e o pedido da pessoa funciona. Só no
+ *   lugar de "em dia": o que a pasta precisa continua à vista.
  * - `primeira`: nunca sincronizou e ainda não está rodando.
  * - `ressincronizar`: já sincronizou e precisa de uma ressincronização de fato
  *   (pastas excluídas mudaram, o rclone pediu etc.). Só em dois sentidos.
@@ -40,11 +41,11 @@ export function estadoDaPasta(
   if (profile.enabled && naFila?.includes(profile.id)) return "naFila";
   if (profile.lastError) return "erro";
   if (!profile.enabled) return "desativada";
-  if (esperando) return "esperando";
   // O backup não nasce com `resyncNeeded`: a primeira vez é a que falta em `lastSync`.
-  if (eBackup(profile)) return profile.lastSync == null ? "primeira" : "emDia";
-  if (profile.resyncNeeded) return profile.lastSync == null ? "primeira" : "ressincronizar";
-  return "emDia";
+  if (eBackup(profile) ? profile.lastSync == null : profile.resyncNeeded) {
+    return profile.lastSync == null ? "primeira" : "ressincronizar";
+  }
+  return esperando ? "esperando" : "emDia";
 }
 
 /** A dica do selo "na fila": qual pasta está sincronizando na frente. */
@@ -124,7 +125,7 @@ export function estadoGeral(snapshot: Snapshot, profiles: readonly Profile[]): E
   if (profiles.length === 0) return "semPastas";
   const ativas = profiles.filter((profile) => profile.enabled);
   if (ativas.length === 0) return "semAtivas";
-  if (snapshot.esperando) return "esperando";
+  if (snapshot.esperando && !snapshot.esperandoPastas) return "esperando";
   if (ativas.every((profile) => profile.lastSync == null)) return "aguardando";
   return "emDia";
 }
@@ -143,4 +144,12 @@ export function textoDePastasComErro(
   return quantas > 1
     ? tr("{n} pastas com erro", { n: quantas })
     : tr("Uma pasta com erro");
+}
+
+/** Por que esta pasta espera; `null` = não espera. */
+export function esperaDaPasta(
+  { esperando, esperandoPastas }: Pick<Snapshot, "esperando" | "esperandoPastas">,
+  id: string,
+): Espera | null {
+  return esperando && (esperandoPastas?.includes(id) ?? true) ? esperando : null;
 }

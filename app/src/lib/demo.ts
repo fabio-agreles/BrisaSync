@@ -95,11 +95,12 @@ function cenarioDasPastas(lista: Profile[]): Profile[] {
   }
 }
 
-/// `?estado=horario`, `bateria` ou `rede`: a sincronização automática esperando.
+/// `?estado=horario`, `bateria` ou `rede-limitada`: a sincronização automática esperando.
 function esperaDeDemonstracao(): Espera | null {
   if (typeof window === "undefined") return null;
   const estado = new URLSearchParams(window.location.search).get("estado");
-  return estado === "horario" || estado === "bateria" || estado === "rede" ? estado : null;
+  if (estado === "rede-limitada") return "rede";
+  return estado === "horario" || estado === "bateria" ? estado : null;
 }
 
 /// Os erros vêm como o motor os grava na pasta, com o código da causa.

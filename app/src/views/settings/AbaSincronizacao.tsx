@@ -154,7 +154,8 @@ function QuandoSincronizarSozinho({
                   )}
             </div>
           </div>
-          {sabeDaRede ? (
+          {/* Ligada, dá para desligar mesmo que o sistema não tenha respondido. */}
+          {sabeDaRede || pausarEmRedeLimitada ? (
             <div className="row-control">
               <button
                 className={`switch ${pausarEmRedeLimitada ? "on" : ""}`}

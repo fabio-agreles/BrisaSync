@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { TopBar } from "../components/TopBar";
 import { api } from "../lib/bridge";
 import { demoBackend } from "../lib/demo";
-import { estadoDaPasta, estadoGeral } from "../lib/estadoDaPasta";
+import { esperaDaPasta, estadoDaPasta, estadoGeral } from "../lib/estadoDaPasta";
 import { definirIdioma } from "../lib/i18n";
 import type { Espera, Profile, Settings, Snapshot } from "../lib/types";
 import { Dashboard } from "../views/Dashboard";
@@ -88,8 +88,10 @@ describe("o automático esperando", () => {
     const da = (extra: Partial<Profile>, rodando: string[] = [], fila: string[] = []) =>
       estadoDaPasta({ ...pasta, ...extra }, rodando, fila, "bateria");
     expect(da({})).toBe("esperando");
-    expect(da({ lastSync: null, resyncNeeded: true })).toBe("esperando");
-    expect(da({ modo: "paraNuvem", lastSync: null })).toBe("esperando");
+    // O que a pasta precisa continua à vista; o motivo da espera está no alto.
+    expect(da({ lastSync: null, resyncNeeded: true })).toBe("primeira");
+    expect(da({ modo: "paraNuvem", lastSync: null })).toBe("primeira");
+    expect(da({ resyncNeeded: true })).toBe("ressincronizar");
     expect(da({}, ["p1"])).toBe("sincronizando");
     expect(da({}, [], ["p1"])).toBe("naFila");
     expect(da({ lastError: "falhou" })).toBe("erro");
@@ -149,6 +151,39 @@ describe("o automático esperando", () => {
     cleanup();
     abrir(null);
     expect(screen.queryByText(/continua funcionando/)).toBeNull();
+  });
+});
+
+describe("automático desligado, com uma nova tentativa adiada", () => {
+  const outra = { ...pasta, id: "p2", remotePath: "Fotos" };
+  const espera = { esperando: "bateria" as const, esperandoPastas: ["p1"] };
+
+  it("só a pasta adiada aparece esperando", () => {
+    expect(selo(espera, [pasta, outra])).toBe("Tudo em dia");
+    expect(esperaDaPasta({ ...parado, ...espera }, "p1")).toBe("bateria");
+    expect(esperaDaPasta({ ...parado, ...espera }, "p2")).toBeNull();
+    expect(esperaDaPasta({ ...parado, esperando: "rede", esperandoPastas: null }, "p2")).toBe(
+      "rede",
+    );
+    render(
+      <Folders
+        profiles={[pasta, outra]}
+        accounts={[]}
+        onAddFolder={() => {}}
+        onUpdate={async () => true}
+        onDelete={() => {}}
+        onSync={() => {}}
+        esperando="bateria"
+        esperandoPastas={["p1"]}
+        notify={() => {}}
+      />,
+    );
+    const seloDela = screen.getAllByText("esperando a tomada");
+    expect(seloDela).toHaveLength(1);
+    expect(seloDela[0].getAttribute("title")).toContain("continua funcionando");
+    expect(screen.getAllByText(/^em dia/)).toHaveLength(1);
+    // O aviso do alto fala de todas.
+    expect(screen.queryByRole("status")).toBeNull();
   });
 });
 
@@ -218,5 +253,12 @@ describe("Ajustes: quando sincronizar sozinho", () => {
     await abrir({}, false);
     expect(await screen.findByText(/Este sistema não informa/)).toBeInTheDocument();
     expect(screen.queryByRole("switch", { name: "Esperar em rede limitada" })).toBeNull();
+  });
+
+  it("ligada, dá para desligar mesmo sem resposta do sistema", async () => {
+    const onUpdate = await abrir({ pausarEmRedeLimitada: true }, false);
+    await screen.findByText(/Este sistema não informa/);
+    fireEvent.click(screen.getByRole("switch", { name: "Esperar em rede limitada" }));
+    expect(onUpdate).toHaveBeenCalledWith({ pausarEmRedeLimitada: false });
   });
 });

@@ -10,6 +10,7 @@ import {
   barradaPorTodasAsMudancas,
   dicaDaFila,
   esperaRessincronizar,
+  esperaDaPasta,
   estadoDaPasta,
 } from "../lib/estadoDaPasta";
 import { explicacaoDaEspera, seloDaEspera } from "../lib/condicoes";
@@ -38,6 +39,7 @@ export function Folders({
   runningProfiles,
   queuedProfiles,
   esperando,
+  esperandoPastas,
   removendo,
   onOpenAccounts,
   repeticaoAutomatica = true,
@@ -57,6 +59,8 @@ export function Folders({
   queuedProfiles?: string[];
   /** Por que a sincronização automática espera, de `snapshot.esperando`. */
   esperando?: Espera | null;
+  /** Só estas esperam, de `snapshot.esperandoPastas`; sem isso, todas. */
+  esperandoPastas?: string[] | null;
   /** Pastas sendo removidas: a remoção pode esperar um backup devolver arquivos. */
   removendo?: string[];
   notify: (message: string, kind?: "info" | "ok" | "error") => void;
@@ -155,7 +159,7 @@ export function Folders({
         </div>
       ) : null}
 
-      {esperando && profiles.some((profile) => profile.enabled) ? (
+      {esperando && !esperandoPastas && profiles.some((profile) => profile.enabled) ? (
         <div className="banner info" style={{ marginBottom: 14 }} role="status">
           <Icon name="clock" size={16} />
           <span>{explicacaoDaEspera(esperando, t)}</span>
@@ -184,7 +188,12 @@ export function Folders({
             const provider =
               accounts.find((account) => account.name === profile.account)?.provider ?? "other";
             const backup = eBackup(profile);
-            const estado = estadoDaPasta(profile, runningProfiles, queuedProfiles, esperando);
+            const estado = estadoDaPasta(
+              profile,
+              runningProfiles,
+              queuedProfiles,
+              esperaDaPasta({ esperando, esperandoPastas }, profile.id),
+            );
             const saindo = removendo?.includes(profile.id) === true;
             return (
             <div className="folder-row" key={profile.id}>
@@ -347,11 +356,9 @@ export function Folders({
                 ) : estado === "esperando" ? (
                   <span
                     className="badge muted"
-                    title={
-                      profile.lastSync
-                        ? t("Última verificação {tempo}", { tempo: relativeTime(profile.lastSync) })
-                        : undefined
-                    }
+                    title={`${explicacaoDaEspera(esperando, t)} ${t("Última verificação {tempo}", {
+                      tempo: relativeTime(profile.lastSync),
+                    })}`}
                   >
                     <Icon name="clock" size={12} />
                     {seloDaEspera(esperando, t)}
