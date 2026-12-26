@@ -478,6 +478,28 @@ describe("App: atalhos e sincronizar tudo", () => {
     await waitFor(() => expect(api.startSync).toHaveBeenCalledTimes(1));
     expect(api.startSync).toHaveBeenCalledWith("p2", false);
   });
+
+  it("sincronizar agora em pausa retoma e pede cada pasta ativa uma vez", async () => {
+    configurar([
+      perfil("p1"),
+      perfil("p2"),
+      perfil("p3", { enabled: false }),
+      perfil("p4", { deletesBlocked: true }),
+    ]);
+    await abrir();
+    emitir("sync://snapshot", { ...SNAP, paused: true });
+    // Retomado, o automático ainda espera a tomada: só o pedido da pessoa passa.
+    api.setPaused.mockResolvedValue({ ...SNAP, esperando: "bateria" });
+    emitir("ui://sync-all");
+    await waitFor(() => expect(api.startSync).toHaveBeenCalledTimes(2));
+    await act(async () => {});
+    // O motor não dispara a retomada dele: as mesmas pastas rodariam duas vezes.
+    expect(api.setPaused.mock.calls).toEqual([[false, undefined, false]]);
+    expect(api.startSync.mock.calls).toEqual([
+      ["p1", false],
+      ["p2", false],
+    ]);
+  });
 });
 
 describe("useProfiles.updateProfile", () => {
@@ -620,5 +642,20 @@ describe("pasta já sincronizando (pasta_sincronizando)", () => {
       await result.current.syncAll();
     });
     expect(notify).toHaveBeenCalledWith("Sincronização iniciada.", "ok");
+  });
+
+  it("em pausa: a recusa de retomar não pede nada, e só retomar deixa as pastas com o motor", async () => {
+    const notify = vi.fn();
+    const { result } = renderHook(() => useEngineStatus([perfil("p1")], notify));
+    act(() => result.current.setSnapshot({ ...SNAP, paused: true }));
+    api.setPaused.mockRejectedValueOnce({ message: "o app está se atualizando" });
+    await act(() => result.current.syncAll());
+    expect(notify).toHaveBeenLastCalledWith("o app está se atualizando", "error");
+    expect(api.startSync).not.toHaveBeenCalled();
+
+    api.setPaused.mockClear();
+    await act(() => result.current.togglePause());
+    expect(api.setPaused.mock.calls).toEqual([[false]]);
+    expect(api.startSync).not.toHaveBeenCalled();
   });
 });

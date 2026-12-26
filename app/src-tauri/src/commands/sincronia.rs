@@ -1392,7 +1392,8 @@ async fn conferir_condicoes(state: &AppState, id: &str, pedido: Pedido) -> AppRe
         return Ok(());
     }
     let ajustes = state.settings.lock().await.clone();
-    if state.condicoes.avaliar(&ajustes).await.is_none() {
+    // A pessoa pode ter pedido a pasta durante a leitura.
+    if state.condicoes.avaliar(&ajustes).await.is_none() || state.condicoes.pedida(id) {
         return Ok(());
     }
     state.condicoes.adiar(id, pedido.segue_o_automatico);
@@ -3505,6 +3506,7 @@ pub async fn set_paused(
     state: State<'_, AppState>,
     paused: bool,
     duration_min: Option<u64>,
+    retomar_pastas: Option<bool>,
 ) -> AppResult<Snapshot> {
     // Sob a admissão: a checagem da manutenção e a gravação da pausa não podem
     // se intercalar com `parar_tudo_para_atualizar`, e uma rodada em admissão
@@ -3546,8 +3548,11 @@ pub async fn set_paused(
         avisar_parada_pendente(&state, falhas, None).await;
     } else {
         // A janela recebe o estado já sem pausa; as rodadas (com a conferência
-        // de segurança de cada pasta) começam em segundo plano.
-        disparar_retomada(&app, &state);
+        // de segurança de cada pasta) começam em segundo plano. `false`: a janela
+        // vai pedir as pastas ela mesma ("Sincronizar agora" em pausa).
+        if retomar_pastas.unwrap_or(true) {
+            disparar_retomada(&app, &state);
+        }
     }
 
     // Uma rodada que já tinha terminado foi aplicada ao ser parada.

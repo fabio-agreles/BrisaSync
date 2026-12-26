@@ -46,13 +46,15 @@ export function useEngineStatus(profiles: Profile[], notify: NotifyFn) {
 
   const syncAll = useCallback(async () => {
     if (snapshot.paused) {
+      // Retoma e segue para os pedidos: a retomada é automática e pode esperar o
+      // horário, a tomada ou outra rede; o pedido da pessoa não. Sem a retomada do
+      // motor, que rodaria as mesmas pastas outra vez.
       try {
-        setSnapshot(await api.setPaused(false));
-        notify(tr("Sincronização retomada."), "ok");
+        setSnapshot(await api.setPaused(false, undefined, false));
       } catch (cause) {
         notify(errorMessage(cause), "error");
+        return;
       }
-      return;
     }
     const ativas = profiles.filter((profile) => profile.enabled);
     // Pasta com exclusões barradas espera a decisão do usuário: rodar de novo
@@ -61,6 +63,7 @@ export function useEngineStatus(profiles: Profile[], notify: NotifyFn) {
     const targets = ativas.filter((profile) => !esperaDecisao(profile));
     const barradas = ativas.length - targets.length;
     if (targets.length === 0) {
+      if (snapshot.paused) notify(tr("Sincronização retomada."), "ok");
       notify(
         barradas > 0
           ? tr("Pastas que esperam uma decisão sua ficaram de fora. Decida em Pastas.")

@@ -54,7 +54,8 @@ export type Backend = {
    * responde com a pasta já livre.
    */
   cancelPreview(id: string, pedido: number): Promise<void>;
-  setPaused(paused: boolean, durationMin?: number): Promise<Snapshot>;
+  /** `retomarPastas: false` = quem retoma vai pedir as pastas ele mesmo. */
+  setPaused(paused: boolean, durationMin?: number, retomarPastas?: boolean): Promise<Snapshot>;
   stopAll(): Promise<Snapshot>;
   syncStatus(): Promise<Snapshot>;
   recentActivity(): Promise<ActivityEntry[]>;
@@ -147,7 +148,8 @@ const desktop: Backend = {
   startSync: (id, resync, force) => invoke("start_sync", { id, resync, force }),
   previewSync: (id, pedido) => invoke("preview_sync", { id, pedido }),
   cancelPreview: (id, pedido) => invoke("cancel_preview", { id, pedido }),
-  setPaused: (paused, durationMin) => invoke("set_paused", { paused, durationMin }),
+  setPaused: (paused, durationMin, retomarPastas) =>
+    invoke("set_paused", { paused, durationMin, retomarPastas }),
   stopAll: () => invoke("stop_all"),
   syncStatus: () => invoke("sync_status"),
   recentActivity: () => invoke("recent_activity"),
