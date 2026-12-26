@@ -50,6 +50,7 @@ o rclone embutido.
 | Verificação periódica da nuvem (1/5/15/30/60 min, ajustável) | ✅ |
 | Nova tentativa automática em falhas de rede (15 s / 60 s / 180 s) | ✅ |
 | Enviar e baixar arquivos avulsos na aba Arquivos | ✅ |
+| Copiar pastas e arquivos de uma nuvem para outra, sem trocar nada no destino | ✅ |
 | Tamanho e contagem de itens da pasta aberta (`operations/size`) | ✅ |
 | Flatpak (GNOME 50, rclone + bandeja embutidos, build **offline** com crates/npm/Go vendorizados) | ✅ construído e instalado localmente |
 | Pacotes `.deb` e AppImage com rclone embutido | ✅ gerados e testados |
@@ -398,6 +399,8 @@ Cada pasta é um par `conta:caminho ←→ pasta local`. O app usa `sync/bisync`
   redefine o app enquanto houver a cópia `.bak` ao lado: ele a recupera e avisa.
   Para redefinir, apague os dois.
 - Lixeira na nuvem: `.brisasync-lixeira/<id da pasta>` na própria conta, 30 dias.
+- Cópia entre nuvens em curso ou interrompida: `.brisasync-lixeira/entre-nuvens/<dia>` na
+  conta de destino, 30 dias; o registro do que já subiu fica em `copias-entre-nuvens/`.
   Depois disso o app apaga de vez no Google Drive (`use_trash=false`) e no
   OneDrive (`hard_delete=true`); no Dropbox e no Nextcloud vai para a área de
   excluídos do provedor (ver `fs_para_apagar_de_vez`). Se apagar de vez falhar
