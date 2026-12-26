@@ -3215,8 +3215,10 @@ pub(crate) async fn podar_lixeiras_da_conta(state: &AppState, conta: &str, prove
         let Some(poda) = podar_dias_vencidos(state, conta, Some(provedor), &base).await else {
             continue;
         };
-        // `envios` não é pasta cadastrada, mas também não deve sumir.
-        let cadastrada = sub == "envios" || cadastradas.contains(&sub);
+        // `envios` e `entre-nuvens` não são pastas cadastradas, mas também não
+        // devem sumir.
+        let cadastrada =
+            sub == "envios" || sub == super::provisorio::PASTA || cadastradas.contains(&sub);
         if lixeira_orfa_esvaziou(poda, cadastrada) {
             // `rmdirs` só tira diretórios vazios: nada com conteúdo se perde.
             // Pela mesma via da poda, para a pasta vazia não ir parar na

@@ -65,7 +65,7 @@ pub type Dias = BTreeMap<String, BTreeMap<String, Valores>>;
 pub struct DiaDeVolume {
     dia: String,
     conta: String,
-    bytes: u64,
+    pub(crate) bytes: u64,
     enviados: u32,
     recebidos: u32,
 }

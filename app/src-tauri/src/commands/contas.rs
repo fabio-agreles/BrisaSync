@@ -474,6 +474,12 @@ pub async fn delete_account(
     state: State<'_, AppState>,
     account: String,
 ) -> AppResult<()> {
+    if state.entre_nuvens.usa(&account) {
+        return Err(AppError::new(crate::idioma::texto(
+            "esta conta está numa cópia entre nuvens; espere terminar ou cancele-a",
+            "this account is in a copy between clouds; wait for it to finish or cancel it",
+        )));
+    }
     // Pode ser o primeiro comando depois de abrir o app: garante o daemon.
     state.rclone.ensure().await?;
     // Da conferência das pastas até o `config/delete`, a trava de `profiles`

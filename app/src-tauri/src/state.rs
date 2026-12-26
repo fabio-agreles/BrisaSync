@@ -160,6 +160,8 @@ pub struct AppState {
     pub volume: std::sync::Arc<crate::volume::Volume>,
     /// Quando o automático pode rodar, e as pastas que esperam por isso.
     pub condicoes: crate::condicoes::Condicoes,
+    /// A cópia entre nuvens em curso, ou o resultado da última.
+    pub entre_nuvens: crate::commands::EntreNuvens,
     /// Pastas que esperam `vez_da_rodada` (ver `entrar_na_fila`).
     na_fila: std::sync::Mutex<HashSet<String>>,
     /// Prévias em curso (preparando, esperando a vez ou simulando). Não são
@@ -233,7 +235,7 @@ struct EstadoDaLixeiraNaNuvem {
     /// Contas cujo `envios/` está sendo apagado: nenhum envio começa nelas.
     envios_bloqueados: HashSet<String>,
     /// Pastas reservadas (`begin_start`) só porque a lixeira delas está sendo
-    /// apagada: não estão sincronizando (ver `AppState::pastas_sincronizando`).
+    /// apagada ou uma cópia entre nuvens pode escrever nelas: não estão sincronizando (ver `AppState::pastas_sincronizando`).
     reservadas: HashSet<String>,
     /// Última medida boa por conta: `(lida_em_ms, tamanho)`.
     medidas: HashMap<String, (u64, FolderSize)>,
@@ -538,6 +540,7 @@ impl AppState {
             vez_da_rodada: Mutex::new(()),
             volume: std::sync::Arc::new(volume),
             condicoes: crate::condicoes::Condicoes::default(),
+            entre_nuvens: crate::commands::EntreNuvens::default(),
             na_fila: std::sync::Mutex::new(HashSet::new()),
             previas: std::sync::Mutex::default(),
         }
@@ -703,6 +706,18 @@ impl AppState {
 
     pub async fn end_start(&self, profile_id: &str) {
         self.starting.lock().await.remove(profile_id);
+    }
+
+    /// `end_start` para um `Drop`. Ninguém segura essa trava durante um `await`:
+    /// a espera é de instantes.
+    pub(crate) fn soltar_pasta(&self, profile_id: &str) {
+        loop {
+            if let Ok(mut pastas) = self.starting.try_lock() {
+                pastas.remove(profile_id);
+                return;
+            }
+            std::thread::yield_now();
+        }
     }
 
     /// Tarefas de sincronização que o app disparou e ainda não viu terminar.

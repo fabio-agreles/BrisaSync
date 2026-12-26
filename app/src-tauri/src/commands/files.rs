@@ -748,7 +748,7 @@ fn pasta_sincronizando() -> AppError {
 /// para nenhum bisync começar enquanto o envio ou o download mexe nelas. Se
 /// alguma já está em preparação ou rodando, libera as já reservadas e devolve
 /// `pasta_sincronizando`.
-async fn reservar_pastas(state: &AppState, ids: &[String]) -> AppResult<()> {
+pub(super) async fn reservar_pastas(state: &AppState, ids: &[String]) -> AppResult<()> {
     let mut reservadas = Vec::new();
     for id in ids {
         let reservou = state.begin_start(id).await;
@@ -2426,7 +2426,7 @@ fn medida_cancelada() -> AppError {
 }
 
 /// Dispara `metodo` como job assíncrono no daemon da `geracao` e devolve o id.
-async fn iniciar_job(
+pub(super) async fn iniciar_job(
     state: &AppState,
     geracao: u64,
     metodo: &str,
@@ -2448,7 +2448,7 @@ async fn iniciar_job(
         })
 }
 
-async fn parar_job(state: &AppState, jobid: u64, geracao: u64) {
+pub(super) async fn parar_job(state: &AppState, jobid: u64, geracao: u64) {
     let _ = state
         .rclone
         .call_na_geracao(
@@ -3031,9 +3031,10 @@ pub(crate) async fn esvaziar_lixeira_da_nuvem(
         // Unidade da subpasta: itens de outra unidade dentro dela são pastas
         // compartilhadas (OneDrive).
         let unidade = unidade_do_id(&item.id);
-        // `envios`: backups da aba Arquivos, gravados pelo `conta:`. As demais
+        // `envios` e `entre-nuvens` são da aba Arquivos, gravados pelo `conta:`. As demais
         // são de uma pasta sincronizada (`backupDir1` do bisync dela).
-        let bloqueio = if sub == "envios" {
+        let da_aba_arquivos = sub == "envios" || sub == super::provisorio::PASTA;
+        let bloqueio = if da_aba_arquivos {
             match state.lixeira_nuvem.bloquear_envios(account) {
                 Some(bloqueio) => Some(bloqueio),
                 None => {
@@ -3094,8 +3095,11 @@ pub(crate) async fn esvaziar_lixeira_da_nuvem(
             Ok(None) => {}
             Err(erro) => anotar(&base, Err(erro)),
         }
+        if sub == super::provisorio::PASTA {
+            super::provisorio::esquecer_conta(&state.dir, account);
+        }
         drop(bloqueio);
-        if sub != "envios" {
+        if !da_aba_arquivos {
             liberar_lixeira_da_pasta(state, sub).await;
         }
     }
