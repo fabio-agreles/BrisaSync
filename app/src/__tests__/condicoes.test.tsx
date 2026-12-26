@@ -187,6 +187,38 @@ describe("automático desligado, com uma nova tentativa adiada", () => {
   });
 });
 
+describe("pasta com erro cuja nova tentativa espera", () => {
+  const comErro = { ...pasta, lastError: "dial tcp: i/o timeout", lastErrorCode: "rede" };
+  const mostrar = (profile: typeof comErro, esperandoPastas: string[] | null) =>
+    render(
+      <Folders
+        profiles={[profile]}
+        accounts={[]}
+        onAddFolder={() => {}}
+        onUpdate={async () => true}
+        onDelete={() => {}}
+        onSync={() => {}}
+        esperando="bateria"
+        esperandoPastas={esperandoPastas}
+        notify={() => {}}
+      />,
+    );
+
+  it("diz junto do erro que ela espera a tomada", () => {
+    mostrar(comErro, ["p1"]);
+    expect(screen.getByText("Sem conexão com a nuvem")).toBeInTheDocument();
+    expect(screen.getByText("A nova tentativa espera a tomada.")).toBeInTheDocument();
+  });
+
+  it("não diz se não é ela que espera, nem se ela espera uma decisão", () => {
+    const { unmount } = mostrar(comErro, ["p2"]);
+    expect(screen.queryByText(/A nova tentativa espera/)).toBeNull();
+    unmount();
+    mostrar({ ...comErro, deletesBlocked: true, lastErrorCode: "exclusoes" }, ["p1"]);
+    expect(screen.queryByText(/A nova tentativa espera/)).toBeNull();
+  });
+});
+
 describe("Ajustes: quando sincronizar sozinho", () => {
   async function abrir(extra: Partial<Settings> = {}, sabeDaRede = true) {
     vi.spyOn(api, "meteredSupported").mockResolvedValue(sabeDaRede);

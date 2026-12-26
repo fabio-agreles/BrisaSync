@@ -27,6 +27,13 @@ export function explicacaoDaEspera(espera: Espera | null | undefined, tr: Tr): s
   return `${motivo} ${tr("“Sincronizar agora” continua funcionando.")}`;
 }
 
+/** Junto do erro de uma pasta: a tentativa automática não vem agora. */
+export function esperaDaNovaTentativa(espera: Espera, tr: Tr): string {
+  if (espera === "bateria") return tr("A nova tentativa espera a tomada.");
+  if (espera === "rede") return tr("A nova tentativa espera outra rede.");
+  return tr("A nova tentativa espera o horário escolhido nos Ajustes.");
+}
+
 /** `1320` → `22:00`, como o idioma escreve as horas. */
 export function horaDoDia(minutos: number, lang: string): string {
   return new Date(2026, 0, 1, Math.floor(minutos / 60), minutos % 60).toLocaleTimeString(lang, {

@@ -11,9 +11,10 @@ import {
   dicaDaFila,
   esperaRessincronizar,
   esperaDaPasta,
+  esperaDecisao,
   estadoDaPasta,
 } from "../lib/estadoDaPasta";
-import { explicacaoDaEspera, seloDaEspera } from "../lib/condicoes";
+import { explicacaoDaEspera, seloDaEspera, esperaDaNovaTentativa } from "../lib/condicoes";
 import { causaDaPasta } from "../lib/erros";
 import { useT } from "../lib/i18n";
 import { eBackup, eDoisSentidos, modoDaPasta } from "../lib/modoDaPasta";
@@ -188,12 +189,8 @@ export function Folders({
             const provider =
               accounts.find((account) => account.name === profile.account)?.provider ?? "other";
             const backup = eBackup(profile);
-            const estado = estadoDaPasta(
-              profile,
-              runningProfiles,
-              queuedProfiles,
-              esperaDaPasta({ esperando, esperandoPastas }, profile.id),
-            );
+            const espera = esperaDaPasta({ esperando, esperandoPastas }, profile.id);
+            const estado = estadoDaPasta(profile, runningProfiles, queuedProfiles, espera);
             const saindo = removendo?.includes(profile.id) === true;
             return (
             <div className="folder-row" key={profile.id}>
@@ -347,6 +344,9 @@ export function Folders({
                               </>
                             ) : null}
                           </div>
+                        ) : null}
+                        {espera && profile.enabled && !esperaDecisao(profile) ? (
+                          <div className="folder-hint">{esperaDaNovaTentativa(espera, t)}</div>
                         ) : null}
                       </>
                     );
