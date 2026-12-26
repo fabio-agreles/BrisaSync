@@ -819,6 +819,7 @@ const EN: Record<string, string> = {
   "Esperando o horário": "Waiting for the scheduled time",
   "Esperando a tomada": "Waiting for power",
   "Rede limitada": "Metered network",
+  esperando: "waiting",
   "esperando o horário": "waiting for the scheduled time",
   "esperando a tomada": "waiting for power",
   "rede limitada": "metered network",

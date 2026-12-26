@@ -226,7 +226,7 @@ describe("importar configurações", () => {
 
   it("todo ajuste que viaja tem nome, também em inglês", () => {
     const nomes = Object.values(NOME_DO_AJUSTE);
-    expect(nomes).toHaveLength(13);
+    expect(nomes).toHaveLength(17);
     for (const nome of nomes) expect(DICIONARIO_EN).toHaveProperty([nome]);
   });
 });

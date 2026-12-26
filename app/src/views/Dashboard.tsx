@@ -6,7 +6,7 @@ import { MenuAcoes } from "../components/MenuAcoes";
 import { Modal } from "../components/Modal";
 import { resumoTexto } from "../lib/files";
 import { clock, formatBytes, formatEta, formatSpeed, relativeTime } from "../lib/format";
-import { explicacaoDaEspera, seloDaEspera, tituloDaEspera } from "../lib/condicoes";
+import { explicacaoDaEspera, tituloDaEspera } from "../lib/condicoes";
 import { dicaDaFila, estadoDaPasta, estadoGeral, textoDePastasComErro } from "../lib/estadoDaPasta";
 import { useT } from "../lib/i18n";
 import { eBackup } from "../lib/modoDaPasta";
@@ -92,9 +92,11 @@ export function Dashboard({
       ? ""
       : geral === "erro"
         ? "error"
-        : geral === "emDia"
-          ? "idle"
-          : "";
+        : geral === "esperando"
+          ? "waiting"
+          : geral === "emDia"
+            ? "idle"
+            : "";
   const title =
     geral === "pausado"
       ? t("Sincronização pausada")
@@ -108,9 +110,9 @@ export function Dashboard({
               ? t("Nenhuma pasta ativa")
               : geral === "esperando"
                 ? tituloDaEspera(snapshot.esperando, t)
-              : geral === "aguardando"
-                ? t("Aguardando a primeira sincronização")
-                : t("Tudo em dia");
+                : geral === "aguardando"
+                  ? t("Aguardando a primeira sincronização")
+                  : t("Tudo em dia");
   const subtitle = snapshot.paused
     ? snapshot.pauseUntil
       ? t("Retoma automaticamente às {hora}.", { hora: clock(snapshot.pauseUntil) })
@@ -695,9 +697,10 @@ function SeloDaPasta({
     case "desativada":
       return <span className="badge muted">{t("desativada")}</span>;
     case "esperando":
+      // Curto: o cartão é estreito, e o motivo já está no alto desta tela.
       return (
         <span className="badge muted" title={explicacaoDaEspera(esperando, t)}>
-          {seloDaEspera(esperando, t)}
+          {t("esperando")}
         </span>
       );
     case "primeira":

@@ -118,7 +118,10 @@ describe("o automático esperando", () => {
     );
     expect(screen.getByRole("heading", { name: "Esperando o horário" })).toBeInTheDocument();
     expect(screen.getByText(/“Sincronizar agora” continua funcionando/)).toBeInTheDocument();
-    expect(screen.getByText("esperando o horário")).toBeInTheDocument();
+    expect(screen.getByText("esperando")).toHaveAttribute(
+      "title",
+      expect.stringContaining("horário escolhido"),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Sincronizar agora" }));
     expect(onSyncAll).toHaveBeenCalled();
   });

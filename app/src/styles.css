@@ -2838,10 +2838,12 @@ a {
 
 /* Com erro, o destaque ganha mais um botão, que não cabe ao lado do título. */
 @media (max-width: 1000px) {
-  .hero.error .hero-top {
+  .hero.error .hero-top,
+  .hero.waiting .hero-top {
     flex-wrap: wrap;
   }
-  .hero.error .hero-actions {
+  .hero.error .hero-actions,
+  .hero.waiting .hero-actions {
     margin-left: 0;
   }
 }
