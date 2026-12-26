@@ -8,6 +8,7 @@
 use crate::models::Settings;
 use serde::Serialize;
 use std::collections::HashMap;
+#[cfg(target_os = "linux")]
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -132,11 +133,14 @@ pub fn para_o_diagnostico(cfg: &Settings) -> String {
 
 // ------------------------------------------------------------------ leituras ---
 
+/// A última resposta e quando veio; `None` = ainda não perguntou.
+type Lida<T> = Option<(Instant, Option<T>)>;
+
 /// Uma pergunta ao sistema, feita numa thread própria: `/sys` e o D-Bus podem não
 /// responder. Uma leitura por vez, mesmo travada, e a resposta fica guardada.
 struct Leitura<T> {
     ler: Arc<dyn Fn() -> Option<T> + Send + Sync>,
-    lida: Arc<watch::Sender<Option<(Instant, Option<T>)>>>,
+    lida: Arc<watch::Sender<Lida<T>>>,
     lendo: Arc<AtomicBool>,
 }
 
@@ -149,7 +153,7 @@ impl<T: Copy + Send + Sync + 'static> Leitura<T> {
         }
     }
 
-    fn vale(lida: &Option<(Instant, Option<T>)>) -> bool {
+    fn vale(lida: &Lida<T>) -> bool {
         lida.is_some_and(|(quando, _)| quando.elapsed() < VALIDADE_DA_LEITURA)
     }
 

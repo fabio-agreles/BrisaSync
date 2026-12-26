@@ -338,6 +338,9 @@ pendências (`$HOME` apenas, `aarch64`, metainfo), veja
 3. Daí em diante é automático: mudanças na pasta local sobem em segundos (o app
    observa os arquivos) e a nuvem é conferida no intervalo escolhido em **Ajustes**
    (1, 5, 15, 30 ou 60 minutos). Verificações sem novidade não ocupam a atividade.
+   Em **Ajustes → Quando sincronizar sozinho** dá para limitar isso a um horário, a
+   ter bateria suficiente e, no Linux, a redes não limitadas. O que mudar durante a
+   espera é sincronizado depois, e **Sincronizar agora** funciona sempre.
 4. Acompanhe em **Visão geral** (fila, velocidade, ETA) e **Atividade**.
 5. Ao mudar conta ou caminhos de uma pasta, a próxima execução ressincroniza
    automaticamente.
