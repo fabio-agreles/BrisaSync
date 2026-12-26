@@ -244,6 +244,68 @@ export type EsvaziamentoDaNuvem = {
   erro?: string;
 };
 
+/** Um lugar numa conta conectada. */
+export type Local = { conta: string; caminho: string };
+
+export type FaseDaCopia =
+  | "comparando"
+  | "enviando"
+  | "conferindo"
+  | "movendo"
+  | "verificando"
+  | "terminada";
+
+/** Uma cópia entre nuvens, em curso ou terminada e ainda não dispensada. */
+export type ProgressoDaCopia = {
+  id: number;
+  origem: Local;
+  destino: Local;
+  nome: string;
+  fase: FaseDaCopia;
+  /** Arquivos já no lugar, de `total`. */
+  feitos: number;
+  total: number;
+  bytes: number;
+  /** `null` quando algum tem tamanho desconhecido. */
+  totalBytes: number | null;
+  /** Pastas sincronizadas que esperam a cópia terminar. */
+  pastas: string[];
+  cancelando: boolean;
+  resultado: ResultadoDaCopia | null;
+};
+
+export type ResultadoDaCopia = {
+  copiados: number;
+  /** Já existiam no destino, iguais. */
+  iguais: number;
+  /** Os iguais foram comparados só pelo tamanho. */
+  iguaisSoNoTamanho: boolean;
+  /** Já existiam, com outro conteúdo. */
+  diferentes: number;
+  /** Já existiam, e não há como comparar. */
+  semComoSaber: number;
+  /** O lugar foi ocupado durante a cópia. */
+  ocupados: number;
+  falhas: number;
+  nomesDiferentes: string[];
+  nomesSemComoSaber: string[];
+  nomesOcupados: string[];
+  detalhesDasFalhas: { nome: string; motivo: string }[];
+  conferencia: {
+    conferem: number;
+    divergem: number;
+    semComoSaber: number;
+    soTamanho: boolean;
+    nomes: string[];
+  } | null;
+  conferenciaPulada: boolean;
+  cancelada: boolean;
+  /** A cópia parou antes do fim. */
+  erro: string | null;
+  /** Ficou guardado na conta de destino algo que subiu e não foi para o lugar. */
+  sobrou: boolean;
+};
+
 export type RemoteEntry = {
   name: string;
   path: string;

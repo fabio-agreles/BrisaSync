@@ -6,9 +6,11 @@ import type {
   Espera,
   EscolhasDaImportacao,
   GrupoDaPrevia,
+  Local,
   NewProfile,
   Previa,
   Profile,
+  ProgressoDaCopia,
   RemoteEntry,
   ResultadoDaImportacao,
   ResumoDaImportacao,
@@ -591,6 +593,40 @@ class DemoBackend {
     return `${localDir}/${remotePath.split("/").pop() ?? "arquivo"}`;
   }
 
+  private copia: ProgressoDaCopia | null = copiaDeDemonstracao();
+
+  async copyBetweenClouds(origem: Local, destino: Local) {
+    await delay(300);
+    this.copia = {
+      ...copiaEmCurso,
+      origem,
+      destino,
+      nome: origem.caminho.split("/").pop() ?? "",
+      bytes: 0,
+      feitos: 0,
+      fase: "comparando",
+    };
+    return 1;
+  }
+
+  /// Cada leitura avança um pouco, até o resultado.
+  async cloudCopyStatus() {
+    await delay(40);
+    const { copia } = this;
+    if (copia && !cenarioDaCopia()) this.copia = avancarCopia(copia);
+    return copia;
+  }
+
+  async cancelCloudCopy() {
+    if (this.copia) this.copia = { ...this.copia, cancelando: true };
+  }
+
+  async skipCloudCopyCheck() {}
+
+  async dismissCloudCopy() {
+    this.copia = null;
+  }
+
   async listRemote(account: string, path: string) {
     await delay(180);
     const key = `${account}:${path}`;
@@ -934,6 +970,76 @@ class DemoBackend {
       esperando: this.paused ? null : esperaDeDemonstracao(),
     };
   }
+}
+
+const copiaEmCurso: ProgressoDaCopia = {
+  id: 1,
+  origem: { conta: "pessoal", caminho: "Projetos" },
+  destino: { conta: "trabalho", caminho: "Documentos/Clientes" },
+  nome: "Projetos",
+  fase: "enviando",
+  feitos: 0,
+  total: 128,
+  bytes: 212 * MB,
+  totalBytes: 640 * MB,
+  pastas: ["demo-3"],
+  cancelando: false,
+  resultado: null,
+};
+
+const copiaTerminada: ProgressoDaCopia = {
+  ...copiaEmCurso,
+  fase: "terminada",
+  pastas: [],
+  resultado: {
+    copiados: 121,
+    iguais: 14,
+    iguaisSoNoTamanho: false,
+    diferentes: 2,
+    semComoSaber: 1,
+    ocupados: 1,
+    falhas: 1,
+    nomesDiferentes: ["briefing.md", "BrisaSync/notas.txt"],
+    nomesSemComoSaber: ["Ata da reunião.docx"],
+    nomesOcupados: ["Contratos/2026/Contrato de prestação de serviços - versão assinada.pdf"],
+    detalhesDasFalhas: [{ nome: "gravação.mp4", motivo: "mudou na origem durante a cópia" }],
+    conferencia: { conferem: 118, divergem: 0, semComoSaber: 3, soTamanho: true, nomes: [] },
+    conferenciaPulada: false,
+    cancelada: false,
+    erro: null,
+    sobrou: true,
+  },
+};
+
+/// `?estado=copiando` e `copiado`: a cópia entre nuvens parada numa fase.
+function cenarioDaCopia(): "copiando" | "copiado" | null {
+  if (typeof window === "undefined") return null;
+  const estado = new URLSearchParams(window.location.search).get("estado");
+  return estado === "copiando" || estado === "copiado" ? estado : null;
+}
+
+function copiaDeDemonstracao(): ProgressoDaCopia | null {
+  const cenario = cenarioDaCopia();
+  if (cenario === null) return null;
+  return cenario === "copiando" ? copiaEmCurso : copiaTerminada;
+}
+
+function avancarCopia(copia: ProgressoDaCopia): ProgressoDaCopia {
+  if (copia.fase === "terminada") return copia;
+  if (copia.cancelando) {
+    const nada = { copiados: 0, iguais: 0, diferentes: 0, semComoSaber: 0, ocupados: 0, falhas: 0 };
+    const cancelada = { ...nada, conferencia: null, cancelada: true };
+    return {
+      ...copia,
+      fase: "terminada",
+      pastas: [],
+      resultado: { ...copiaTerminada.resultado!, ...cancelada },
+    };
+  }
+  const total = copia.totalBytes ?? 0;
+  const bytes = Math.min(total, copia.bytes + 160 * MB);
+  if (bytes < total) return { ...copia, fase: "enviando", bytes };
+  return { ...copiaTerminada, origem: copia.origem, destino: copia.destino, nome: copia.nome };
 }
 
 const TREE: Record<string, RemoteEntry[]> = {

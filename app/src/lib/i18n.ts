@@ -1438,6 +1438,79 @@ const EN: Record<string, string> = {
   "1 subpasta de fora: {nomes}": "1 subfolder left out: {nomes}",
   "{n} subpastas de fora: {nomes}": "{n} subfolders left out: {nomes}",
   "Intervalo próprio: {n} min": "Own interval: {n} min",
+  // Cópia entre nuvens
+  "{nomes} e mais {n}": "{nomes} and {n} more",
+  "{pasta} espera a cópia terminar para sincronizar.":
+    "{pasta} waits for the copy to finish before syncing.",
+  "{pastas} esperam a cópia terminar para sincronizar.":
+    "{pastas} wait for the copy to finish before syncing.",
+  "A conferência final não foi feita.": "The final check was not done.",
+  "A cópia parou antes do fim": "The copy stopped before the end",
+  "Andamento da cópia": "Copy progress",
+  "Cancelando…": "Cancelling…",
+  "Conferindo o que chegou…": "Checking what arrived…",
+  "Conta de destino": "Destination account",
+  "Cópia cancelada": "Copy cancelled",
+  "Cópia concluída": "Copy finished",
+  "Cópia concluída com falhas": "Copy finished with failures",
+  "Cópia entre nuvens": "Copy between clouds",
+  "Copiando “{nome}”": "Copying “{nome}”",
+  "Copiar “{nome}” para outra nuvem": "Copy “{nome}” to another cloud",
+  "Copiar {nome} para outra nuvem": "Copy {nome} to another cloud",
+  "Copiar para outra nuvem": "Copy to another cloud",
+  "Documentos, planilhas e apresentações do Google viram arquivos do Office. Pastas vazias não são copiadas.":
+    "Google Docs, Sheets and Slides become Office files. Empty folders are not copied.",
+  "Enviando: {feito}": "Sending: {feito}",
+  "Enviando: {feito} de {total}": "Sending: {feito} of {total}",
+  "Espere a cópia entre nuvens em andamento terminar":
+    "Wait for the current copy between clouds to finish",
+  "Há uma cópia entre nuvens em andamento. Se o app for encerrado agora, ela para e não continua sozinha; repetir a cópia completa o que faltar.":
+    "A copy between clouds is in progress. If the app quits now, it stops and does not resume on its own; repeating the copy completes what is missing.",
+  "Nada é apagado nem substituído: o que já existe no destino fica como está.":
+    "Nothing is deleted or replaced: what already exists at the destination stays as it is.",
+  "Nenhum arquivo copiado.": "No files copied.",
+  "O que já tinha sido enviado ficou guardado na lixeira do BrisaSync da conta de destino, ocupa espaço nela e sai sozinho em 30 dias. Repetir a cópia aproveita o que serve.":
+    "What had already been sent was kept in the BrisaSync trash of the destination account. It takes up space there and is removed on its own after 30 days. Repeating the copy reuses what it can.",
+  "Os arquivos já foram copiados. Conferindo com a origem…":
+    "The files have been copied. Checking them against the source…",
+  "Os dados passam por este computador e usam a sua internet para baixar e enviar. Deixe o app aberto até terminar.":
+    "The data goes through this computer and uses your internet to download and upload. Keep the app open until it finishes.",
+  "Pasta de destino": "Destination folder",
+  "Pondo no lugar: {n} de {total}": "Putting in place: {n} of {total}",
+  "Pular conferência": "Skip check",
+  "Vendo o que já existe no destino…": "Looking at what already exists at the destination…",
+  "1 arquivo copiado.": "1 file copied.",
+  "{n} arquivos copiados.": "{n} files copied.",
+  "1 já existia, com o mesmo tamanho.": "1 already existed, with the same size.",
+  "{n} já existiam, com o mesmo tamanho.": "{n} already existed, with the same size.",
+  "1 já existia, igual.": "1 already existed, identical.",
+  "{n} já existiam, iguais.": "{n} already existed, identical.",
+  "1 já existia com outro conteúdo e ficou como estava.":
+    "1 already existed with different content and was left as it was.",
+  "{n} já existiam com outro conteúdo e ficaram como estavam.":
+    "{n} already existed with different content and were left as they were.",
+  "1 já existia e não dá para saber se é igual; ficou como estava.":
+    "1 already existed and there is no way to tell if it is identical; it was left as it was.",
+  "{n} já existiam e não dá para saber se são iguais; ficaram como estavam.":
+    "{n} already existed and there is no way to tell if they are identical; they were left as they were.",
+  "1 não foi copiado porque o lugar foi ocupado durante a cópia.":
+    "1 was not copied because its place was taken during the copy.",
+  "{n} não foram copiados porque o lugar foi ocupado durante a cópia.":
+    "{n} were not copied because their places were taken during the copy.",
+  "1 não foi copiado.": "1 was not copied.",
+  "{n} não foram copiados.": "{n} were not copied.",
+  "Na conferência, 1 está diferente da origem.": "In the check, 1 differs from the source.",
+  "Na conferência, {n} estão diferentes da origem.": "In the check, {n} differ from the source.",
+  "Na conferência, 1 confere pelo tamanho. Estas nuvens não permitem comparar o conteúdo.":
+    "In the check, 1 matches by size. These clouds do not allow comparing the content.",
+  "Na conferência, {n} conferem pelo tamanho. Estas nuvens não permitem comparar o conteúdo.":
+    "In the check, {n} match by size. These clouds do not allow comparing the content.",
+  "Na conferência, 1 está igual à origem.": "In the check, 1 is identical to the source.",
+  "Na conferência, {n} estão iguais à origem.": "In the check, {n} are identical to the source.",
+  "1 não dá para conferir: a nuvem de origem não informa o tamanho.":
+    "1 can't be checked: the source cloud does not report its size.",
+  "{n} não dá para conferir: a nuvem de origem não informa o tamanho.":
+    "{n} can't be checked: the source cloud does not report their size.",
 };
 
 export type ChaveDeTraducao = keyof typeof EN;

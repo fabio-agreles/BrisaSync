@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ask, open } from "@tauri-apps/plugin-dialog";
+import { CopiarParaNuvemModal } from "../components/CopiarParaNuvemModal";
 import { Icon } from "../components/Icons";
 import { causaDoErro } from "../lib/erros";
 import { api, errorCode, errorMessage, isDesktop } from "../lib/bridge";
@@ -19,6 +20,8 @@ export function Files({
   onPath,
   onAddAccount,
   onOpenAccounts,
+  copiando = false,
+  onCopiaIniciada,
   notify,
 }: {
   accounts: Account[];
@@ -30,6 +33,9 @@ export function Files({
   onAddAccount: () => void;
   /// Leva a Visão geral → Contas, quando o erro se resolve conectando a conta de novo.
   onOpenAccounts?: () => void;
+  /// Já há uma cópia entre nuvens em curso: só uma por vez.
+  copiando?: boolean;
+  onCopiaIniciada?: () => void;
   notify: (message: string, kind?: "info" | "ok" | "error") => void;
 }) {
   const t = useT();
@@ -72,6 +78,8 @@ export function Files({
     null,
   );
   const [dragging, setDragging] = useState(false);
+  /// O item a copiar para outra nuvem, com a conta da listagem em que ele apareceu.
+  const [aCopiar, setACopiar] = useState<{ conta: string; item: RemoteEntry } | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
 
   const load = useCallback(async () => {
@@ -719,6 +727,24 @@ export function Files({
                           />
                         </button>
                       ) : null}
+                      {accounts.length > 1 && atual ? (
+                        <button
+                          className="tiny-btn"
+                          title={
+                            copiando
+                              ? t("Espere a cópia entre nuvens em andamento terminar")
+                              : t("Copiar para outra nuvem")
+                          }
+                          aria-label={t("Copiar {nome} para outra nuvem", { nome: entry.name })}
+                          disabled={copiando}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setACopiar({ conta: atual.account, item: entry });
+                          }}
+                        >
+                          <Icon name="copy" size={14} />
+                        </button>
+                      ) : null}
                       <button
                         className="tiny-btn"
                         title={entry.isDir ? t("Abrir") : t("Copiar caminho")}
@@ -778,6 +804,16 @@ export function Files({
           </table>
         )}
       </section>
+
+      {aCopiar ? (
+        <CopiarParaNuvemModal
+          contas={accounts.filter((outra) => outra.name !== aCopiar.conta)}
+          conta={aCopiar.conta}
+          item={aCopiar.item}
+          onClose={() => setACopiar(null)}
+          onComecou={() => onCopiaIniciada?.()}
+        />
+      ) : null}
 
       <p className="muted" style={{ fontSize: "var(--fs-sm)", marginTop: 10 }}>
         {t("Enviar e baixar arquivos avulsos não substitui uma pasta de sincronização: para manter tudo igual nos dois lados, crie um par em")}{" "}

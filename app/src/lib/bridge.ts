@@ -10,10 +10,12 @@ import type {
   EscolhasDaImportacao,
   EsvaziamentoDaNuvem,
   FolderSize,
+  Local,
   NewProfile,
   OAuthInfo,
   Previa,
   Profile,
+  ProgressoDaCopia,
   RemoteEntry,
   ResultadoDaImportacao,
   ResumoDaImportacao,
@@ -70,6 +72,12 @@ export type Backend = {
   folderSize(account: string, path: string): Promise<FolderSize>;
   uploadFile(account: string, remoteDir: string, localPath: string, overwrite?: boolean): Promise<string>;
   downloadFile(account: string, remotePath: string, localDir: string): Promise<string>;
+  /** Copia um item para dentro da pasta `destino` e devolve o número da cópia. */
+  copyBetweenClouds(origem: Local, destino: Local): Promise<number>;
+  cloudCopyStatus(): Promise<ProgressoDaCopia | null>;
+  cancelCloudCopy(): Promise<void>;
+  skipCloudCopyCheck(): Promise<void>;
+  dismissCloudCopy(): Promise<void>;
   scanConflicts(): Promise<Conflict[]>;
   resolveConflict(
     action: "remote" | "local" | "both",
@@ -157,6 +165,11 @@ const desktop: Backend = {
     invoke("upload_file", { account, remoteDir, localPath, overwrite: overwrite ?? false }),
   downloadFile: (account, remotePath, localDir) =>
     invoke("download_file", { account, remotePath, localDir }),
+  copyBetweenClouds: (origem, destino) => invoke("copy_between_clouds", { origem, destino }),
+  cloudCopyStatus: () => invoke("cloud_copy_status"),
+  cancelCloudCopy: () => invoke("cancel_cloud_copy"),
+  skipCloudCopyCheck: () => invoke("skip_cloud_copy_check"),
+  dismissCloudCopy: () => invoke("dismiss_cloud_copy"),
   scanConflicts: () => invoke("scan_conflicts"),
   resolveConflict: (action, conflict) =>
     invoke("resolve_conflict", {
@@ -224,6 +237,11 @@ const demo: Backend = {
     demoBackend.uploadFile(account, remoteDir, localPath, overwrite),
   downloadFile: (account, remotePath, localDir) =>
     demoBackend.downloadFile(account, remotePath, localDir),
+  copyBetweenClouds: (origem, destino) => demoBackend.copyBetweenClouds(origem, destino),
+  cloudCopyStatus: () => demoBackend.cloudCopyStatus(),
+  cancelCloudCopy: () => demoBackend.cancelCloudCopy(),
+  skipCloudCopyCheck: () => demoBackend.skipCloudCopyCheck(),
+  dismissCloudCopy: () => demoBackend.dismissCloudCopy(),
   scanConflicts: () => demoBackend.scanConflicts(),
   resolveConflict: (action, conflict) => demoBackend.resolveConflict(action, conflict),
   listTrash: () => demoBackend.listTrash(),

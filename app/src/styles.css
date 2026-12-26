@@ -1377,6 +1377,81 @@ a {
   color: var(--text);
 }
 
+/* ---------- cópia entre nuvens ---------- */
+
+.copia-nuvens {
+  padding: 14px 16px;
+  margin-bottom: 14px;
+  font-size: var(--fs-sm);
+}
+
+.copia-topo {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.copia-topo > svg {
+  flex: none;
+  color: var(--accent);
+}
+
+.copia-topo > .btn {
+  flex: none;
+}
+
+.copia-titulo {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.copia-nuvens .progress {
+  margin: 12px 0 8px;
+}
+
+.copia-nuvens p + p {
+  margin-top: 4px;
+}
+
+.copia-resultado {
+  display: grid;
+  gap: 6px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.copia-resultado li {
+  display: flex;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.copia-resultado svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--muted);
+}
+
+.copia-resultado .ok svg {
+  color: var(--ok-ink);
+}
+
+.copia-resultado .aviso svg {
+  color: var(--warn-ink);
+}
+
+.copia-resultado .erro svg {
+  color: var(--danger-ink);
+}
+
+.copia-nomes {
+  display: block;
+  color: var(--muted);
+}
+
 /* ---------- folders ---------- */
 
 .folder-row {

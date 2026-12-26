@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isPermissionGranted, requestPermission } from "@tauri-apps/plugin-notification";
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette";
+import { CopiaEntreNuvens } from "./components/CopiaEntreNuvens";
 import { AddAccountModal } from "./components/AddAccountModal";
 import { AddFolderModal } from "./components/AddFolderModal";
 import { PreviaModal } from "./components/PreviaModal";
@@ -14,6 +15,7 @@ import { useActivity } from "./hooks/useActivity";
 import { useEngineStatus } from "./hooks/useEngineStatus";
 import { useProfiles } from "./hooks/useProfiles";
 import { useUsage } from "./hooks/useUsage";
+import { useCopiaEntreNuvens } from "./hooks/useCopiaEntreNuvens";
 import { useVolume } from "./hooks/useVolume";
 import { api, errorMessage, isDesktop, subscribe } from "./lib/bridge";
 import { definirIdioma, t as tr, useIdioma } from "./lib/i18n";
@@ -134,6 +136,7 @@ export default function App() {
   const { activity, setActivity, refreshActivity, clearActivity } = useActivity(notify);
   const { usage, setUsage, usageErro, refreshUsage } = useUsage();
   const { volume, refreshVolume } = useVolume();
+  const entreNuvens = useCopiaEntreNuvens(notify);
   // Esvaziar a lixeira na nuvem libera espaço: relê a cota sem esperar a validade.
   const recarregarCota = useCallback(() => void refreshUsage(true), [refreshUsage]);
   const [profilesState, setProfilesState] = useState<import("./lib/types").Profile[]>([]);
@@ -659,6 +662,15 @@ export default function App() {
         />
 
         <main className="content">
+          {entreNuvens.copia ? (
+            <CopiaEntreNuvens
+              copia={entreNuvens.copia}
+              profiles={profiles}
+              onCancelar={() => void entreNuvens.cancelar()}
+              onPular={() => void entreNuvens.pular()}
+              onDispensar={() => void entreNuvens.dispensar()}
+            />
+          ) : null}
           {view === "dashboard" ? (
             <Dashboard
               snapshot={snapshot}
@@ -690,6 +702,8 @@ export default function App() {
               onPath={setFilesPath}
               onAddAccount={() => setAddAccountOpen(true)}
               onOpenAccounts={() => setView("dashboard")}
+              copiando={entreNuvens.andando}
+              onCopiaIniciada={() => void entreNuvens.reler()}
               notify={notify}
             />
           ) : null}
@@ -880,9 +894,13 @@ export default function App() {
           ) : null}
           {exitRequest.transferring ? (
             <p style={{ fontSize: "var(--fs-md)", color: "var(--text-soft)" }}>
-              {tr(
-                "Há um envio ou download da aba Arquivos em andamento. Se o app for encerrado agora, ele é interrompido e o arquivo fica incompleto.",
-              )}
+              {entreNuvens.andando
+                ? tr(
+                    "Há uma cópia entre nuvens em andamento. Se o app for encerrado agora, ela para e não continua sozinha; repetir a cópia completa o que faltar.",
+                  )
+                : tr(
+                    "Há um envio ou download da aba Arquivos em andamento. Se o app for encerrado agora, ele é interrompido e o arquivo fica incompleto.",
+                  )}
             </p>
           ) : null}
           {snapshot.jobs > 0 ? (
