@@ -474,12 +474,6 @@ pub async fn delete_account(
     state: State<'_, AppState>,
     account: String,
 ) -> AppResult<()> {
-    if state.entre_nuvens.usa(&account) {
-        return Err(AppError::new(crate::idioma::texto(
-            "esta conta está numa cópia entre nuvens; espere terminar ou cancele-a",
-            "this account is in a copy between clouds; wait for it to finish or cancel it",
-        )));
-    }
     // Pode ser o primeiro comando depois de abrir o app: garante o daemon.
     state.rclone.ensure().await?;
     // Da conferência das pastas até o `config/delete`, a trava de `profiles`
@@ -487,6 +481,13 @@ pub async fn delete_account(
     // nova ou entra antes (e a remoção a vê) ou é recusada depois. Ordem das
     // travas (state.rs): aqui não se toma `admissao`.
     let profiles = state.profiles.lock().await;
+    // Com a trava nas mãos: ver `entre_nuvens::conferir_contas`.
+    if state.entre_nuvens.usa(&account) {
+        return Err(AppError::new(crate::idioma::texto(
+            "esta conta está numa cópia entre nuvens; espere terminar ou cancele-a",
+            "this account is in a copy between clouds; wait for it to finish or cancel it",
+        )));
+    }
     // O rclone.conf é compartilhado: remotes de outros tipos (s3, crypt…) não
     // são do app e não podem ser apagados por aqui.
     let dump = dump_da_configuracao(&state).await?;

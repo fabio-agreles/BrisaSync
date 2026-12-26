@@ -1,7 +1,7 @@
 //! Cópia entre nuvens com o rclone de verdade, para uma pasta e para um servidor
 //! WebDAV, que grava direto no nome final.
 
-use super::entre_nuvens::{copiar, Fase, Local, Pedido, ResultadoDaCopia, COPIA_EM_CURSO};
+use super::entre_nuvens::{copiar, depois, Fase, Local, Pedido, ResultadoDaCopia, COPIA_EM_CURSO};
 use super::teste_bisync::{achar_rclone, conta_de_teste, escrever, pasta_temporaria, perfil_real};
 use crate::{models::Modo, rclone::Rclone, state::AppState};
 use std::{
@@ -17,6 +17,12 @@ use tokio::sync::oneshot;
 type Arvore = BTreeMap<String, Vec<u8>>;
 
 fn arvore(dir: &Path) -> Arvore {
+    ler_arvore(dir, false)
+}
+
+/// Com `em_uso`, o arquivo que some entre a listagem e a leitura fica de fora: durante
+/// o envio o motor cria e renomeia arquivos o tempo todo.
+fn ler_arvore(dir: &Path, em_uso: bool) -> Arvore {
     let mut saida = Arvore::new();
     let mut fila = vec![dir.to_path_buf()];
     while let Some(pasta) = fila.pop() {
@@ -25,10 +31,11 @@ fn arvore(dir: &Path) -> Arvore {
                 fila.push(item.path());
             } else {
                 let nome = item.path().strip_prefix(dir).unwrap().to_path_buf();
-                saida.insert(
-                    nome.to_string_lossy().into_owned(),
-                    fs::read(item.path()).unwrap(),
-                );
+                let lido = match fs::read(item.path()) {
+                    Err(erro) if em_uso && erro.kind() == std::io::ErrorKind::NotFound => continue,
+                    lido => lido.unwrap(),
+                };
+                saida.insert(nome.to_string_lossy().into_owned(), lido);
             }
         }
     }
@@ -224,6 +231,11 @@ impl Cena {
         arvore(&self.b.join(".brisasync-lixeira"))
     }
 
+    /// `provisorios` com a cópia em curso.
+    fn provisorios_agora(&self) -> Arvore {
+        ler_arvore(&self.b.join(".brisasync-lixeira"), true)
+    }
+
     fn bytes_copiados(&self) -> u64 {
         self.state.volume.historico().iter().map(|d| d.bytes).sum()
     }
@@ -335,7 +347,7 @@ async fn o_que_surge_no_destino_durante_a_copia_fica() {
         }
         let copia = c.comecar(c.pedido("p", "")).await;
         c.esperar("envio", |c| {
-            matches!(c.fase(), Some((Fase::Enviando, _))) && !c.provisorios().is_empty()
+            matches!(c.fase(), Some((Fase::Enviando, _))) && !c.provisorios_agora().is_empty()
         })
         .await;
         // Um que já subiu ou está subindo, um que ainda não, e uma pasta.
@@ -383,7 +395,7 @@ async fn interromper(destino: Destino, na_fase: Fase, matar: bool) {
             return false;
         };
         let subiram = || {
-            let provisorios = c.provisorios();
+            let provisorios = c.provisorios_agora();
             provisorios.values().filter(|d| d.len() == tamanho).count()
         };
         fase == na_fase && (feitos >= 3 || (fase == Fase::Enviando && subiram() >= 3))
@@ -461,7 +473,7 @@ async fn origem_alterada_entre_a_cancelada_e_a_repeticao_vai_nova() {
         }
         let copia = c.comecar(c.pedido("p", "")).await;
         c.esperar("três inteiros", |c| {
-            let inteiros = c.provisorios();
+            let inteiros = c.provisorios_agora();
             inteiros.values().filter(|d| d.len() == 700_000).count() >= 3
         })
         .await;
@@ -780,7 +792,7 @@ async fn sobra_e_do_app_e_sai_pela_limpeza_que_ja_existe() {
     }
     let copia = c.comecar(c.pedido("p", "")).await;
     c.esperar("dois inteiros", |c| {
-        c.provisorios()
+        c.provisorios_agora()
             .values()
             .filter(|d| d.len() == 700_000)
             .count()
@@ -818,7 +830,7 @@ async fn sobra_e_do_app_e_sai_pela_limpeza_que_ja_existe() {
 
     // Outra sobra, e o Esvaziar com nada em curso.
     let copia = c.comecar(c.pedido("p", "")).await;
-    c.esperar("um", |c| !c.provisorios().is_empty()).await;
+    c.esperar("um", |c| !c.provisorios_agora().is_empty()).await;
     c.state.entre_nuvens.cancelar();
     copia.await.unwrap();
     let r = super::esvaziar_lixeira_da_nuvem(&c.state, &conta, "alias")
@@ -878,5 +890,287 @@ async fn sem_mover_no_servidor_a_copia_e_recusada() {
     );
     let erro = c.recusa(pedido).await;
     assert_eq!(erro.code.as_deref(), Some("sem_mover"));
+    c.state.rclone.stop().await;
+}
+
+// ------------------------------------------------------- o que a pessoa lê ---
+
+type Regra = Box<dyn Fn(&str, &str) -> Option<u16> + Send + Sync>;
+
+/// Fica entre o motor e o servidor WebDAV e responde no lugar dele o que `regra`
+/// mandar, dados o método e o caminho.
+fn intermediar(servidor: &str, regra: Regra) -> String {
+    let servidor = servidor.trim_start_matches("http://").to_string();
+    let escuta = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", escuta.local_addr().unwrap());
+    let regra = Arc::new(regra);
+    std::thread::spawn(move || {
+        for cliente in escuta.incoming().flatten() {
+            let (servidor, regra) = (servidor.clone(), regra.clone());
+            std::thread::spawn(move || {
+                let _ = repassar(cliente, &servidor, &**regra);
+            });
+        }
+    });
+    url
+}
+
+fn repassar(
+    mut cliente: std::net::TcpStream,
+    servidor: &str,
+    regra: &(dyn Fn(&str, &str) -> Option<u16> + Send + Sync),
+) -> std::io::Result<()> {
+    let (mut lido, mut pedaco) = (Vec::new(), [0u8; 16 * 1024]);
+    let fim = loop {
+        if let Some(fim) = lido.windows(4).position(|j| j == b"\r\n\r\n") {
+            break fim;
+        }
+        match cliente.read(&mut pedaco)? {
+            0 => return Ok(()),
+            n => lido.extend_from_slice(&pedaco[..n]),
+        }
+    };
+    let cabecalho = String::from_utf8_lossy(&lido[..fim]).into_owned();
+    let mut partes = cabecalho.split(' ');
+    let (metodo, caminho) = (partes.next().unwrap_or(""), partes.next().unwrap_or(""));
+    if let Some(codigo) = regra(metodo, caminho) {
+        write!(
+            cliente,
+            "HTTP/1.1 {codigo} Nao\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )?;
+        // O corpo que ainda vem é lido até o fim, para a resposta não se perder.
+        cliente.shutdown(std::net::Shutdown::Write)?;
+        while cliente.read(&mut pedaco)? > 0 {}
+        return Ok(());
+    }
+    let mut destino = std::net::TcpStream::connect(servidor)?;
+    // Uma conexão por pedido: a regra precisa ver todos.
+    write!(destino, "{cabecalho}\r\nConnection: close\r\n\r\n")?;
+    destino.write_all(&lido[fim + 4..])?;
+    let (mut ida, mut chegada) = (cliente.try_clone()?, destino.try_clone()?);
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut ida, &mut chegada);
+    });
+    std::io::copy(&mut destino, &mut cliente)?;
+    cliente.shutdown(std::net::Shutdown::Both)
+}
+
+impl Cena {
+    async fn com_regra(nome: &str, regra: Regra) -> Option<Self> {
+        let mut c = Self::nova(nome, Destino::WebDav).await?;
+        let url = intermediar(c.url.as_ref().unwrap(), regra);
+        c.conta_b = conta_do_tipo(&format!("en{nome}meio"), "webdav", &url);
+        Some(c)
+    }
+}
+
+/// Nada do que a pessoa lê pode ser texto do motor.
+fn sem_texto_do_motor(textos: impl IntoIterator<Item = String>) {
+    for texto in textos {
+        let baixo = texto.to_lowercase();
+        for cru in [
+            "rclone",
+            "http",
+            "operations/",
+            "sync/",
+            "lstat",
+            "/tmp",
+            "error",
+            "failed",
+            "directory",
+        ] {
+            assert!(!baixo.contains(cru), "texto do motor na tela: {texto}");
+        }
+    }
+}
+
+fn textos(r: &ResultadoDaCopia) -> Vec<String> {
+    let motivos = r.detalhes_das_falhas.iter().map(|f| f.motivo.clone());
+    motivos.chain(r.erro.clone()).collect()
+}
+
+fn motivo<'a>(r: &'a ResultadoDaCopia, nome: &str) -> &'a str {
+    let falha = r.detalhes_das_falhas.iter().find(|f| f.nome == nome);
+    &falha
+        .unwrap_or_else(|| panic!("{nome} sem motivo: {r:?}"))
+        .motivo
+}
+
+#[tokio::test]
+async fn cada_arquivo_recusado_diz_o_proprio_motivo() {
+    let regra: Regra = Box::new(|metodo, caminho| match metodo {
+        "PUT" if caminho.ends_with("/f2.bin") => Some(507),
+        "PUT" if caminho.ends_with("/f5.bin") => Some(403),
+        _ => None,
+    });
+    let Some(c) = Cena::com_regra("motivos", regra).await else {
+        return;
+    };
+    for i in 0..7 {
+        gravar(&c.a, &format!("p/f{i}.bin"), &dados(i, 3_000));
+    }
+    let r = c.copiar("p", "").await;
+    assert_eq!((r.copiados, r.falhas), (5, 2), "{r:?}");
+    assert!(motivo(&r, "f2.bin").contains("cheia"), "{r:?}");
+    assert!(motivo(&r, "f5.bin").contains("permissão"), "{r:?}");
+    sem_texto_do_motor(textos(&r));
+    c.state.rclone.stop().await;
+}
+
+#[tokio::test]
+async fn sem_permissao_para_mover_e_lugar_de_outro_tipo_sao_ditos() {
+    let regra: Regra = Box::new(|metodo, caminho| {
+        (metodo == "MOVE" && caminho.ends_with("/negado.txt")).then_some(403)
+    });
+    let Some(c) = Cena::com_regra("tipos", regra).await else {
+        return;
+    };
+    escrever(&c.a, "p/negado.txt", "n");
+    escrever(&c.a, "p/vira-pasta", "arquivo");
+    escrever(&c.a, "p/vira-arquivo/x.txt", "x");
+    c.pessoa_grava("p/vira-pasta/dentro.txt", "da pessoa").await;
+    c.pessoa_grava("p/vira-arquivo", "da pessoa").await;
+    let antes = c.no_destino();
+    let r = c.copiar("p", "").await;
+    assert_eq!((r.copiados, r.falhas), (0, 3), "{r:?}");
+    assert!(motivo(&r, "negado.txt").contains("permissão"), "{r:?}");
+    let motivo_da_pasta = motivo(&r, "vira-pasta");
+    assert!(motivo_da_pasta.contains("já existe uma pasta"), "{r:?}");
+    let motivo_do_arquivo = motivo(&r, "vira-arquivo/x.txt");
+    assert!(motivo_do_arquivo.contains("já existe um arquivo"), "{r:?}");
+    assert_eq!(c.no_destino(), antes);
+    sem_texto_do_motor(textos(&r));
+    c.state.rclone.stop().await;
+}
+
+/// Uma pasta do destino que não se deixa ler no fim não quer dizer que o arquivo
+/// está errado.
+#[tokio::test]
+async fn o_que_a_conferencia_nao_le_nao_e_dito_diferente() {
+    let regra: Regra =
+        Box::new(|metodo, caminho| (metodo == "PROPFIND" && caminho == "/p/sub/").then_some(403));
+    let Some(c) = Cena::com_regra("naole", regra).await else {
+        return;
+    };
+    escrever(&c.a, "p/a.txt", "a");
+    escrever(&c.a, "p/sub/x.txt", "x");
+    escrever(&c.a, "p/sub/y.txt", "y");
+    let r = c.copiar("p", "").await;
+    assert_eq!((r.copiados, r.falhas), (3, 0), "{r:?}");
+    let conferencia = r.conferencia.unwrap();
+    assert_eq!(
+        (
+            conferencia.conferem,
+            conferencia.divergem,
+            conferencia.sem_como_saber
+        ),
+        (1, 0, 2),
+        "{conferencia:?}"
+    );
+    c.state.rclone.stop().await;
+}
+
+#[tokio::test]
+async fn motor_morto_diz_o_que_fazer_sem_texto_do_motor() {
+    let Some(c) = Cena::nova("morto", Destino::Pasta).await else {
+        return;
+    };
+    c.limitar("1M").await;
+    gravar(&c.a, "p/g.bin", &dados(1, 4_000_000));
+    let copia = c.comecar(c.pedido("p", "")).await;
+    c.esperar("envio", |c| !c.provisorios_agora().is_empty())
+        .await;
+    c.matar_o_motor().await;
+    let r = copia.await.unwrap().unwrap();
+    assert!(r.erro.as_ref().unwrap().contains("repita"), "{r:?}");
+    sem_texto_do_motor(textos(&r));
+}
+
+/// O pedido chegou com a conta já removida (ou sendo removida).
+#[tokio::test]
+async fn conta_que_nao_existe_mais_e_recusada() {
+    let Some(c) = Cena::nova("semconta", Destino::Pasta).await else {
+        return;
+    };
+    escrever(&c.a, "p/a.txt", "a");
+    for lado in 0..2 {
+        let mut pedido = c.pedido("p", "");
+        let conta = "brisatestenuncaexistiu".to_string();
+        if lado == 0 {
+            pedido.origem.conta = conta;
+        } else {
+            pedido.destino.conta = conta;
+        }
+        let erro = c.recusa(pedido).await;
+        assert_eq!(erro.message, "conta não encontrada");
+    }
+    c.tudo_solto().await;
+    c.state.rclone.stop().await;
+}
+
+/// O motor parou de responder: não se sabe se o envio cancelado ainda grava no lote.
+#[cfg(unix)]
+#[tokio::test]
+async fn parada_nao_confirmada_nao_reaproveita_o_lote() {
+    let Some(c) = Cena::nova("congelado", Destino::Pasta).await else {
+        return;
+    };
+    c.limitar("1M").await;
+    gravar(&c.a, "p/g.bin", &dados(1, 5_000_000));
+    let copia = c.comecar(c.pedido("p", "")).await;
+    c.esperar("envio", |c| !c.provisorios_agora().is_empty())
+        .await;
+    let lote = |c: &Cena| {
+        let nomes = c.provisorios_agora().into_keys();
+        let lotes = nomes.map(|n| n.split('/').take(3).collect::<Vec<_>>().join("/"));
+        lotes.collect::<BTreeSet<String>>()
+    };
+    let primeiro = lote(&c);
+    let pid = c.state.rclone.pid().await.unwrap().to_string();
+    let sinal = |qual: &str| {
+        let feito = std::process::Command::new("kill")
+            .args([qual, &pid])
+            .status();
+        assert!(feito.unwrap().success());
+    };
+    sinal("-STOP");
+    c.state.entre_nuvens.cancelar();
+    let r = copia.await.unwrap().unwrap();
+    sinal("-CONT");
+    assert!(r.cancelada, "{r:?}");
+    let copia = c.comecar(c.pedido("p", "")).await;
+    c.esperar("outro lote", |c| lote(c).len() > primeiro.len())
+        .await;
+    c.limitar("").await;
+    super::sincronia::aplicar_bwlimit(&c.state, &None).await;
+    let r = copia.await.unwrap().unwrap();
+    assert_eq!((r.copiados, r.falhas), (1, 0), "{r:?}");
+    assert_eq!(c.no_destino(), arvore(&c.a));
+    c.state.rclone.stop().await;
+}
+
+/// Uma retentativa que caiu durante a reserva se perdeu: a rodada vem ao fim, também
+/// de uma cópia que não pôs nada no destino.
+#[tokio::test]
+async fn pasta_que_esperou_ganha_uma_rodada_mesmo_sem_nada_copiado() {
+    let Some(c) = Cena::nova("depois", Destino::Pasta).await else {
+        return;
+    };
+    let local = c.raiz.join("l1");
+    escrever(&local, "daqui.txt", "x");
+    let mut p1 = perfil_real("p1", &c.conta_b, &local);
+    p1.remote_path = "g".into();
+    p1.modo = Modo::ParaNuvem;
+    p1.last_sync = None;
+    c.state.profiles.lock().await.push(p1);
+    c.limitar("1M").await;
+    gravar(&c.a, "g/g.bin", &dados(1, 3_000_000));
+    let copia = c.comecar(c.pedido("g", "")).await;
+    c.state.entre_nuvens.cancelar();
+    let r = copia.await.unwrap().unwrap();
+    assert!(r.cancelada && r.copiados == 0);
+    depois(&c.state, &c.pedido("g", ""), &r).await;
+    c.esperar("a rodada", |c| c.b.join("g/daqui.txt").exists())
+        .await;
     c.state.rclone.stop().await;
 }

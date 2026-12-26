@@ -15,10 +15,12 @@
 //! 5. confere o que ficou no destino.
 //!
 //! **O que se aceita:** entre o `movefile` ver que o lugar está livre e o servidor
-//! mover há um instante. Um arquivo criado exatamente nele pode ser trocado (ou
-//! ficar em dobro, no Google Drive); não há operação que evite isso em todas as
-//! nuvens.
+//! mover passam cerca de duas idas ao servidor, por arquivo (medido: 84 ms com o
+//! servidor aqui; 200 ms, às vezes 500 ms, com 100 ms de atraso por pedido). Um
+//! arquivo criado nesse intervalo pode ser trocado (ou ficar em dobro, no Google
+//! Drive); não há operação que evite isso em todas as nuvens.
 
+use super::motivos;
 use super::provisorio::{self, Item, Registro};
 use super::sincronia::{aplicar_bwlimit, fora_do_executor, opcoes_da_rodada};
 use super::{
@@ -29,7 +31,6 @@ use super::{
 use crate::{
     error::{AppError, AppResult},
     models::now_ms,
-    monitor::texto::friendly_error,
     state::{AppState, Transferencia},
     volume::Sentido,
 };
@@ -119,7 +120,7 @@ pub struct FalhaDaCopia {
 pub struct ConferenciaDaCopia {
     pub conferem: u64,
     pub divergem: u64,
-    /// Tamanho desconhecido: não há com o que comparar.
+    /// Tamanho desconhecido, ou o destino não se deixou ler.
     pub sem_como_saber: u64,
     /// As duas nuvens não têm uma verificação em comum: só o tamanho foi visto.
     pub so_tamanho: bool,
@@ -420,6 +421,12 @@ struct Copia<'a> {
     arquivo: Option<Item>,
     /// O destino acha `A` e `a` o mesmo nome.
     sem_caixa: bool,
+    /// Não se sabe se uma tarefa largada ainda grava no provisório.
+    parada_incerta: AtomicBool,
+    /// Os arquivos que o rclone disse que falharam no envio, com o erro dele.
+    recusados: Mutex<HashMap<String, String>>,
+    /// Quantas falhas ao mover foram olhadas de perto.
+    olhadas: AtomicU64,
 }
 
 /// Uma comparação do rclone entre dois lugares, pelos nomes da origem.
@@ -431,10 +438,21 @@ struct Comparacao {
     so_tamanho: bool,
 }
 
-fn motor_parou(erro: AppError) -> Parada {
-    Parada::Motor(AppError::new(crate::idioma::escolhe(
-        format!("o motor parou durante a cópia; repita para copiar o que falta ({erro})"),
-        format!("the engine stopped during the copy; repeat it to copy what is missing ({erro})"),
+fn motor_parou(erro: &AppError) -> Parada {
+    eprintln!("cópia entre nuvens: o motor parou: {erro}");
+    Parada::Motor(AppError::new(motivos::motor_parou()))
+}
+
+/// Um erro que não é de um arquivo: o texto do motor vai para o log.
+fn erro_da_nuvem(bruto: &str) -> AppError {
+    AppError::new(motivos::explicar(bruto, None))
+}
+
+fn sem_gravar_aqui(erro: &AppError) -> Parada {
+    eprintln!("cópia entre nuvens: não gravou neste computador: {erro}");
+    Parada::Motor(AppError::new(crate::idioma::texto(
+        "não deu para gravar neste computador. Confira o espaço livre no disco e repita a cópia",
+        "could not write on this computer. Check the free disk space and repeat the copy",
     )))
 }
 
@@ -459,7 +477,7 @@ impl Copia<'_> {
             Err(erro) if erro.code.as_deref() == Some(crate::rclone::RECUSADO_PELO_RC) => {
                 return Ok(Err(Falhou(erro.message)));
             }
-            Err(erro) => return Err(motor_parou(erro)),
+            Err(erro) => return Err(self.sem_resposta(&erro).await),
         };
         let mut falhas = 0;
         let mut parar_ate = None;
@@ -488,15 +506,43 @@ impl Copia<'_> {
                     falhas += 1;
                     if falhas >= FALHAS_TOLERADAS || !self.state.rclone.is_running().await {
                         parar_job(self.state, job, self.geracao).await;
-                        return Err(motor_parou(erro));
+                        return Err(self.sem_resposta(&erro).await);
                     }
                 }
             }
             // Só escreve no provisório: se não confirmar a parada, nada se perde.
             if parar_ate.is_some_and(|ate| tokio::time::Instant::now() >= ate) {
+                self.parada_incerta.store(true, Ordering::SeqCst);
                 return Err(Parada::Cancelada);
             }
             tokio::time::sleep(PASSO).await;
+        }
+    }
+
+    /// O motor vivo que não responde pode estar com a tarefa em curso.
+    async fn sem_resposta(&self, erro: &AppError) -> Parada {
+        if self.state.rclone.is_running().await {
+            self.parada_incerta.store(true, Ordering::SeqCst);
+        }
+        motor_parou(erro)
+    }
+
+    /// Lê quem falhou no envio. O rclone só guarda os últimos cem itens, então é
+    /// lido também enquanto ele corre.
+    async fn anotar_recusados(&self) {
+        let params = json!({ "group": self.grupo });
+        let lida = self.chamar("core/transferred", params, PRAZO_DA_CONSULTA);
+        let Ok(lida) = lida.await else {
+            return;
+        };
+        let mut recusados = self.recusados.lock().unwrap_or_else(|e| e.into_inner());
+        for item in lida["transferred"].as_array().into_iter().flatten() {
+            let (Some(nome), Some(erro)) = (item["name"].as_str(), item["error"].as_str()) else {
+                continue;
+            };
+            if !erro.is_empty() && !erro.contains("context canceled") {
+                recusados.insert(nome.to_string(), erro.to_string());
+            }
         }
     }
 
@@ -510,9 +556,7 @@ impl Copia<'_> {
     /// Uma leitura que precisa dar certo.
     async fn ler(&self, metodo: &str, params: Value) -> Result<Value, Parada> {
         let lida = self.tarefa(metodo, params, &|| self.cancelada()).await?;
-        lida.map_err(|Falhou(erro)| {
-            Parada::Motor(AppError::new(crate::monitor::texto::friendly_error(&erro)))
-        })
+        lida.map_err(|Falhou(erro)| Parada::Motor(erro_da_nuvem(&erro)))
     }
 
     /// Os arquivos da origem, e os nomes que aparecem mais de uma vez nela (o
@@ -560,7 +604,7 @@ impl Copia<'_> {
         let gravada = gravada
             .await
             .and_then(|feito| feito.map_err(AppError::from));
-        gravada.map_err(Parada::Motor)?;
+        gravada.map_err(|erro| sem_gravar_aqui(&erro))?;
         Ok(Lista(arquivo))
     }
 
@@ -699,6 +743,26 @@ struct Guardas<'a> {
     _envio: crate::state::EnvioNaConta<'a>,
 }
 
+/// As contas ainda existem? Só depois de a cópia constar em curso e de passar pela
+/// trava de `profiles`: `delete_account` olha `usa` e apaga com ela nas mãos, então
+/// ou vê a cópia, ou a conta já não está aqui.
+async fn conferir_contas(state: &AppState, pedido: &Pedido) -> AppResult<()> {
+    let prazo = Duration::from_secs(30);
+    let lidas = state.rclone.call("config/listremotes", json!({}), prazo);
+    let lidas = lidas.await.map_err(|erro| erro_da_nuvem(&erro.message))?;
+    let existe = |conta: &str| {
+        let mut nomes = lidas["remotes"].as_array().into_iter().flatten();
+        nomes.any(|nome| nome == conta)
+    };
+    if existe(&pedido.origem.conta) && existe(&pedido.destino.conta) {
+        return Ok(());
+    }
+    Err(AppError::new(crate::idioma::texto(
+        "conta não encontrada",
+        "account not found",
+    )))
+}
+
 async fn admitir<'a>(state: &'a AppState, pedido: &Pedido) -> AppResult<Guardas<'a>> {
     let (nome, base) = conferir_pedido(pedido)?;
     let mostrado = if nome.is_empty() {
@@ -721,6 +785,7 @@ async fn admitir<'a>(state: &'a AppState, pedido: &Pedido) -> AppResult<Guardas<
         .mudar(|p| p.pastas = reserva.pastas.clone());
     state.rclone.ensure().await?;
     let geracao = state.rclone.geracao();
+    conferir_contas(state, pedido).await?;
     let (origem_fs, conta_fs) = (
         format!("{}:", pedido.origem.conta),
         format!("{}:", pedido.destino.conta),
@@ -733,7 +798,8 @@ async fn admitir<'a>(state: &'a AppState, pedido: &Pedido) -> AppResult<Guardas<
             json!({ "fs": conta_fs }),
             Duration::from_secs(30),
         )
-        .await?;
+        .await
+        .map_err(|erro| erro_da_nuvem(&erro.message))?;
     // Sem mover lá, cada arquivo passaria de novo por aqui, direto no nome final.
     if info["Features"]["Move"] != true {
         return Err(AppError::com_codigo(
@@ -770,6 +836,9 @@ async fn admitir<'a>(state: &'a AppState, pedido: &Pedido) -> AppResult<Guardas<
         regras: None,
         arquivo: None,
         sem_caixa,
+        parada_incerta: AtomicBool::new(false),
+        recusados: Mutex::default(),
+        olhadas: AtomicU64::new(0),
     };
     if e_pasta {
         let mut regras = filtro_do_tamanho(&pedido.provedor_origem, origem);
@@ -827,22 +896,56 @@ async fn passos(
     // Antes do envio: o registro nunca pode saber menos do que está na nuvem.
     registro
         .gravar(&dados)
-        .map_err(|erro| Parada::Motor(erro.into()))?;
+        .map_err(|erro| sem_gravar_aqui(&erro.into()))?;
     resultado.sobrou = true;
 
-    let (sem_tamanho, erro_do_envio) = enviar(c, &registro, &lotes).await?;
-    andamento.mudar(|p| p.fase = Fase::Conferindo);
-    let prontos = conferir(
+    let feito = levar(
         c,
         &mut registro,
         &lotes,
         &itens,
+        a_copiar.len() as u64,
+        resultado,
+    )
+    .await;
+    if feito.is_err() && c.parada_incerta.load(Ordering::SeqCst) {
+        // O envio largado pode ainda gravar nestes lotes: a próxima usa outros.
+        registro.esquecer(&dados);
+    }
+    let copiados = feito?;
+    if copiados.is_empty() {
+        return Ok(());
+    }
+    andamento.mudar(|p| p.fase = Fase::Verificando);
+    resultado.conferencia = verificar(c, &copiados).await;
+    resultado.conferencia_pulada = resultado.conferencia.is_none();
+    Ok(())
+}
+
+/// Do provisório ao lugar final. Devolve os nomes copiados.
+async fn levar(
+    c: &Copia<'_>,
+    registro: &mut Registro,
+    lotes: &BTreeMap<usize, Vec<Item>>,
+    itens: &BTreeMap<String, Item>,
+    a_copiar: u64,
+    resultado: &mut ResultadoDaCopia,
+) -> Result<Vec<String>, Parada> {
+    let andamento = &c.state.entre_nuvens;
+    let dados = &c.state.dir;
+    let (sem_tamanho, erro_do_envio) = enviar(c, registro, lotes).await?;
+    andamento.mudar(|p| p.fase = Fase::Conferindo);
+    let prontos = conferir(
+        c,
+        registro,
+        lotes,
+        itens,
         &sem_tamanho,
         erro_do_envio,
         resultado,
     )
     .await?;
-    let _ = registro.gravar(&dados);
+    let _ = registro.gravar(dados);
 
     andamento.mudar(|p| {
         p.fase = Fase::Movendo;
@@ -854,17 +957,11 @@ async fn passos(
     for (lote, nomes) in prontos {
         copiados.extend(mover(c, &registro.remoto(lote), nomes, resultado).await?);
     }
-    resultado.sobrou = resultado.copiados < a_copiar.len() as u64;
+    resultado.sobrou = resultado.copiados < a_copiar;
     if !resultado.sobrou {
-        registro.esquecer(&dados);
+        registro.esquecer(dados);
     }
-    if copiados.is_empty() {
-        return Ok(());
-    }
-    andamento.mudar(|p| p.fase = Fase::Verificando);
-    resultado.conferencia = verificar(c, &copiados).await;
-    resultado.conferencia_pulada = resultado.conferencia.is_none();
-    Ok(())
+    Ok(copiados)
 }
 
 /// Compara antes de copiar. O que já existe no destino entra no resultado; volta
@@ -889,9 +986,7 @@ async fn separar(
     let comparacao = c
         .comparar(&destino, filtro, &|| c.cancelada())
         .await?
-        .map_err(|Falhou(erro)| {
-            Parada::Motor(AppError::new(crate::monitor::texto::friendly_error(&erro)))
-        })?;
+        .map_err(|Falhou(erro)| Parada::Motor(erro_da_nuvem(&erro)))?;
 
     let repetido = crate::idioma::texto(
         "há mais de um arquivo com esse nome na origem",
@@ -945,6 +1040,7 @@ async fn enviar(
     let andar = async {
         loop {
             tokio::time::sleep(PASSO).await;
+            c.anotar_recusados().await;
             if let Some(bytes) = c.enviado().await.and_then(|s| s["bytes"].as_u64()) {
                 c.state.entre_nuvens.mudar(|p| p.bytes = p.bytes.max(bytes));
             }
@@ -988,12 +1084,14 @@ async fn enviar(
                         "_group": c.grupo,
                         "_config": { "IgnoreTimes": true },
                     });
-                    if c.tarefa("operations/copyfile", params, &parar)
-                        .await?
-                        .is_ok()
-                    {
-                        let mut feitos = feitos.lock().unwrap_or_else(|e| e.into_inner());
-                        feitos.push(item.caminho.clone());
+                    let nome = item.caminho.clone();
+                    match c.tarefa("operations/copyfile", params, &parar).await? {
+                        Ok(_) => feitos.lock().unwrap_or_else(|e| e.into_inner()).push(nome),
+                        Err(Falhou(erro)) => {
+                            let mut recusados =
+                                c.recusados.lock().unwrap_or_else(|e| e.into_inner());
+                            recusados.insert(nome, erro);
+                        }
                     }
                 }
             };
@@ -1028,15 +1126,18 @@ async fn conferir(
     erro_do_envio: Option<String>,
     resultado: &mut ResultadoDaCopia,
 ) -> Result<BTreeMap<usize, Vec<String>>, Parada> {
-    let nao_chegou = erro_do_envio.map_or_else(
-        || crate::idioma::texto("não chegou inteiro", "did not arrive whole").to_string(),
-        |erro| friendly_error(&erro),
-    );
+    c.anotar_recusados().await;
+    let recusados = std::mem::take(&mut *c.recusados.lock().unwrap_or_else(|e| e.into_inner()));
+    // O erro da tarefa é o de um arquivo só: sem nenhum anotado, é o do envio todo.
+    let geral = match erro_do_envio {
+        Some(erro) if recusados.is_empty() => motivos::explicar(&erro, None),
+        _ => motivos::nao_chegou(),
+    };
     let mudou = crate::idioma::texto(
-        "mudou na origem durante a cópia",
-        "changed at the source during the copy",
+        "mudou na origem durante a cópia; repita-a para levar a versão nova",
+        "changed at the source during the copy; repeat it to take the new version",
     );
-    let mut bons = Vec::new();
+    let (mut bons, mut faltaram) = (Vec::new(), Vec::new());
     for (&lote, itens) in lotes {
         let sabidos = itens.iter().filter(|item| item.tamanho >= 0);
         let nomes: Vec<&str> = sabidos.map(|item| item.caminho.as_str()).collect();
@@ -1047,9 +1148,7 @@ async fn conferir(
             comparacao = c
                 .comparar(&provisorio, lista.filtro(), &|| c.cancelada())
                 .await?
-                .map_err(|Falhou(erro)| {
-                    Parada::Motor(AppError::new(crate::monitor::texto::friendly_error(&erro)))
-                })?;
+                .map_err(|Falhou(erro)| Parada::Motor(erro_da_nuvem(&erro)))?;
         }
         for item in itens {
             let nome = &item.caminho;
@@ -1065,9 +1164,16 @@ async fn conferir(
                 if comparacao.diferentes.contains(nome) {
                     registro.descartar(lote, nome);
                 }
-                resultado.falhou(nome, &nao_chegou);
+                faltaram.push(nome.clone());
             }
         }
+    }
+    // Os que dizem por que falharam primeiro: só os do começo aparecem com nome.
+    faltaram.sort_by_key(|nome| !recusados.contains_key(nome));
+    for nome in &faltaram {
+        let motivo = recusados.get(nome);
+        let motivo = motivo.map_or(geral, |erro| motivos::explicar(erro, Some(nome)));
+        resultado.falhou(nome, motivo);
     }
     // Sem hash em comum, uma troca por outro do mesmo tamanho só aparece na data.
     let (agora, _) = c.listar_origem().await?;
@@ -1158,11 +1264,13 @@ async fn mover_um(c: &Copia<'_>, provisorio: &str, nome: &str) -> Result<Movido,
             let movido = no_servidor("serverSideMoves") + no_servidor("serverSideCopies") > 0;
             return Ok(if movido { Movido::Sim } else { Movido::Ocupado });
         }
-        (Err(erro), _) if respondeu => return Ok(Movido::Falhou(friendly_error(&erro.message))),
+        (Err(erro), _) if respondeu => {
+            return Ok(Movido::Falhou(porque_nao_moveu(c, nome, &erro).await))
+        }
         (Err(erro), _)
             if !c.state.rclone.is_running().await || c.state.rclone.geracao() != c.geracao =>
         {
-            return Err(motor_parou(erro));
+            return Err(motor_parou(&erro));
         }
         _ => {}
     }
@@ -1172,12 +1280,34 @@ async fn mover_um(c: &Copia<'_>, provisorio: &str, nome: &str) -> Result<Movido,
         _ if respondeu => Movido::Ocupado,
         _ => Movido::Falhou(
             crate::idioma::texto(
-                "a nuvem não confirmou se o arquivo foi para o lugar",
-                "the cloud did not confirm whether the file reached its place",
+                "a nuvem não confirmou se o arquivo foi para o lugar; repita a cópia para conferir",
+                "the cloud did not confirm whether the file reached its place; repeat the copy to check",
             )
             .to_string(),
         ),
     })
+}
+
+/// O lugar ocupado por outro tipo chega de cada nuvem com um erro, às vezes o de
+/// permissão: nas primeiras falhas, olha o que há lá.
+async fn porque_nao_moveu(c: &Copia<'_>, nome: &str, erro: &AppError) -> String {
+    let texto = motivos::explicar(&erro.message, Some(nome));
+    if c.olhadas.fetch_add(1, Ordering::SeqCst) < LIMITE_DE_NOMES as u64 {
+        let destino = juntar(&c.dst_dir, nome);
+        for (i, _) in destino.match_indices('/') {
+            let tipo = tipo_na_nuvem(c.state, &c.conta_fs, &destino[..i]).await;
+            match tipo {
+                Ok(Some(false)) => return motivos::arquivo_no_lugar().to_string(),
+                Ok(Some(true)) => {}
+                // Daqui para baixo não há nada.
+                _ => return texto.to_string(),
+            }
+        }
+        if let Ok(Some(true)) = tipo_na_nuvem(c.state, &c.conta_fs, &destino).await {
+            return motivos::pasta_no_lugar().to_string();
+        }
+    }
+    texto.to_string()
 }
 
 /// Confere o que foi copiado, já no destino. `None` = pulada, vencida ou não deu.
@@ -1210,14 +1340,34 @@ async fn verificar(c: &Copia<'_>, copiados: &[String]) -> Option<ConferenciaDaCo
         so_tamanho: comparacao.so_tamanho,
         ..ConferenciaDaCopia::default()
     };
+    let mut ausentes = Vec::new();
     for nome in copiados {
         if origem.get(nome).is_none_or(|item| item.tamanho < 0) {
             saida.sem_como_saber += 1;
         } else if comparacao.iguais.contains(nome) {
             saida.conferem += 1;
-        } else {
+        } else if comparacao.diferentes.contains(nome) {
             saida.divergem += 1;
             guardar_nome(&mut saida.nomes, nome);
+        } else {
+            ausentes.push(nome);
+        }
+    }
+    // O rclone dá por ausente também o que está numa pasta que não conseguiu ler:
+    // só é erro o que se confirma. Muitos assim são dessa pasta.
+    for (i, nome) in ausentes.into_iter().enumerate() {
+        let caminho = juntar(&c.dst_dir, nome);
+        let falta = i < LIMITE_DE_NOMES
+            && !parar()
+            && matches!(
+                tipo_na_nuvem(c.state, &c.conta_fs, &caminho).await,
+                Ok(None)
+            );
+        if falta {
+            saida.divergem += 1;
+            guardar_nome(&mut saida.nomes, nome);
+        } else {
+            saida.sem_como_saber += 1;
         }
     }
     Some(saida)
@@ -1268,19 +1418,9 @@ pub async fn copy_between_clouds(
         let Some(resultado) = copiar(&state, &pedido, aviso).await else {
             return;
         };
-        anotar(&state, &pedido, &resultado).await;
         let _ = app.emit("sync://changed", ());
-        if resultado.copiados > 0 {
-            let (_, base) = conferir_pedido(&pedido).unwrap_or_default();
-            let cobertas = perfis_que_cobrem(
-                &state.profiles.lock().await,
-                &pedido.destino.conta,
-                Some(&pedido.provedor_destino),
-                &base,
-            );
-            sincronizar_depois_do_envio(&state, &cobertas).await;
-            let _ = app.emit("sync://changed", ());
-        }
+        depois(&state, &pedido, &resultado).await;
+        let _ = app.emit("sync://changed", ());
     });
     admitida.await.map_err(|_| {
         AppError::new(crate::idioma::texto(
@@ -1288,6 +1428,20 @@ pub async fn copy_between_clouds(
             "the copy did not start",
         ))
     })?
+}
+
+/// O que segue o fim de uma cópia: a atividade e a rodada das pastas que esperaram.
+pub(super) async fn depois(state: &AppState, pedido: &Pedido, resultado: &ResultadoDaCopia) {
+    anotar(state, pedido, resultado).await;
+    // Também sem nada copiado: o que o agendador pediu durante a reserva se perdeu.
+    let (_, base) = conferir_pedido(pedido).unwrap_or_default();
+    let cobertas = perfis_que_cobrem(
+        &state.profiles.lock().await,
+        &pedido.destino.conta,
+        Some(&pedido.provedor_destino),
+        &base,
+    );
+    sincronizar_depois_do_envio(state, &cobertas).await;
 }
 
 /// A cópia na lista de atividades.

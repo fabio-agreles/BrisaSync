@@ -10,6 +10,9 @@
 //! Dois nomes que uma nuvem pode tomar por um só (muda a caixa, ou o acento vem
 //! junto da letra ou separado) nunca dividem um lote: um cairia por cima do outro.
 //!
+//! O registro vale só na máquina que o gravou: com os dados do app copiados para
+//! outra, as duas gravariam no mesmo lote.
+//!
 //! Nada aqui apaga na nuvem: a sobra sai pela limpeza de 30 dias ou pelo Esvaziar.
 
 use super::sincronia::dia_da_lixeira;
@@ -55,6 +58,8 @@ struct Lote {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(super) struct Registro {
+    #[serde(default)]
+    maquina: String,
     origem: String,
     conta: String,
     destino: String,
@@ -113,6 +118,21 @@ impl Ocupacao {
     }
 }
 
+/// Uma marca deste computador, embaralhada. Onde o sistema não dá nenhuma, é a mesma
+/// para todos e nada muda.
+fn esta_maquina() -> String {
+    let lida = ["/etc/machine-id", "/proc/sys/kernel/hostname"]
+        .iter()
+        .find_map(|arquivo| std::fs::read_to_string(arquivo).ok())
+        .or_else(|| std::env::var("COMPUTERNAME").ok())
+        .unwrap_or_default();
+    let marca = format!(
+        "{:x}",
+        Sha256::digest(format!("brisasync\0{}", lida.trim()))
+    );
+    marca[..16].to_string()
+}
+
 fn pasta(dados: &Path) -> PathBuf {
     dados.join(REGISTROS)
 }
@@ -133,6 +153,7 @@ impl Registro {
     /// outro par, começa vazio.
     pub fn abrir(dados: &Path, origem: &str, conta: &str, destino: &str, agora: u64) -> Self {
         let novo = Self {
+            maquina: esta_maquina(),
             origem: origem.to_string(),
             conta: conta.to_string(),
             destino: destino.to_string(),
@@ -143,9 +164,17 @@ impl Registro {
         let Some(mut guardado) = ler(&novo.arquivo(dados)) else {
             return novo;
         };
-        if (&guardado.origem, &guardado.conta, &guardado.destino)
-            != (&novo.origem, &novo.conta, &novo.destino)
-        {
+        let par = |r: &Self| {
+            let Self {
+                maquina,
+                origem,
+                conta,
+                destino,
+                ..
+            } = r;
+            [maquina, origem, conta, destino].map(String::clone)
+        };
+        if par(&guardado) != par(&novo) {
             return novo;
         }
         guardado.lotes.retain(|lote| lote.dia >= limite);
@@ -316,6 +345,28 @@ mod tests {
         assert_eq!(lotes(&["a", "b", "\u{e9}1", "e\u{301}2", "é/a", "é/b"]), 1);
         // Nomes só com letras de fora do ASCII não viram um lote cada um.
         assert_eq!(lotes(&["文件一.txt", "文件二.txt", "Ж", "Ю"]), 1);
+    }
+
+    /// Dados do app copiados para outro computador: os dois gravariam no mesmo lote.
+    #[test]
+    fn registro_de_outra_maquina_nao_vale() {
+        let dados = dados("maquina");
+        let mut registro = Registro::abrir(&dados, "A:x", "B", "y", AGORA);
+        registro.distribuir(&[item("a", 1, "d")], AGORA);
+        registro.gravar(&dados).unwrap();
+        assert_eq!(
+            Registro::abrir(&dados, "A:x", "B", "y", AGORA).lotes.len(),
+            1
+        );
+        let arquivo = registro.arquivo(&dados);
+        let mut lido: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&arquivo).unwrap()).unwrap();
+        lido["maquina"] = "outra".into();
+        std::fs::write(&arquivo, lido.to_string()).unwrap();
+        assert!(Registro::abrir(&dados, "A:x", "B", "y", AGORA)
+            .lotes
+            .is_empty());
+        let _ = std::fs::remove_dir_all(&dados);
     }
 
     #[test]

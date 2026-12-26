@@ -88,6 +88,8 @@ mod guarda_mensagens {
         "erro.to_string()",
         // `friendly_error` traduz o erro externo pelo próprio idioma do app.
         "crate::monitor::texto::friendly_error(",
+        // Só devolve frases de `idioma::texto` (motivos.rs).
+        "motivos::",
         // `mensagem` foi montada com `idioma::escolhe` logo acima (files.rs).
         "mensagem)",
         // Os dois ramos usam `idioma::texto` (system.rs, atualização com sync viva).

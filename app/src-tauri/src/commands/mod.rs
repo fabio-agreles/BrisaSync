@@ -8,6 +8,7 @@ mod linhas;
 mod links;
 mod listas;
 mod memoria;
+mod motivos;
 mod origem;
 mod perfis;
 mod portabilidade;
