@@ -51,6 +51,7 @@ struct Cena {
     conta_a: String,
     conta_b: String,
     servidor: Option<std::process::Child>,
+    url: Option<String>,
 }
 
 impl Drop for Cena {
@@ -87,7 +88,7 @@ impl Cena {
         fs::create_dir_all(&a).unwrap();
         fs::create_dir_all(&b).unwrap();
         let conta_a = conta_de_teste(&format!("{nome}a"), &a);
-        let mut servidor = None;
+        let (mut servidor, mut endereco) = (None, None);
         let conta_b = match destino {
             Destino::Pasta => conta_de_teste(&format!("{nome}b"), &b),
             Destino::SemCaixa => {
@@ -116,6 +117,7 @@ impl Cena {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
                 let url = format!("http://127.0.0.1:{porta}");
+                endereco = Some(url.clone());
                 conta_do_tipo(&format!("{nome}b"), "webdav", &url)
             }
         };
@@ -128,6 +130,7 @@ impl Cena {
             conta_a,
             conta_b,
             servidor,
+            url: endereco,
         })
     }
 
@@ -168,6 +171,22 @@ impl Cena {
         let tarefa = tokio::spawn(async move { copiar(&state, &pedido, aviso).await });
         admitida.await.unwrap().expect("recusada");
         tarefa
+    }
+
+    /// Outra pessoa grava no destino durante a cópia. No WebDAV, pelo servidor, como
+    /// numa nuvem: direto no disco, o cache dele diria por um tempo que não há nada.
+    async fn pessoa_grava(&self, nome: &str, texto: &'static str) {
+        let Some(url) = &self.url else {
+            return escrever(&self.b, nome, texto);
+        };
+        let cliente = reqwest::Client::builder().no_proxy().build().unwrap();
+        for (i, _) in nome.match_indices('/') {
+            let criar = reqwest::Method::from_bytes(b"MKCOL").unwrap();
+            let pasta = format!("{url}/{}", &nome[..i]);
+            cliente.request(criar, pasta).send().await.unwrap();
+        }
+        let envio = cliente.put(format!("{url}/{nome}")).body(texto).send();
+        assert!(envio.await.unwrap().status().is_success());
     }
 
     async fn limitar(&self, banda: &str) {
@@ -320,9 +339,9 @@ async fn o_que_surge_no_destino_durante_a_copia_fica() {
         })
         .await;
         // Um que já subiu ou está subindo, um que ainda não, e uma pasta.
-        escrever(&c.b, "p/f0.bin", "da pessoa");
-        escrever(&c.b, "p/f7.bin", "da pessoa");
-        escrever(&c.b, "p/f6.bin/dentro.txt", "da pessoa");
+        c.pessoa_grava("p/f0.bin", "da pessoa").await;
+        c.pessoa_grava("p/f7.bin", "da pessoa").await;
+        c.pessoa_grava("p/f6.bin/dentro.txt", "da pessoa").await;
         let r = copia.await.unwrap().unwrap();
         assert_eq!((r.copiados, r.ocupados, r.falhas), (5, 2, 1), "{r:?}");
         assert_eq!(

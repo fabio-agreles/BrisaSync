@@ -510,7 +510,9 @@ impl Copia<'_> {
     /// Uma leitura que precisa dar certo.
     async fn ler(&self, metodo: &str, params: Value) -> Result<Value, Parada> {
         let lida = self.tarefa(metodo, params, &|| self.cancelada()).await?;
-        lida.map_err(|Falhou(erro)| Parada::Motor(AppError::new(friendly_error(&erro))))
+        lida.map_err(|Falhou(erro)| {
+            Parada::Motor(AppError::new(crate::monitor::texto::friendly_error(&erro)))
+        })
     }
 
     /// Os arquivos da origem, e os nomes que aparecem mais de uma vez nela (o
@@ -887,7 +889,9 @@ async fn separar(
     let comparacao = c
         .comparar(&destino, filtro, &|| c.cancelada())
         .await?
-        .map_err(|Falhou(erro)| Parada::Motor(AppError::new(friendly_error(&erro))))?;
+        .map_err(|Falhou(erro)| {
+            Parada::Motor(AppError::new(crate::monitor::texto::friendly_error(&erro)))
+        })?;
 
     let repetido = crate::idioma::texto(
         "há mais de um arquivo com esse nome na origem",
@@ -1043,7 +1047,9 @@ async fn conferir(
             comparacao = c
                 .comparar(&provisorio, lista.filtro(), &|| c.cancelada())
                 .await?
-                .map_err(|Falhou(erro)| Parada::Motor(AppError::new(friendly_error(&erro))))?;
+                .map_err(|Falhou(erro)| {
+                    Parada::Motor(AppError::new(crate::monitor::texto::friendly_error(&erro)))
+                })?;
         }
         for item in itens {
             let nome = &item.caminho;
