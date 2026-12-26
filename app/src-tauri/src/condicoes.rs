@@ -749,6 +749,70 @@ mod tests {
         assert_eq!(condicoes.avaliar(&cfg).await, None);
     }
 
+    /// Com um portal de mentira num barramento próprio (este teste, refeito dentro
+    /// do `dbus-run-session`): a resposta dele, a conexão que cai e volta, e a falta
+    /// do portal ou do barramento.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn portal_diz_se_a_rede_e_limitada() {
+        const VARIAVEL: &str = "BRISASYNC_TESTE_DO_PORTAL";
+        struct Portal(bool);
+        #[zbus::interface(name = "org.freedesktop.portal.NetworkMonitor")]
+        impl Portal {
+            fn get_metered(&self) -> bool {
+                self.0
+            }
+        }
+        let servir = |limitada| {
+            zbus::blocking::connection::Builder::session()
+                .unwrap()
+                .name("org.freedesktop.portal.Desktop")
+                .unwrap()
+                .serve_at("/org/freedesktop/portal/desktop", Portal(limitada))
+                .unwrap()
+                .build()
+                .unwrap()
+        };
+        if std::env::var_os(VARIAVEL).is_some() {
+            assert_eq!(ler_rede_limitada(), None, "sem portal");
+            for limitada in [true, false] {
+                let portal = servir(limitada);
+                for _ in 0..3 {
+                    assert_eq!(ler_rede_limitada(), Some(limitada));
+                }
+                portal.close().unwrap();
+                assert_eq!(ler_rede_limitada(), None, "o portal saiu");
+            }
+            return;
+        }
+        // Um barramento sem os serviços instalados, que subiriam o portal real.
+        let config =
+            std::env::temp_dir().join(format!("brisasync-dbus-{}.conf", std::process::id()));
+        let regras = r#"<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen>
+            <policy context="default"><allow send_destination="*" eavesdrop="true"/>
+            <allow eavesdrop="true"/><allow own="*"/></policy></busconfig>"#;
+        std::fs::write(&config, regras).unwrap();
+        let saida = std::process::Command::new("dbus-run-session")
+            .arg("--config-file")
+            .arg(&config)
+            .arg("--")
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "condicoes::tests::portal_diz_se_a_rede_e_limitada",
+            ])
+            .env(VARIAVEL, "1")
+            .output();
+        let _ = std::fs::remove_file(&config);
+        let Ok(saida) = saida else {
+            eprintln!("dbus-run-session não encontrado: teste pulado");
+            return;
+        };
+        let texto = String::from_utf8_lossy(&saida.stdout).into_owned();
+        assert!(saida.status.success(), "{texto}");
+        assert!(texto.contains("1 passed"), "{texto}");
+    }
+
     /// O horário acompanha o relógio do computador agora, também depois de uma
     /// mudança de fuso ou de horário de verão: nada fica guardado.
     #[cfg(unix)]

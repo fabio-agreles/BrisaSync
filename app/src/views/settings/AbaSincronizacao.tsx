@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { Icon } from "../../components/Icons";
 import { Modal } from "../../components/Modal";
-import { useT } from "../../lib/i18n";
+import { locale, useT } from "../../lib/i18n";
 import { MODELOS, aplicarModelo, estadoDoModelo, type Modelo } from "../../lib/modelosDeFiltro";
 import { api } from "../../lib/bridge";
+import { horaDoDia } from "../../lib/condicoes";
 import { erroDoProxy } from "../../lib/proxy";
 import type { MudancaNosAjustes, Settings as SettingsModel } from "../../lib/types";
 
@@ -23,6 +24,152 @@ const TEXTO_DOS_MODELOS: Record<Modelo["id"], { nome: string; descricao: string 
       "Arquivos de trava que o Office e o LibreOffice criam enquanto um documento está aberto.",
   },
 };
+
+const HORARIO_SUGERIDO = { janelaInicio: 22 * 60, janelaFim: 6 * 60 };
+const MEIAS_HORAS = Array.from({ length: 48 }, (_, n) => n * 30);
+const LIMITES_DA_BATERIA = [20, 30, 50, 80];
+
+/** As opções da tela e, se for outro, o valor que já está gravado. */
+const comOAtual = (opcoes: number[], atual: number | null) =>
+  atual === null || opcoes.includes(atual)
+    ? opcoes
+    : [...opcoes, atual].sort((a, b) => a - b);
+
+/** Cartão das condições: valem só para o que o app faz sozinho. */
+function QuandoSincronizarSozinho({
+  settings,
+  onUpdate,
+}: {
+  settings: SettingsModel;
+  onUpdate: (mudanca: MudancaNosAjustes) => Promise<boolean> | void;
+}) {
+  const t = useT();
+  // `null` = ainda perguntando ao sistema.
+  const [sabeDaRede, setSabeDaRede] = useState<boolean | null>(null);
+  useEffect(() => {
+    let vale = true;
+    api
+      .meteredSupported()
+      .catch(() => false)
+      .then((sabe) => vale && setSabeDaRede(sabe));
+    return () => {
+      vale = false;
+    };
+  }, []);
+
+  const { janelaInicio, janelaFim, pausarNaBateria, pausarEmRedeLimitada } = settings;
+  const comHorario = janelaInicio !== null && janelaFim !== null;
+  const horario = (campo: "janelaInicio" | "janelaFim", valor: number, nome: string) => (
+    <select
+      className="select"
+      aria-label={nome}
+      value={valor}
+      onChange={(event) => onUpdate({ [campo]: Number(event.target.value) })}
+    >
+      {comOAtual(MEIAS_HORAS, valor).map((minutos) => (
+        <option key={minutos} value={minutos}>
+          {horaDoDia(minutos, locale())}
+        </option>
+      ))}
+    </select>
+  );
+
+  return (
+    <section className="card">
+      <div className="card-head">
+        <h2>{t("Quando sincronizar sozinho")}</h2>
+      </div>
+      <div className="card-body" style={{ paddingTop: 8 }}>
+        <div className="row-desc" style={{ marginBottom: 12 }}>
+          {t(
+            "Vale só para o que o BrisaSync faz sozinho: “Sincronizar agora” funciona sempre. O que mudar durante a espera é sincronizado depois.",
+          )}
+        </div>
+        <div className="row">
+          <div className="row-text">
+            <div className="row-title">{t("Só neste horário")}</div>
+            <div className="row-desc">
+              {t("Começa e termina na hora deste computador. Pode passar da meia-noite.")}
+              {comHorario && janelaInicio === janelaFim
+                ? ` ${t("Com os dois horários iguais, sincroniza o dia todo.")}`
+                : null}
+            </div>
+          </div>
+          <div className="row-control">
+            {comHorario ? (
+              <>
+                {horario("janelaInicio", janelaInicio, t("Início do horário"))}
+                <span className="muted">{t("até")}</span>
+                {horario("janelaFim", janelaFim, t("Fim do horário"))}
+              </>
+            ) : null}
+            <button
+              className={`switch ${comHorario ? "on" : ""}`}
+              role="switch"
+              aria-checked={comHorario}
+              aria-label={t("Só neste horário")}
+              onClick={() =>
+                onUpdate(comHorario ? { janelaInicio: null, janelaFim: null } : HORARIO_SUGERIDO)
+              }
+            />
+          </div>
+        </div>
+
+        <div className="row">
+          <div className="row-text">
+            <div className="row-title">{t("Esperar a tomada com pouca bateria")}</div>
+            <div className="row-desc">
+              {t("Na tomada, ou num computador sem bateria, nunca espera.")}
+            </div>
+          </div>
+          <div className="row-control">
+            <select
+              className="select"
+              aria-label={t("Esperar a tomada com pouca bateria")}
+              value={pausarNaBateria ?? ""}
+              onChange={(event) =>
+                onUpdate({
+                  pausarNaBateria: event.target.value === "" ? null : Number(event.target.value),
+                })
+              }
+            >
+              <option value="">{t("Desligado")}</option>
+              {comOAtual(LIMITES_DA_BATERIA, pausarNaBateria).map((limite) => (
+                <option key={limite} value={limite}>
+                  {t("Abaixo de {n}%", { n: limite })}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="row">
+          <div className="row-text">
+            <div className="row-title">{t("Esperar em rede limitada")}</div>
+            <div className="row-desc">
+              {sabeDaRede === false
+                ? t("Este sistema não informa ao BrisaSync quando a rede é limitada.")
+                : t(
+                    "Para o celular usado como internet e outras redes que o sistema marca como limitadas.",
+                  )}
+            </div>
+          </div>
+          {sabeDaRede ? (
+            <div className="row-control">
+              <button
+                className={`switch ${pausarEmRedeLimitada ? "on" : ""}`}
+                role="switch"
+                aria-checked={pausarEmRedeLimitada}
+                aria-label={t("Esperar em rede limitada")}
+                onClick={() => onUpdate({ pausarEmRedeLimitada: !pausarEmRedeLimitada })}
+              />
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </section>
+  );
+}
 
 /** Aba de Ajustes: Sincronização automática, intervalo, banda, regras de ignorar e proxy. */
 export function AbaSincronizacao({
@@ -235,6 +382,7 @@ export function AbaSincronizacao({
           </div>
         </div>
       </section>
+      <QuandoSincronizarSozinho settings={settings} onUpdate={onUpdate} />
       {/* Banda e regras */}
       <section className="card">
         <div className="card-head">

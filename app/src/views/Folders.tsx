@@ -12,10 +12,11 @@ import {
   esperaRessincronizar,
   estadoDaPasta,
 } from "../lib/estadoDaPasta";
+import { explicacaoDaEspera, seloDaEspera } from "../lib/condicoes";
 import { causaDaPasta } from "../lib/erros";
 import { useT } from "../lib/i18n";
 import { eBackup, eDoisSentidos, modoDaPasta } from "../lib/modoDaPasta";
-import type { Account, Profile, RemoteEntry } from "../lib/types";
+import type { Account, Espera, Profile, RemoteEntry } from "../lib/types";
 
 /// Erros do rclone são longos ("bisync aborted", "a pasta na nuvem está
 /// vazia…"). O cartão mostra o começo; o texto inteiro — e a dica de
@@ -36,6 +37,7 @@ export function Folders({
   notify,
   runningProfiles,
   queuedProfiles,
+  esperando,
   removendo,
   onOpenAccounts,
   repeticaoAutomatica = true,
@@ -53,6 +55,8 @@ export function Folders({
   runningProfiles?: string[];
   /** Pastas esperando a vez, de `snapshot.queuedProfiles`. */
   queuedProfiles?: string[];
+  /** Por que a sincronização automática espera, de `snapshot.esperando`. */
+  esperando?: Espera | null;
   /** Pastas sendo removidas: a remoção pode esperar um backup devolver arquivos. */
   removendo?: string[];
   notify: (message: string, kind?: "info" | "ok" | "error") => void;
@@ -151,6 +155,13 @@ export function Folders({
         </div>
       ) : null}
 
+      {esperando && profiles.some((profile) => profile.enabled) ? (
+        <div className="banner info" style={{ marginBottom: 14 }} role="status">
+          <Icon name="clock" size={16} />
+          <span>{explicacaoDaEspera(esperando, t)}</span>
+        </div>
+      ) : null}
+
       <section className="card" style={{ overflow: "hidden" }}>
         {profiles.length === 0 ? (
           <div className="empty">
@@ -173,7 +184,7 @@ export function Folders({
             const provider =
               accounts.find((account) => account.name === profile.account)?.provider ?? "other";
             const backup = eBackup(profile);
-            const estado = estadoDaPasta(profile, runningProfiles, queuedProfiles);
+            const estado = estadoDaPasta(profile, runningProfiles, queuedProfiles, esperando);
             const saindo = removendo?.includes(profile.id) === true;
             return (
             <div className="folder-row" key={profile.id}>
@@ -333,6 +344,18 @@ export function Folders({
                   })()
                 ) : !profile.enabled ? (
                   <span className="badge muted">{t("desativada")}</span>
+                ) : estado === "esperando" ? (
+                  <span
+                    className="badge muted"
+                    title={
+                      profile.lastSync
+                        ? t("Última verificação {tempo}", { tempo: relativeTime(profile.lastSync) })
+                        : undefined
+                    }
+                  >
+                    <Icon name="clock" size={12} />
+                    {seloDaEspera(esperando, t)}
+                  </span>
                 ) : estado === "primeira" ? (
                   <span className="badge muted">
                     {backup ? t("primeiro backup") : t("primeira sincronização")}

@@ -3,7 +3,8 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import { Icon } from "../../components/Icons";
 import { Modal } from "../../components/Modal";
 import { api, errorCode, errorMessage, isDesktop } from "../../lib/bridge";
-import { useT } from "../../lib/i18n";
+import { horaDoDia } from "../../lib/condicoes";
+import { locale, useT } from "../../lib/i18n";
 import { modoDaPasta } from "../../lib/modoDaPasta";
 import type {
   AjusteQueViaja,
@@ -24,6 +25,10 @@ export const NOME_DO_AJUSTE: Record<AjusteQueViaja, string> = {
   autoSync: "Sincronizar sozinho",
   syncIntervalMin: "Conferir a nuvem a cada",
   maxExclusoes: "Limite de exclusões de uma vez",
+  janelaInicio: "Início do horário para sincronizar sozinho",
+  janelaFim: "Fim do horário para sincronizar sozinho",
+  pausarNaBateria: "Esperar a tomada com pouca bateria",
+  pausarEmRedeLimitada: "Esperar em rede limitada",
   autoRetry: "Tentar de novo sozinho",
   conflictPolicy: "Em caso de conflito",
   bandwidthUp: "Limite de envio",
@@ -39,7 +44,10 @@ const OPCOES: Partial<Record<AjusteQueViaja, Record<string, string>>> = {
 };
 
 function textoDoValor(campo: AjusteQueViaja, valor: ValorDeAjuste, t: Traduz): string {
+  if (valor === null) return t("desligado");
   if (typeof valor === "boolean") return valor ? t("ligado") : t("desligado");
+  if (campo === "janelaInicio" || campo === "janelaFim") return horaDoDia(Number(valor), locale());
+  if (campo === "pausarNaBateria") return t("abaixo de {n}%", { n: Number(valor) });
   if (campo === "syncIntervalMin") return t("{n} min", { n: Number(valor) });
   if (campo === "maxExclusoes") {
     return valor === 0 ? t("Só pela metade") : t("{n} arquivos", { n: Number(valor) });

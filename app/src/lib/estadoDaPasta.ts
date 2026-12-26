@@ -1,5 +1,5 @@
 import { eBackup, eDoisSentidos } from "./modoDaPasta";
-import type { Profile, Snapshot } from "./types";
+import type { Espera, Profile, Snapshot } from "./types";
 
 /**
  * O que o selo de uma pasta deve dizer agora.
@@ -14,6 +14,8 @@ import type { Profile, Snapshot } from "./types";
  *   volta a aparecer se a nova rodada também falhar.
  * - `naFila`: a rodada foi pedida e espera a de outra pasta terminar (vem de
  *   `snapshot.queuedProfiles`); as pastas sincronizam uma de cada vez.
+ * - `esperando`: a sincronização automática espera o horário, a tomada ou outra
+ *   rede (vem de `snapshot.esperando`). Não é erro, e o pedido da pessoa funciona.
  * - `primeira`: nunca sincronizou e ainda não está rodando.
  * - `ressincronizar`: já sincronizou e precisa de uma ressincronização de fato
  *   (pastas excluídas mudaram, o rclone pediu etc.). Só em dois sentidos.
@@ -23,6 +25,7 @@ export type EstadoDaPasta =
   | "naFila"
   | "erro"
   | "desativada"
+  | "esperando"
   | "primeira"
   | "ressincronizar"
   | "emDia";
@@ -31,11 +34,13 @@ export function estadoDaPasta(
   profile: Profile,
   emAndamento: readonly string[] | undefined,
   naFila?: readonly string[],
+  esperando?: Espera | null,
 ): EstadoDaPasta {
   if (profile.enabled && emAndamento?.includes(profile.id)) return "sincronizando";
   if (profile.enabled && naFila?.includes(profile.id)) return "naFila";
   if (profile.lastError) return "erro";
   if (!profile.enabled) return "desativada";
+  if (esperando) return "esperando";
   // O backup não nasce com `resyncNeeded`: a primeira vez é a que falta em `lastSync`.
   if (eBackup(profile)) return profile.lastSync == null ? "primeira" : "emDia";
   if (profile.resyncNeeded) return profile.lastSync == null ? "primeira" : "ressincronizar";
@@ -98,7 +103,8 @@ export function barradaPorTodasAsMudancas(profile: Profile): boolean {
  * ainda em preparo, quando `running` não subiu mas `runningProfiles` já tem
  * pasta); depois "erro" (alguma pasta ativa com falha). Só então vem o que
  * "Tudo em dia" não pode dizer: nenhuma pasta (`semPastas`), nenhuma ativa
- * (`semAtivas`) ou nenhuma ativa que já tenha sincronizado (`aguardando`).
+ * (`semAtivas`), a automática esperando o horário, a tomada ou outra rede
+ * (`esperando`) ou nenhuma ativa que já tenha sincronizado (`aguardando`).
  * Senão "emDia".
  */
 export type EstadoGeral =
@@ -107,6 +113,7 @@ export type EstadoGeral =
   | "erro"
   | "semPastas"
   | "semAtivas"
+  | "esperando"
   | "aguardando"
   | "emDia";
 
@@ -117,6 +124,7 @@ export function estadoGeral(snapshot: Snapshot, profiles: readonly Profile[]): E
   if (profiles.length === 0) return "semPastas";
   const ativas = profiles.filter((profile) => profile.enabled);
   if (ativas.length === 0) return "semAtivas";
+  if (snapshot.esperando) return "esperando";
   if (ativas.every((profile) => profile.lastSync == null)) return "aguardando";
   return "emDia";
 }

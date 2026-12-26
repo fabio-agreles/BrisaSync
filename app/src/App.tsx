@@ -49,6 +49,10 @@ const DEFAULT_SETTINGS: Settings = {
   conflictPolicy: "ask",
   checkUpdates: true,
   maxExclusoes: 500,
+  janelaInicio: null,
+  janelaFim: null,
+  pausarNaBateria: null,
+  pausarEmRedeLimitada: false,
 };
 
 const TITLES: Record<ViewId, { title: string; subtitle: string }> = {
@@ -700,9 +704,13 @@ export default function App() {
               onSync={(id, resync, force) => void syncProfile(id, resync, force)}
               onPreview={(id) => setPrevia({ id, nova: false })}
               onOpenAccounts={() => setView("dashboard")}
-              repeticaoAutomatica={settings.autoRetry || settings.autoSync}
+              // Esperando o horário, a tomada ou outra rede, nada repete por ora.
+              repeticaoAutomatica={
+                (settings.autoRetry || settings.autoSync) && !snapshot.esperando
+              }
               runningProfiles={snapshot.runningProfiles}
               queuedProfiles={snapshot.queuedProfiles}
+              esperando={snapshot.esperando}
               removendo={removendo}
               notify={notify}
             />

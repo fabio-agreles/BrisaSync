@@ -62,6 +62,8 @@ export type Backend = {
   saveSettings(settings: Settings): Promise<Settings>;
   /** Regras de ignorar gravadas que podem parar todas as pastas. */
   brokenRules(): Promise<string[]>;
+  /** O sistema sabe dizer se a rede é limitada? */
+  meteredSupported(): Promise<boolean>;
   setAutostart(enabled: boolean): Promise<boolean>;
   autostartEnabled(): Promise<boolean>;
   listRemote(account: string, path: string): Promise<RemoteEntry[]>;
@@ -146,6 +148,7 @@ const desktop: Backend = {
   getSettings: () => invoke("get_settings"),
   saveSettings: (settings) => invoke("save_settings", { settings }),
   brokenRules: () => invoke("broken_rules"),
+  meteredSupported: () => invoke("metered_supported"),
   setAutostart: (enabled) => invoke("set_autostart", { enabled }),
   autostartEnabled: () => invoke("autostart_enabled"),
   listRemote: (account, path) => invoke("list_remote", { account, path }),
@@ -212,6 +215,7 @@ const demo: Backend = {
   getSettings: () => demoBackend.getSettings(),
   saveSettings: (settings) => demoBackend.saveSettings(settings),
   brokenRules: () => demoBackend.brokenRules(),
+  meteredSupported: () => demoBackend.meteredSupported(),
   setAutostart: (enabled) => demoBackend.setAutostart(enabled),
   autostartEnabled: () => demoBackend.autostartEnabled(),
   listRemote: (account, path) => demoBackend.listRemote(account, path),

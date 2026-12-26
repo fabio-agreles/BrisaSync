@@ -3,6 +3,7 @@ import type {
   ActivityEntry,
   Conflict,
   DiaDeVolume,
+  Espera,
   EscolhasDaImportacao,
   GrupoDaPrevia,
   NewProfile,
@@ -90,6 +91,13 @@ function cenarioDasPastas(lista: Profile[]): Profile[] {
     default:
       return lista;
   }
+}
+
+/// `?estado=horario`, `bateria` ou `rede`: a sincronização automática esperando.
+function esperaDeDemonstracao(): Espera | null {
+  if (typeof window === "undefined") return null;
+  const estado = new URLSearchParams(window.location.search).get("estado");
+  return estado === "horario" || estado === "bateria" || estado === "rede" ? estado : null;
 }
 
 /// Os erros vêm como o motor os grava na pasta, com o código da causa.
@@ -287,6 +295,10 @@ class DemoBackend {
     conflictPolicy: "ask",
     checkUpdates: true,
     maxExclusoes: 500,
+    janelaInicio: null,
+    janelaFim: null,
+    pausarNaBateria: null,
+    pausarEmRedeLimitada: false,
   };
 
   private paused = false;
@@ -521,6 +533,11 @@ class DemoBackend {
 
   async brokenRules() {
     return this.settings.ignoreRules.filter((regra) => regra.includes("***"));
+  }
+
+  /// `?estado=bateria` mostra a tela de um sistema que não informa.
+  async meteredSupported() {
+    return esperaDeDemonstracao() !== "bateria";
   }
 
   async saveSettings(settings: Settings) {
@@ -765,6 +782,9 @@ class DemoBackend {
       { campo: "autoSync", de: autoSync, para: false },
       { campo: "syncIntervalMin", de: syncIntervalMin, para: 30 },
       { campo: "conflictPolicy", de: conflictPolicy, para: "newer" },
+      { campo: "janelaInicio", de: this.settings.janelaInicio, para: 1320 },
+      { campo: "janelaFim", de: this.settings.janelaFim, para: 360 },
+      { campo: "pausarNaBateria", de: this.settings.pausarNaBateria, para: 30 },
     ];
     return {
       ajustes: ajustes.filter(({ de, para }) => de !== para),
@@ -911,6 +931,7 @@ class DemoBackend {
         this.running && !this.paused
           ? this.profiles.filter((profile) => profile.enabled).map((profile) => profile.id)
           : [],
+      esperando: this.paused ? null : esperaDeDemonstracao(),
     };
   }
 }

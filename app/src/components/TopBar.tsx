@@ -1,6 +1,7 @@
 import { Icon } from "./Icons";
 import type { Profile, Snapshot } from "../lib/types";
 import { estadoGeral, textoDePastasComErro } from "../lib/estadoDaPasta";
+import { tituloDaEspera } from "../lib/condicoes";
 import { useT } from "../lib/i18n";
 
 type Tr = (texto: string, valores?: Record<string, string | number>) => string;
@@ -29,6 +30,8 @@ function statusOf(snapshot: Snapshot, profiles: Profile[], tr: Tr) {
       return { tone: "idle", label: tr("Nenhuma pasta") };
     case "semAtivas":
       return { tone: "idle", label: tr("Nenhuma pasta ativa") };
+    case "esperando":
+      return { tone: "idle", label: tituloDaEspera(snapshot.esperando, tr) };
     case "aguardando":
       return { tone: "idle", label: tr("Aguardando a 1ª sincronização") };
     default:

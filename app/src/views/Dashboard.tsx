@@ -6,6 +6,7 @@ import { MenuAcoes } from "../components/MenuAcoes";
 import { Modal } from "../components/Modal";
 import { resumoTexto } from "../lib/files";
 import { clock, formatBytes, formatEta, formatSpeed, relativeTime } from "../lib/format";
+import { explicacaoDaEspera, seloDaEspera, tituloDaEspera } from "../lib/condicoes";
 import { dicaDaFila, estadoDaPasta, estadoGeral, textoDePastasComErro } from "../lib/estadoDaPasta";
 import { useT } from "../lib/i18n";
 import { eBackup } from "../lib/modoDaPasta";
@@ -105,6 +106,8 @@ export function Dashboard({
             ? t("Nenhuma pasta ainda")
             : geral === "semAtivas"
               ? t("Nenhuma pasta ativa")
+              : geral === "esperando"
+                ? tituloDaEspera(snapshot.esperando, t)
               : geral === "aguardando"
                 ? t("Aguardando a primeira sincronização")
                 : t("Tudo em dia");
@@ -123,6 +126,8 @@ export function Dashboard({
           ? t("Veja o motivo em Pastas.")
           : geral === "semAtivas"
             ? t("Ative uma pasta em Pastas para sincronizar.")
+            : geral === "esperando"
+              ? explicacaoDaEspera(snapshot.esperando, t)
             : geral === "aguardando"
               ? t("Ela começa na próxima rodada, ou toque em Sincronizar agora.")
               : lastSync > 0
@@ -144,7 +149,7 @@ export function Dashboard({
                       ? "alert"
                       : geral === "emDia"
                         ? "check"
-                        : geral === "aguardando"
+                        : geral === "aguardando" || geral === "esperando"
                           ? "clock"
                           : "folder"
               }
@@ -518,7 +523,9 @@ export function Dashboard({
                           profile,
                           snapshot.runningProfiles,
                           snapshot.queuedProfiles,
+                          snapshot.esperando,
                         )}
+                        esperando={snapshot.esperando}
                         dicaNaFila={dicaDaFila(profiles, snapshot.runningProfiles, t)}
                       />
                       <button
@@ -664,10 +671,12 @@ export function CotaDaConta({ item, onRefresh }: { item: AccountUsage; onRefresh
 
 function SeloDaPasta({
   estado,
+  esperando,
   backup,
   dicaNaFila,
 }: {
   estado: ReturnType<typeof estadoDaPasta>;
+  esperando: Snapshot["esperando"];
   backup: boolean;
   dicaNaFila: string;
 }) {
@@ -685,6 +694,12 @@ function SeloDaPasta({
       return <span className="badge danger">{t("erro")}</span>;
     case "desativada":
       return <span className="badge muted">{t("desativada")}</span>;
+    case "esperando":
+      return (
+        <span className="badge muted" title={explicacaoDaEspera(esperando, t)}>
+          {seloDaEspera(esperando, t)}
+        </span>
+      );
     case "primeira":
       return (
         <span className="badge muted">

@@ -25,6 +25,10 @@ const RESUMO: ResumoDaImportacao = {
     { campo: "bandwidthUp", de: "", para: "5M" },
     { campo: "autoSync", de: true, para: false },
     { campo: "maxExclusoes", de: 500, para: 0 },
+    { campo: "janelaInicio", de: null, para: 1320 },
+    { campo: "janelaFim", de: 365, para: null },
+    { campo: "pausarNaBateria", de: null, para: 30 },
+    { campo: "pausarEmRedeLimitada", de: false, para: true },
     { campo: "proxy", de: "", para: "http://proxy:3128" },
   ],
   ajustesRecusados: ["conflictPolicy"],
@@ -99,6 +103,14 @@ describe("importar configurações", () => {
     expect(dialogo).toHaveTextContent("Limite de envio: sem limite → 5M");
     expect(dialogo).toHaveTextContent("Sincronizar sozinho: ligado → desligado");
     expect(dialogo).toHaveTextContent("Limite de exclusões de uma vez: 500 arquivos → Só pela metade");
+    expect(dialogo).toHaveTextContent(
+      "Início do horário para sincronizar sozinho: desligado → 22:00",
+    );
+    expect(dialogo).toHaveTextContent("Fim do horário para sincronizar sozinho: 06:05 → desligado");
+    expect(dialogo).toHaveTextContent(
+      "Esperar a tomada com pouca bateria: desligado → abaixo de 30%",
+    );
+    expect(dialogo).toHaveTextContent("Esperar em rede limitada: desligado → ligado");
     expect(dialogo).toHaveTextContent("Proxy: do sistema → http://proxy:3128");
     expect(dialogo).toHaveTextContent("Em caso de conflito");
     expect(dialogo).toHaveTextContent("*.iso");

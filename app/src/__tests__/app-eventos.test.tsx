@@ -45,6 +45,10 @@ const AJUSTES = {
   conflictPolicy: "ask",
   checkUpdates: true,
   maxExclusoes: 500,
+  janelaInicio: null,
+  janelaFim: null,
+  pausarNaBateria: null,
+  pausarEmRedeLimitada: false,
 } as Settings;
 
 const SNAP: Snapshot = {

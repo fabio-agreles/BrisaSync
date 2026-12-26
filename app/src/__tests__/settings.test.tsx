@@ -27,6 +27,10 @@ const AJUSTES: SettingsModel = {
   conflictPolicy: "ask",
   checkUpdates: true,
   maxExclusoes: 500,
+  janelaInicio: null,
+  janelaFim: null,
+  pausarNaBateria: null,
+  pausarEmRedeLimitada: false,
 };
 
 function renderizar(

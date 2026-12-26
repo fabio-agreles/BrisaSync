@@ -68,7 +68,12 @@ export type Snapshot = {
   runningProfiles?: string[];
   /** Pastas que esperam outra terminar para começar (vazio em pausa). */
   queuedProfiles?: string[];
+  /** Por que a sincronização automática está esperando. */
+  esperando?: Espera | null;
 };
+
+/** O que falta para a sincronização automática voltar. */
+export type Espera = "horario" | "bateria" | "rede";
 
 export type EngineStatus = {
   available: boolean;
@@ -128,6 +133,14 @@ export type Settings = {
   /** Quantos arquivos uma rodada apaga antes de pedir confirmação; 0 = só
    *  quando passar da metade, que vale sempre. */
   maxExclusoes: number;
+  /** Sozinho, só sincroniza neste horário, em minutos desde a meia-noite.
+   *  `null` = a qualquer hora; iguais = o dia todo. */
+  janelaInicio: number | null;
+  janelaFim: number | null;
+  /** Sozinho, espera a tomada com a bateria abaixo desta porcentagem. */
+  pausarNaBateria: number | null;
+  /** Sozinho, espera sair de uma rede marcada como limitada no sistema. */
+  pausarEmRedeLimitada: boolean;
 };
 
 /** O que a importação de um arquivo de configurações faria (nada foi alterado). */
@@ -157,7 +170,8 @@ export type ResumoDaImportacao = {
   conferencia: string;
 };
 
-export type ValorDeAjuste = string | number | boolean;
+/** `null` = desligado. */
+export type ValorDeAjuste = string | number | boolean | null;
 
 /** Os ajustes que vão no arquivo exportado. Senhas e credenciais nunca vão. */
 export type AjusteQueViaja = Exclude<

@@ -793,6 +793,42 @@ const EN: Record<string, string> = {
   "500 arquivos": "500 files",
   "1000 arquivos": "1000 files",
   "Só pela metade": "Only past half",
+  "Quando sincronizar sozinho": "When to sync on its own",
+  "Vale só para o que o BrisaSync faz sozinho: “Sincronizar agora” funciona sempre. O que mudar durante a espera é sincronizado depois.":
+    "Applies only to what BrisaSync does on its own: “Sync now” always works. Whatever changes while waiting is synced afterwards.",
+  "Só neste horário": "Only during these hours",
+  "Começa e termina na hora deste computador. Pode passar da meia-noite.":
+    "Starts and ends by this computer's clock. It can go past midnight.",
+  "Com os dois horários iguais, sincroniza o dia todo.": "With both times equal, it syncs all day.",
+  "Início do horário": "Start time",
+  "Fim do horário": "End time",
+  até: "to",
+  "Início do horário para sincronizar sozinho": "Start time to sync on its own",
+  "Fim do horário para sincronizar sozinho": "End time to sync on its own",
+  "Esperar a tomada com pouca bateria": "Wait for power when the battery is low",
+  "Na tomada, ou num computador sem bateria, nunca espera.":
+    "Plugged in, or on a computer without a battery, it never waits.",
+  Desligado: "Off",
+  "Abaixo de {n}%": "Below {n}%",
+  "abaixo de {n}%": "below {n}%",
+  "Esperar em rede limitada": "Wait on a metered network",
+  "Para o celular usado como internet e outras redes que o sistema marca como limitadas.":
+    "For a phone used as a hotspot and other networks the system marks as metered.",
+  "Este sistema não informa ao BrisaSync quando a rede é limitada.":
+    "This system does not tell BrisaSync when the network is metered.",
+  "Esperando o horário": "Waiting for the scheduled time",
+  "Esperando a tomada": "Waiting for power",
+  "Rede limitada": "Metered network",
+  "esperando o horário": "waiting for the scheduled time",
+  "esperando a tomada": "waiting for power",
+  "rede limitada": "metered network",
+  "As mudanças entram no horário escolhido nos Ajustes.":
+    "Changes go in at the time chosen in Settings.",
+  "A bateria está abaixo do limite dos Ajustes: as mudanças entram quando você ligar na tomada.":
+    "The battery is below the limit in Settings: changes go in when you plug in.",
+  "Esta rede está marcada como limitada no sistema: as mudanças entram em outra rede.":
+    "The system marks this network as metered: changes go in on another network.",
+  "“Sincronizar agora” continua funcionando.": "“Sync now” still works.",
   "Tentar de novo sozinho": "Retry on its own",
   "Repete a sincronização até 3 vezes (15 s, 60 s, 180 s) quando a falha parece ser de rede ou de limite do provedor.":
     "Repeats the sync up to 3 times (15 s, 60 s, 180 s) when the failure looks like a network or provider limit problem.",
