@@ -7,7 +7,7 @@ use super::previa::prever;
 use super::sincronia::*;
 use super::teste_backup::Cena;
 use super::teste_bisync::{escrever, walk};
-use crate::condicoes::{Bateria, Motivo, FORA_DAS_CONDICOES};
+use crate::condicoes::{Bateria, Condicoes, Motivo, FORA_DAS_CONDICOES};
 use crate::models::Modo;
 use crate::state::AppState;
 use std::time::Duration;
@@ -177,6 +177,33 @@ async fn automatica_que_a_pessoa_tambem_pediu_nao_sai_da_fila() {
     assert!(c.destino().join("a.txt").is_file());
     // Vale só para aquela rodada.
     recusada(&c.state).await;
+    c.encerrar().await;
+}
+
+/// O clique que chega enquanto a automática ainda lê a bateria também conta.
+#[tokio::test]
+async fn pedido_da_pessoa_durante_a_leitura_nao_se_perde() {
+    let Some(mut c) = Cena::nova("clique", &Modo::ParaNuvem).await else {
+        return;
+    };
+    escrever(c.origem(), "a.txt", "a");
+    c.state.condicoes = Condicoes::com_bateria(|| {
+        std::thread::sleep(Duration::from_millis(300));
+        Some(Bateria {
+            carga: 5,
+            na_tomada: false,
+        })
+    });
+    c.state.settings.lock().await.pausar_na_bateria = Some(30);
+    let (automatica, ()) = tokio::join!(start_profile_auto(&c.state, "p"), async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let erro = start_profile(&c.state, "p", false).await.unwrap_err();
+        assert_eq!(erro.code.as_deref(), Some(PASTA_SINCRONIZANDO));
+    });
+    automatica.expect("o clique se perdeu");
+    assert!(!c.state.condicoes.ha_adiadas());
+    c.concluir().await;
+    assert!(c.destino().join("a.txt").is_file());
     c.encerrar().await;
 }
 

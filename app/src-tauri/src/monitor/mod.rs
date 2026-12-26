@@ -25,6 +25,21 @@ pub fn spawn(app: AppHandle) {
     });
 }
 
+/// A subida do motor para uma devolução, pedida de novo a cada tique.
+static SUBINDO_O_MOTOR: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Faz `trabalho` se nenhum outro está em curso; `false` = já havia um.
+async fn um_por_vez(
+    trava: &tokio::sync::Mutex<()>,
+    trabalho: impl std::future::Future<Output = ()>,
+) -> bool {
+    let Ok(_vez) = trava.try_lock() else {
+        return false;
+    };
+    trabalho.await;
+    true
+}
+
 async fn tick(app: &AppHandle) {
     let state = app.state::<AppState>();
     manutencao_diaria(app, &state).await;
@@ -57,11 +72,15 @@ async fn tick(app: &AppHandle) {
         reconciliar_jobs_orfaos(app, &state, vista).await;
         // Barrada, nenhuma rodada automática sobe o motor. A devolução de um backup
         // interrompido precisa dele e não espera.
-        if state.condicoes.motivo().is_some() {
+        if state.condicoes.motivo_geral().is_some() {
             if crate::commands::ha_devolucao_a_tentar(&state) {
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    let _ = app.state::<AppState>().rclone.ensure().await;
+                    let state = app.state::<AppState>();
+                    um_por_vez(&SUBINDO_O_MOTOR, async {
+                        let _ = state.rclone.ensure().await;
+                    })
+                    .await;
                 });
             }
             mostrar_status_ocioso(app, &state).await;
@@ -400,7 +419,7 @@ async fn mostrar_status_ocioso(app: &AppHandle, state: &AppState) {
             Estado::Erro,
             crate::idioma::texto("uma pasta falhou", "a folder failed"),
         );
-    } else if let Some(motivo) = state.condicoes.motivo() {
+    } else if let Some(motivo) = state.condicoes.motivo_geral() {
         set_status(app, Estado::Parado, motivo.texto());
     } else {
         set_status(
@@ -1403,6 +1422,26 @@ fn set_status(app: &AppHandle, estado: Estado, status: &str) {
 
 #[cfg(test)]
 mod tests {
+    /// O motor que demora a subir, ou nunca sobe, não acumula tentativas.
+    #[tokio::test]
+    async fn uma_tentativa_de_subir_o_motor_por_vez() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (trava, vezes) = (tokio::sync::Mutex::new(()), AtomicUsize::new(0));
+        let tentar = |ms| {
+            super::um_por_vez(&trava, async move {
+                tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+            })
+        };
+        let contar = |fez: bool| vezes.fetch_add(usize::from(fez), Ordering::SeqCst);
+        tokio::join!(
+            async { contar(tentar(200).await) },
+            async { contar(tentar(0).await) },
+            async { contar(tentar(0).await) },
+        );
+        assert_eq!(vezes.load(Ordering::SeqCst), 1);
+        assert!(tentar(0).await, "terminada, a próxima passa");
+    }
+
     #[test]
     fn ciclo_sem_conclusao_so_manda_snapshot() {
         assert_eq!(eventos_do_ciclo(0), ["sync://snapshot"]);

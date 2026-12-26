@@ -183,6 +183,8 @@ pub struct Snapshot {
     pub queued_profiles: Vec<String>,
     /// Por que a sincronização automática está esperando (`condicoes`).
     pub esperando: Option<crate::condicoes::Motivo>,
+    /// Só estas pastas esperam; `None` = todas.
+    pub esperando_pastas: Option<Vec<String>>,
 }
 
 impl Snapshot {
@@ -201,6 +203,7 @@ impl Snapshot {
             running_profiles: Vec::new(),
             queued_profiles: Vec::new(),
             esperando: None,
+            esperando_pastas: None,
         }
     }
 }

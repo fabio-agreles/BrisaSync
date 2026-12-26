@@ -1089,7 +1089,7 @@ async fn supervise<W: Watcher + ?Sized>(
     if crate::commands::rodadas_suspensas(state) {
         shared.clear_dirty();
         nuvem.publicar(HashSet::new());
-        mostrar_motivo(app, state, None).await;
+        mostrar_espera(app, state, None, None).await;
         return;
     }
 
@@ -1106,7 +1106,7 @@ async fn supervise<W: Watcher + ?Sized>(
     }
 
     let motivo = state.condicoes.avaliar(&settings).await;
-    mostrar_motivo(app, state, motivo).await;
+    mostrar_espera(app, state, motivo, None).await;
     if motivo.is_none() {
         // Uma rodada que não pôde começar volta como uma mudança por atender.
         for id in state.condicoes.tomar_adiadas() {
@@ -1176,8 +1176,13 @@ async fn supervise<W: Watcher + ?Sized>(
 }
 
 /// Põe na tela por que o automático espera, só quando muda.
-async fn mostrar_motivo(app: &AppHandle, state: &AppState, motivo: Option<Motivo>) {
-    if state.condicoes.mostrar(motivo) {
+async fn mostrar_espera(
+    app: &AppHandle,
+    state: &AppState,
+    motivo: Option<Motivo>,
+    so_estas: Option<Vec<String>>,
+) {
+    if state.condicoes.mostrar(motivo, so_estas) {
         let _ = app.emit("sync://snapshot", crate::commands::snapshot(state).await);
     }
 }
@@ -1191,7 +1196,8 @@ async fn repetir_as_adiadas(app: &AppHandle, state: &AppState, settings: &Settin
     } else {
         None
     };
-    mostrar_motivo(app, state, motivo).await;
+    let so_estas = Some(state.condicoes.adiadas());
+    mostrar_espera(app, state, motivo, so_estas).await;
     if motivo.is_none() {
         for id in state.condicoes.tomar_adiadas() {
             crate::monitor::schedule_retry(app, id, Duration::ZERO);

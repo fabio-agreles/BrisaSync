@@ -266,11 +266,15 @@ pub async fn snapshot(state: &AppState) -> Snapshot {
     } else {
         None
     };
-    let esperando = state.condicoes.motivo().filter(|_| !paused);
+    let (esperando, esperando_pastas) = match paused {
+        true => (None, None),
+        false => state.condicoes.espera(),
+    };
     if !state.rclone.provavelmente_rodando() {
         return Snapshot {
             pause_until,
             esperando,
+            esperando_pastas,
             ..Snapshot::stopped(paused)
         };
     }
@@ -302,6 +306,7 @@ pub async fn snapshot(state: &AppState) -> Snapshot {
             running_profiles,
             queued_profiles,
             esperando,
+            esperando_pastas,
             ..Snapshot::stopped(paused)
         };
     }
@@ -317,6 +322,7 @@ pub async fn snapshot(state: &AppState) -> Snapshot {
                 running_profiles,
                 queued_profiles,
                 esperando,
+                esperando_pastas,
                 ..Snapshot::stopped(paused)
             }
         }
@@ -342,6 +348,7 @@ pub async fn snapshot(state: &AppState) -> Snapshot {
         running_profiles,
         queued_profiles,
         esperando,
+        esperando_pastas,
     }
 }
 

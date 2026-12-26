@@ -133,33 +133,58 @@ pub fn para_o_diagnostico(cfg: &Settings) -> String {
 
 // ------------------------------------------------------------------ leituras ---
 
+#[derive(Clone, Copy)]
+struct Tempos {
+    /// Até quando uma resposta dispensa outra leitura.
+    validade: Duration,
+    /// Até quando ela ainda serve, se a leitura seguinte não chega.
+    conhecida: Duration,
+    /// Quanto quem pergunta espera.
+    prazo: Duration,
+}
+
+const TEMPOS: Tempos = Tempos {
+    validade: VALIDADE_DA_LEITURA,
+    conhecida: Duration::from_secs(2 * 60),
+    prazo: PRAZO_DA_LEITURA,
+};
+
 /// A última resposta e quando veio; `None` = ainda não perguntou.
 type Lida<T> = Option<(Instant, Option<T>)>;
 
 /// Uma pergunta ao sistema, feita numa thread própria: `/sys` e o D-Bus podem não
 /// responder. Uma leitura por vez, mesmo travada, e a resposta fica guardada.
 struct Leitura<T> {
+    tempos: Tempos,
     ler: Arc<dyn Fn() -> Option<T> + Send + Sync>,
     lida: Arc<watch::Sender<Lida<T>>>,
     lendo: Arc<AtomicBool>,
+    /// Quando alguém esperou o prazo inteiro à toa: até a próxima validade ninguém
+    /// espera de novo.
+    desistiu: Mutex<Option<Instant>>,
 }
 
 impl<T: Copy + Send + Sync + 'static> Leitura<T> {
     fn nova(ler: impl Fn() -> Option<T> + Send + Sync + 'static) -> Self {
+        Self::com_tempos(TEMPOS, ler)
+    }
+
+    fn com_tempos(tempos: Tempos, ler: impl Fn() -> Option<T> + Send + Sync + 'static) -> Self {
         Self {
+            tempos,
             ler: Arc::new(ler),
             lida: Arc::new(watch::Sender::new(None)),
             lendo: Arc::default(),
+            desistiu: Mutex::default(),
         }
     }
 
-    fn vale(lida: &Lida<T>) -> bool {
-        lida.is_some_and(|(quando, _)| quando.elapsed() < VALIDADE_DA_LEITURA)
-    }
-
     async fn valor(&self) -> Option<T> {
+        let nova = |lida: &Lida<T>| {
+            lida.is_some_and(|(quando, _)| quando.elapsed() < self.tempos.validade)
+        };
         let mut leitor = self.lida.subscribe();
-        if !Self::vale(&leitor.borrow()) && !self.lendo.swap(true, Ordering::SeqCst) {
+        if !nova(&leitor.borrow()) && !self.lendo.swap(true, Ordering::SeqCst) {
             let (ler, lida, lendo) = (self.ler.clone(), self.lida.clone(), self.lendo.clone());
             let leitura = std::thread::Builder::new().spawn(move || {
                 let valor = ler();
@@ -170,29 +195,33 @@ impl<T: Copy + Send + Sync + 'static> Leitura<T> {
                 self.lendo.store(false, Ordering::SeqCst);
             }
         }
-        let resposta = tokio::time::timeout(PRAZO_DA_LEITURA, leitor.wait_for(Self::vale)).await;
-        if let Ok(Ok(lida)) = resposta {
-            return lida.and_then(|(_, valor)| valor);
-        }
-        // Guarda o "não sei", para a próxima pergunta não esperar de novo; a
-        // resposta atrasada o troca.
-        self.lida.send_if_modified(|lida| {
-            let venceu = !Self::vale(lida);
-            if venceu {
-                *lida = Some((Instant::now(), None));
+        let desistiu = *travar(&self.desistiu);
+        if desistiu.is_none_or(|quando| quando.elapsed() >= self.tempos.validade) {
+            let espera = tokio::time::timeout(self.tempos.prazo, leitor.wait_for(nova)).await;
+            if let Ok(Ok(lida)) = espera {
+                return lida.and_then(|(_, valor)| valor);
             }
-            venceu
-        });
-        None
+            *travar(&self.desistiu) = Some(Instant::now());
+        }
+        // A resposta nova não chegou: a última ainda serve por um tempo, para uma
+        // leitura lenta não abrir a condição a cada vencimento. Depois, "não sei".
+        let ultima = *self.lida.borrow();
+        ultima
+            .filter(|(quando, _)| quando.elapsed() < self.tempos.conhecida)
+            .and_then(|(_, valor)| valor)
     }
 }
+
+/// O que a tela mostra: por que o automático espera e quais pastas esperam (`None` =
+/// todas).
+type Espera = (Option<Motivo>, Option<Vec<String>>);
 
 /// As leituras do sistema, por que o automático espera agora e as pastas que
 /// deixaram de rodar por isso.
 pub struct Condicoes {
     bateria: Leitura<Bateria>,
     rede: Leitura<bool>,
-    motivo: Mutex<Option<Motivo>>,
+    espera: Mutex<Espera>,
     adiadas: Mutex<HashMap<String, bool>>,
     /// Automáticas preparando ou na fila; `true` = a pessoa também pediu.
     a_caminho: Mutex<HashMap<String, bool>>,
@@ -212,7 +241,7 @@ impl Default for Condicoes {
         Self {
             bateria: Leitura::nova(ler_bateria),
             rede: Leitura::nova(ler_rede_limitada),
-            motivo: Mutex::default(),
+            espera: Mutex::default(),
             adiadas: Mutex::default(),
             a_caminho: Mutex::default(),
         }
@@ -249,14 +278,26 @@ impl Condicoes {
         self.rede.valor().await.is_some()
     }
 
-    /// O motivo que a tela mostra, visto pelo agendador no último tique.
-    pub fn motivo(&self) -> Option<Motivo> {
-        *travar(&self.motivo)
+    /// O que a tela mostra, visto pelo agendador no último tique.
+    pub fn espera(&self) -> Espera {
+        travar(&self.espera).clone()
     }
 
-    /// `true` = mudou.
-    pub fn mostrar(&self, motivo: Option<Motivo>) -> bool {
-        std::mem::replace(&mut *travar(&self.motivo), motivo) != motivo
+    /// Por que todas as pastas esperam.
+    pub fn motivo_geral(&self) -> Option<Motivo> {
+        match &*travar(&self.espera) {
+            (motivo, None) => *motivo,
+            _ => None,
+        }
+    }
+
+    /// `so_estas` = com o automático desligado, só as adiadas esperam. `true` = mudou.
+    pub fn mostrar(&self, motivo: Option<Motivo>, so_estas: Option<Vec<String>>) -> bool {
+        let nova = (motivo, so_estas.filter(|_| motivo.is_some()));
+        let mut espera = travar(&self.espera);
+        let mudou = *espera != nova;
+        *espera = nova;
+        mudou
     }
 
     pub fn a_caminho(&self, id: &str) -> ACaminho<'_> {
@@ -288,6 +329,12 @@ impl Condicoes {
         travar(&self.adiadas).remove(id);
     }
 
+    pub fn adiadas(&self) -> Vec<String> {
+        let mut ids: Vec<String> = travar(&self.adiadas).keys().cloned().collect();
+        ids.sort();
+        ids
+    }
+
     pub fn ha_adiadas(&self) -> bool {
         !travar(&self.adiadas).is_empty()
     }
@@ -299,6 +346,14 @@ impl Condicoes {
     /// A sincronização automática foi desligada: sobram as que não dependem dela.
     pub fn esquecer_as_do_automatico(&self) {
         travar(&self.adiadas).retain(|_, segue| !*segue);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn com_bateria(ler: impl Fn() -> Option<Bateria> + Send + Sync + 'static) -> Self {
+        Self {
+            bateria: Leitura::nova(ler),
+            ..Self::default()
+        }
     }
 
     /// Leituras fixas, que não vencem.
@@ -759,6 +814,61 @@ mod tests {
         // A resposta atrasada passa a valer.
         tokio::time::sleep(PRAZO_DA_LEITURA * 2).await;
         assert_eq!(leitura.valor().await, Some(7));
+    }
+
+    /// Uma leitura sempre mais lenta que o prazo não abre a condição a cada vez que
+    /// vence: vale a última resposta, até ela ficar velha demais.
+    #[tokio::test]
+    async fn enquanto_a_leitura_nova_nao_chega_vale_a_ultima() {
+        let ms = Duration::from_millis;
+        let tempos = Tempos {
+            validade: ms(100),
+            conhecida: ms(1500),
+            prazo: ms(40),
+        };
+        let travar = Arc::new(AtomicBool::new(false));
+        let travada = travar.clone();
+        let leitura = Leitura::com_tempos(tempos, move || {
+            let espera = if travada.load(Ordering::SeqCst) {
+                ms(4000)
+            } else {
+                ms(120)
+            };
+            std::thread::sleep(espera);
+            Some(7)
+        });
+        assert_eq!(leitura.valor().await, None, "ainda não há resposta");
+        tokio::time::sleep(ms(150)).await;
+        let inicio = Instant::now();
+        while inicio.elapsed() < ms(900) {
+            assert_eq!(leitura.valor().await, Some(7), "piscou");
+            tokio::time::sleep(ms(10)).await;
+        }
+        // Não responde mais: depois do tempo da última conhecida, libera.
+        travar.store(true, Ordering::SeqCst);
+        tokio::time::sleep(ms(1000)).await;
+        assert_eq!(leitura.valor().await, Some(7));
+        tokio::time::sleep(ms(1000)).await;
+        assert_eq!(leitura.valor().await, None);
+    }
+
+    /// Com o automático desligado, só as novas tentativas adiadas esperam: a tela as
+    /// nomeia, e a bandeja, que fala de todas, não diz nada.
+    #[test]
+    fn espera_de_todas_ou_so_das_adiadas() {
+        let condicoes = Condicoes::default();
+        assert!(!condicoes.mostrar(None, None));
+        assert!(condicoes.mostrar(Some(Motivo::Rede), None));
+        assert!(!condicoes.mostrar(Some(Motivo::Rede), None));
+        assert_eq!(condicoes.motivo_geral(), Some(Motivo::Rede));
+        condicoes.adiar("b", false);
+        condicoes.adiar("a", false);
+        assert_eq!(condicoes.adiadas(), ["a", "b"]);
+        assert!(condicoes.mostrar(Some(Motivo::Rede), Some(condicoes.adiadas())));
+        assert!(!condicoes.mostrar(Some(Motivo::Rede), Some(condicoes.adiadas())));
+        assert_eq!(condicoes.motivo_geral(), None);
+        let so_estas = Some(vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(condicoes.espera(), (Some(Motivo::Rede), so_estas));
     }
 
     #[tokio::test]
