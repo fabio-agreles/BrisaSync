@@ -327,6 +327,9 @@ impl Shared {
     }
 }
 
+/// Quanto a última sincronização pode estar no futuro por um acerto do relógio.
+const FOLGA_DO_RELOGIO: Duration = Duration::from_secs(60);
+
 /// Algum evento da rodada não é explicado pelo que o próprio rclone escreveu?
 ///
 /// São do rclone: o arquivo que ele copiou para cá ou apagou daqui, as pastas
@@ -345,6 +348,11 @@ pub(crate) fn desde_a_ultima_rodada(
     // última rodada (`perfis::aplicar_edicao`).
     let backup_editado = profile.modo.e_backup() && profile.filters_applied.is_none();
     match profile.last_sync {
+        // O relógio esteve adiantado: a pasta não espera ele alcançar a data. A
+        // tentativa que isto dispara segura as seguintes até o próximo intervalo.
+        Some(at) if Duration::from_millis(at.saturating_sub(agora_ms)) > FOLGA_DO_RELOGIO => {
+            intervalo
+        }
         Some(at) if !profile.resync_needed && !backup_editado => {
             Duration::from_millis(agora_ms.saturating_sub(at))
         }
@@ -2141,6 +2149,40 @@ mod tests {
         for _ in 0..20 {
             assert!(tique(&shared, &perfis, &[], false).is_empty(), "repetiu");
         }
+    }
+
+    /// O relógio esteve adiantado e voltou: a pasta não pode esperar ele alcançar a
+    /// última sincronização. Roda uma vez e volta ao ritmo.
+    #[test]
+    fn ultima_sincronizacao_no_futuro_conta_como_vencida() {
+        let shared = Shared::default();
+        let agora = crate::models::now_ms();
+        let mut perfil = pasta_em_dia("p");
+        perfil.last_sync = Some(agora + 24 * 3_600_000);
+        let rodou = |perfil: &Profile| tique(&shared, std::slice::from_ref(perfil), &[], false);
+        assert_eq!(rodou(&perfil).len(), 1);
+        // Enquanto ela roda, e também se falhar sem trocar a data.
+        for _ in 0..20 {
+            assert!(rodou(&perfil).is_empty(), "repetiu");
+        }
+        perfil.last_sync = Some(crate::models::now_ms());
+        for _ in 0..20 {
+            assert!(rodou(&perfil).is_empty(), "repetiu");
+        }
+        // O ritmo de sempre: uma hora depois da rodada e da tentativa.
+        let hora = std::time::Duration::from_secs(3600);
+        perfil.last_sync = Some(crate::models::now_ms() - 3_600_000);
+        assert!(rodou(&perfil).is_empty());
+        if let Some(antes) = Instant::now().checked_sub(hora) {
+            shared.attempted.lock().unwrap().insert("p".into(), antes);
+            assert_eq!(rodou(&perfil).len(), 1);
+        }
+
+        // Um acerto de poucos segundos do relógio não pede rodada.
+        perfil.last_sync = Some(agora + 5_000);
+        assert!(desde_a_ultima_rodada(&perfil, hora, agora).is_zero());
+        perfil.last_sync = Some(agora + 24 * 3_600_000);
+        assert_eq!(desde_a_ultima_rodada(&perfil, hora, agora), hora);
     }
 
     /// Reaberto, o app não lembra das mudanças: o intervalo vencido as cobre.
