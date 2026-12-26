@@ -1120,12 +1120,13 @@ async fn parada_nao_confirmada_nao_reaproveita_o_lote() {
     let copia = c.comecar(c.pedido("p", "")).await;
     c.esperar("envio", |c| !c.provisorios_agora().is_empty())
         .await;
-    let lote = |c: &Cena| {
-        let nomes = c.provisorios_agora().into_keys();
-        let lotes = nomes.map(|n| n.split('/').take(3).collect::<Vec<_>>().join("/"));
-        lotes.collect::<BTreeSet<String>>()
+    // É por ele que a próxima cópia acharia o mesmo lote.
+    let registros = || {
+        let pasta = fs::read_dir(c.state.dir.join("copias-entre-nuvens")).unwrap();
+        let nomes = pasta.map(|item| item.unwrap().file_name().into_string().unwrap());
+        nomes.filter(|nome| nome.ends_with(".json")).count()
     };
-    let primeiro = lote(&c);
+    assert_eq!(registros(), 1);
     let pid = c.state.rclone.pid().await.unwrap().to_string();
     let sinal = |qual: &str| {
         let feito = std::process::Command::new("kill")
@@ -1138,12 +1139,9 @@ async fn parada_nao_confirmada_nao_reaproveita_o_lote() {
     let r = copia.await.unwrap().unwrap();
     sinal("-CONT");
     assert!(r.cancelada, "{r:?}");
-    let copia = c.comecar(c.pedido("p", "")).await;
-    c.esperar("outro lote", |c| lote(c).len() > primeiro.len())
-        .await;
+    assert_eq!(registros(), 0, "a próxima cópia usaria o mesmo lote");
     c.limitar("").await;
-    super::sincronia::aplicar_bwlimit(&c.state, &None).await;
-    let r = copia.await.unwrap().unwrap();
+    let r = c.copiar("p", "").await;
     assert_eq!((r.copiados, r.falhas), (1, 0), "{r:?}");
     assert_eq!(c.no_destino(), arvore(&c.a));
     c.state.rclone.stop().await;
