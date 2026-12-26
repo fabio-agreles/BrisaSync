@@ -1388,7 +1388,7 @@ pub(super) async fn conferir_espera(state: &AppState, id: &str, pedido: Pedido) 
 /// Recusa a rodada automática fora do horário, da bateria ou da rede escolhidos nos
 /// Ajustes, e guarda a pasta para o agendador pedi-la ao liberar.
 async fn conferir_condicoes(state: &AppState, id: &str, pedido: Pedido) -> AppResult<()> {
-    if !pedido.espera_condicoes {
+    if !pedido.espera_condicoes || state.condicoes.pedida(id) {
         return Ok(());
     }
     let ajustes = state.settings.lock().await.clone();
@@ -1529,7 +1529,13 @@ async fn pedir_rodada(
     // rápidos) devolveria duas tarefas bisync concorrentes brigando pelo mesmo
     // arquivo de trava. Se já existe um pedido em preparação ou na fila,
     // devolvemos o estado atual, que é exatamente o que o usuário pediu.
+    let ja_a_caminho = || {
+        if origem != Origem::Automatico {
+            state.condicoes.pedir(id);
+        }
+    };
     if !state.begin_start(id).await {
+        ja_a_caminho();
         return pasta_ocupada(state, manual).await;
     }
     // A trava `starting` só cobre a preparação e é liberada assim que o job é
@@ -1539,8 +1545,10 @@ async fn pedir_rodada(
     // Se já há uma rodada em andamento, devolvemos o estado atual.
     if state.esperando_na_fila(id) || state.perfil_tem_job_pendente(id).await {
         state.end_start(id).await;
+        ja_a_caminho();
         return pasta_ocupada(state, manual).await;
     }
+    let _a_caminho = (origem == Origem::Automatico).then(|| state.condicoes.a_caminho(id));
     // Erro próprio de pausa, pasta inexistente ou desativada já no pedido; as
     // mudanças durante a espera são tratadas em `conferir_espera`.
     let e_backup = match perfil_pronto_para_rodar(state, id).await {

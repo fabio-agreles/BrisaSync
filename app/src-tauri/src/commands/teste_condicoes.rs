@@ -153,6 +153,33 @@ async fn na_fila_so_a_automatica_desiste() {
     }
 }
 
+/// "Sincronizar agora" com a automática da mesma pasta já na fila: a resposta é que
+/// ela já vai sincronizar, então a condição que fecha depois não pode tirá-la.
+#[tokio::test]
+async fn automatica_que_a_pessoa_tambem_pediu_nao_sai_da_fila() {
+    let Some(c) = Cena::nova("promovida", &Modo::ParaNuvem).await else {
+        return;
+    };
+    escrever(c.origem(), "a.txt", "a");
+    let vez = c.state.vez_da_rodada.lock().await;
+    let (automatica, ()) = tokio::join!(start_profile_auto(&c.state, "p"), async {
+        while !c.state.esperando_na_fila("p") {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let erro = start_profile(&c.state, "p", false).await.unwrap_err();
+        assert_eq!(erro.code.as_deref(), Some(PASTA_SINCRONIZANDO));
+        barrar(&c.state).await;
+        tokio::time::sleep(PASSO_DA_FILA * 4).await;
+        drop(vez);
+    });
+    automatica.expect("saiu da fila");
+    c.concluir().await;
+    assert!(c.destino().join("a.txt").is_file());
+    // Vale só para aquela rodada.
+    recusada(&c.state).await;
+    c.encerrar().await;
+}
+
 /// O envio da aba Arquivos é um pedido da pessoa: a rodada que o traz também.
 #[tokio::test]
 async fn rodada_depois_do_envio_nao_espera() {

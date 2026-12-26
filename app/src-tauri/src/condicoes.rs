@@ -194,6 +194,17 @@ pub struct Condicoes {
     rede: Leitura<bool>,
     motivo: Mutex<Option<Motivo>>,
     adiadas: Mutex<HashMap<String, bool>>,
+    /// Automáticas preparando ou na fila; `true` = a pessoa também pediu.
+    a_caminho: Mutex<HashMap<String, bool>>,
+}
+
+/// Uma rodada automática a caminho; sair de escopo a esquece.
+pub struct ACaminho<'a>(&'a Condicoes, String);
+
+impl Drop for ACaminho<'_> {
+    fn drop(&mut self) {
+        travar(&self.0.a_caminho).remove(&self.1);
+    }
 }
 
 impl Default for Condicoes {
@@ -203,6 +214,7 @@ impl Default for Condicoes {
             rede: Leitura::nova(ler_rede_limitada),
             motivo: Mutex::default(),
             adiadas: Mutex::default(),
+            a_caminho: Mutex::default(),
         }
     }
 }
@@ -245,6 +257,22 @@ impl Condicoes {
     /// `true` = mudou.
     pub fn mostrar(&self, motivo: Option<Motivo>) -> bool {
         std::mem::replace(&mut *travar(&self.motivo), motivo) != motivo
+    }
+
+    pub fn a_caminho(&self, id: &str) -> ACaminho<'_> {
+        travar(&self.a_caminho).insert(id.to_string(), false);
+        ACaminho(self, id.to_string())
+    }
+
+    /// A pessoa pediu a pasta que já ia rodar sozinha: essa rodada não espera mais.
+    pub fn pedir(&self, id: &str) {
+        if let Some(pedida) = travar(&self.a_caminho).get_mut(id) {
+            *pedida = true;
+        }
+    }
+
+    pub fn pedida(&self, id: &str) -> bool {
+        travar(&self.a_caminho).get(id) == Some(&true)
     }
 
     /// Guarda a pasta cuja rodada não pôde começar, para o agendador pedi-la ao
