@@ -399,12 +399,12 @@ Cada pasta é um par `conta:caminho ←→ pasta local`. O app usa `sync/bisync`
   redefine o app enquanto houver a cópia `.bak` ao lado: ele a recupera e avisa.
   Para redefinir, apague os dois.
 - Lixeira na nuvem: `.brisasync-lixeira/<id da pasta>` na própria conta, 30 dias.
-- Cópia entre nuvens em curso ou interrompida: `.brisasync-lixeira/entre-nuvens/<dia>` na
-  conta de destino, 30 dias; o registro do que já subiu fica em `copias-entre-nuvens/`.
   Depois disso o app apaga de vez no Google Drive (`use_trash=false`) e no
   OneDrive (`hard_delete=true`); no Dropbox e no Nextcloud vai para a área de
   excluídos do provedor (ver `fs_para_apagar_de_vez`). Se apagar de vez falhar
   (ex.: drive compartilhado sem essa permissão), repete com `conta:`.
+- Cópia entre nuvens em curso ou interrompida: `.brisasync-lixeira/entre-nuvens/<dia>` na
+  conta de destino, 30 dias; o registro do que já subiu fica em `copias-entre-nuvens/`.
 - Credenciais das contas: configuração padrão do rclone (`~/.config/rclone/rclone.conf`).
   A senha de aplicativo do Nextcloud fica só obscurecida (reversível).
 - Nenhum dado vai para servidores do BrisaSync.
@@ -421,6 +421,20 @@ Cada pasta é um par `conta:caminho ←→ pasta local`. O app usa `sync/bisync`
 - O arquivo oculto `.brisasync-backup`, na pasta do computador que recebe um
   backup, diz ao app que ela é a certa. Sem ele (disco desconectado, outra pasta no
   lugar) nada é gravado até a pessoa confirmar. Nunca é copiado.
+
+### O que a cópia entre nuvens não garante
+
+- Cada arquivo só vai para o lugar depois de o app ver que ele está livre. Entre as
+  duas coisas passam cerca de duas idas ao servidor (medido: uns 0,1 s com o servidor
+  perto, até 0,5 s com 100 ms de atraso por pedido; mais, se a nuvem demorar a mostrar
+  um arquivo novo). Um arquivo criado lá nesse intervalo, com o mesmo nome, pode ser
+  trocado; no Google Drive ficam os dois.
+- Entre nuvens sem uma verificação em comum, só o tamanho é comparado. Se a cópia
+  parou e, antes de repeti-la, um arquivo da origem mudou mantendo o mesmo tamanho **e**
+  a mesma data, vai a versão antiga e a conferência não percebe.
+- O número de arquivos pesa mais que o tamanho: 5.000 arquivos pequenos levaram
+  7 minutos num WebDAV no próprio computador. Numa nuvem de verdade, não foi medido.
+- Pastas vazias e nomes com quebra de linha não são copiados.
 
 ## Segurança e limites conscientes
 
