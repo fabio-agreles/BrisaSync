@@ -316,13 +316,13 @@ impl Drop for EmCurso<'_> {
 }
 
 /// As pastas sincronizadas que a cópia pode atingir. Solta ao sair de escopo.
-struct Reserva<'a> {
+pub(super) struct Reserva<'a> {
     state: &'a AppState,
     pastas: Vec<String>,
 }
 
 impl<'a> Reserva<'a> {
-    async fn tomar(state: &'a AppState, pastas: Vec<String>) -> AppResult<Self> {
+    pub(super) async fn tomar(state: &'a AppState, pastas: Vec<String>) -> AppResult<Self> {
         reservar_pastas(state, &pastas).await?;
         for id in &pastas {
             state.lixeira_nuvem.marcar_reservada(id, true);
@@ -346,7 +346,7 @@ fn partes(caminho: &str) -> impl Iterator<Item = &str> {
     caminho.split('/').filter(|parte| !parte.is_empty())
 }
 
-fn juntar(pasta: &str, nome: &str) -> String {
+pub(super) fn juntar(pasta: &str, nome: &str) -> String {
     let pasta = pasta.trim_matches('/');
     match (pasta.is_empty(), nome.is_empty()) {
         (true, _) => nome.to_string(),
@@ -1238,31 +1238,50 @@ async fn mover(
     fim.map(|()| nomes)
 }
 
-async fn mover_um(c: &Copia<'_>, provisorio: &str, nome: &str) -> Result<Movido, Parada> {
-    let de = format!("{provisorio}/{nome}");
+/// Move `de` para `para` na conta `fs`, sem mexer em nada se o lugar foi ocupado (ver
+/// o que se aceita, no alto). Com o `core/stats` da tarefa, para `foi_movido`.
+pub(super) async fn mover_no_servidor(
+    state: &AppState,
+    fs: &str,
+    de: &str,
+    para: &str,
+) -> (AppResult<Value>, Option<Value>) {
     let params = json!({
-        "srcFs": c.conta_fs,
+        "srcFs": fs,
         "srcRemote": de,
-        "dstFs": c.conta_fs,
-        "dstRemote": juntar(&c.dst_dir, nome),
+        "dstFs": fs,
+        "dstRemote": para,
         // Onde não dá para mover (outra unidade), o rclone baixaria e enviaria
         // direto no nome final. O teto o faz desistir antes de gravar.
         "_config": { "IgnoreExisting": true, "MaxTransfer": 1, "CutoffMode": "HARD" },
     });
-    let (feito, stats) = c
-        .state
+    state
         .rclone
         .call_transferencia("operations/movefile", params, PRAZO_PARA_MOVER)
-        .await;
+        .await
+}
+
+/// Terminou sem erro: moveu, ou o lugar estava ocupado?
+pub(super) fn foi_movido(stats: &Value) -> bool {
+    let no_servidor = |campo: &str| stats[campo].as_u64().unwrap_or(0);
+    no_servidor("serverSideMoves") + no_servidor("serverSideCopies") > 0
+}
+
+async fn mover_um(c: &Copia<'_>, provisorio: &str, nome: &str) -> Result<Movido, Parada> {
+    let de = format!("{provisorio}/{nome}");
+    let para = juntar(&c.dst_dir, nome);
+    let (feito, stats) = mover_no_servidor(c.state, &c.conta_fs, &de, &para).await;
     let respondeu = match &feito {
         Ok(_) => true,
         Err(erro) => erro.code.as_deref() == Some(crate::rclone::RECUSADO_PELO_RC),
     };
     match (feito, stats) {
         (Ok(_), Some(stats)) => {
-            let no_servidor = |campo: &str| stats[campo].as_u64().unwrap_or(0);
-            let movido = no_servidor("serverSideMoves") + no_servidor("serverSideCopies") > 0;
-            return Ok(if movido { Movido::Sim } else { Movido::Ocupado });
+            return Ok(if foi_movido(&stats) {
+                Movido::Sim
+            } else {
+                Movido::Ocupado
+            });
         }
         (Err(erro), _) if respondeu => {
             return Ok(Movido::Falhou(porque_nao_moveu(c, nome, &erro).await))

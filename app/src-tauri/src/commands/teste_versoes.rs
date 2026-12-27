@@ -2,8 +2,11 @@
 //! numa pasta só dela, e o que já estava na lixeira continua como estava.
 
 use super::files::{esvaziar_lixeira_local, restaurar_item, varrer_lixeira};
+use super::sincronia::dia_da_lixeira;
+use super::teste_backup::Cena;
 use super::teste_bisync::{escrever, pasta_temporaria, registro_falso, rodada_do_app, walk};
 use super::teste_bisync::{perfil_real, PastaDaFila};
+use super::versoes::{self, Onde, Versao};
 use crate::models::{Modo, TrashItem};
 use crate::state::AppState;
 use std::collections::BTreeSet;
@@ -92,7 +95,7 @@ async fn cada_rodada_de_dois_sentidos_guarda_a_sua_versao() {
     p.encerrar().await;
 }
 
-const MB: u64 = 1000 * 1000;
+const MB: u64 = 1024 * 1024;
 
 /// Põe na lixeira uma versão da rodada `ms`, com `tamanho` bytes que não ocupam o
 /// disco.
@@ -159,6 +162,15 @@ async fn limite_por_arquivo_deixa_as_mais_recentes() {
     assert_eq!(existem(&no_limite).len(), 5);
     assert_eq!(existem(&backup).len(), 23);
     assert_eq!(existem(&removida).len(), 23);
+    let na_ordem: Vec<_> = ficaram
+        .iter()
+        .filter(|item| item.relative_path == "p/v.mp4")
+        .map(|item| lixeira(&state).join(&item.id))
+        .collect();
+    assert_eq!(
+        na_ordem,
+        [grande[4].clone(), grande[3].clone(), grande[2].clone()]
+    );
     // A lista e o índice são só do que ficou; a pasta esvaziada saiu.
     assert_eq!(ficaram.len(), 20 + 3 + 5 + 23 + 23 + 1);
     assert_eq!(walk(&lixeira(&state)).len(), ficaram.len());
@@ -230,4 +242,308 @@ async fn limpeza_de_30_dias_e_pastas_vazias() {
     varrer_lixeira(&state.dir, agora);
     assert!(!sub.exists());
     let _ = fs::remove_dir_all(&raiz);
+}
+
+// ----------------------------------------------------------- listar e restaurar ---
+
+async fn no_computador(state: &AppState, id: &str, caminho: &str) -> Vec<Versao> {
+    versoes::no_computador(state, id, caminho).await.unwrap()
+}
+
+async fn na_nuvem(state: &AppState, id: &str, caminho: &str) -> Vec<Versao> {
+    versoes::na_nuvem(state, id, caminho).await.unwrap()
+}
+
+/// O que há em `dir` além de `antes`: `(caminho, conteúdo)`.
+fn novos(dir: &Path, antes: &[PathBuf]) -> Vec<(PathBuf, String)> {
+    let mut novos: Vec<_> = walk(dir)
+        .into_iter()
+        .filter(|caminho| !antes.contains(caminho))
+        .map(|caminho| (caminho.clone(), fs::read_to_string(caminho).unwrap()))
+        .collect();
+    novos.sort();
+    novos
+}
+
+fn nome_de(caminho: &Path) -> String {
+    caminho.file_name().unwrap().to_string_lossy().to_string()
+}
+
+#[tokio::test]
+async fn versoes_dos_dois_lados_voltam_como_copia() {
+    let Some(p) = PastaDaFila::preparar("versoeslista", 4).await else {
+        return;
+    };
+    let nome = "sub/é - [nota] {1} *🌊.txt";
+    escrever(&p.nuvem, nome, "v1");
+    escrever(&p.nuvem, "sub/é - n {1} x🌊.txt", "outro");
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    assert!(no_computador(&p.state, "p", nome).await.is_empty());
+    assert!(
+        na_nuvem(&p.state, "p", nome).await.is_empty(),
+        "sem lixeira na nuvem ainda"
+    );
+    for conteudo in ["versão 2", "a versão 3"] {
+        escrever(&p.nuvem, nome, conteudo);
+        assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    }
+    // Trocada aqui: a versão antiga vai para a lixeira da nuvem.
+    escrever(&p.local, nome, "daqui, a quarta");
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+
+    let daqui = no_computador(&p.state, "p", nome).await;
+    let tamanhos: Vec<_> = daqui.iter().map(|v| v.tamanho).collect();
+    assert_eq!(
+        tamanhos,
+        ["versão 2".len() as u64, 2],
+        "a mais recente primeiro"
+    );
+    assert!(daqui
+        .iter()
+        .all(|v| v.onde == Onde::Computador && !v.so_dia));
+    let de_la = na_nuvem(&p.state, "p", nome).await;
+    assert_eq!(de_la.len(), 1, "{de_la:?}");
+    assert_eq!(de_la[0].tamanho, "a versão 3".len() as u64);
+    assert!(de_la[0].so_dia && de_la[0].onde == Onde::Nuvem);
+    assert_eq!(
+        dia_da_lixeira(de_la[0].quando),
+        dia_da_lixeira(super::now_ms())
+    );
+
+    // A do computador: ao lado, com o nome da versão, duas vezes sem substituir.
+    let (antes, guardadas) = (walk(&p.local), walk(&lixeira(&p.state)));
+    let primeira = versoes::restaurar(&p.state, &daqui[1].id).await.unwrap();
+    let segunda = versoes::restaurar(&p.state, &daqui[1].id).await.unwrap();
+    assert_ne!(primeira, segunda);
+    let criados = novos(&p.local, &antes);
+    assert_eq!(criados.len(), 2);
+    assert!(
+        criados.iter().all(|(_, texto)| texto == "v1"),
+        "{criados:?}"
+    );
+    let (primeira, segunda) = (PathBuf::from(primeira), PathBuf::from(segunda));
+    assert_eq!(
+        primeira.parent(),
+        Some(p.local.canonicalize().unwrap().join("sub").as_path())
+    );
+    let base = nome_de(&primeira);
+    assert!(base.starts_with("é - [nota] {1} *🌊 (versão de "), "{base}");
+    assert_eq!(nome_de(&segunda), base.replace(").txt", ") 2.txt"));
+    assert_eq!(
+        fs::read_to_string(p.local.join(nome)).unwrap(),
+        "daqui, a quarta"
+    );
+    // Com a data que a versão tinha.
+    let data = |caminho: &Path| fs::metadata(caminho).unwrap().modified().unwrap();
+    let item = daqui[1].id.strip_prefix("computador:").unwrap();
+    assert_eq!(data(&primeira), data(&lixeira(&p.state).join(item)));
+    // Cópia, e não a mesma: mexer nela não mexe na versão, que continua guardada.
+    fs::write(&primeira, "mexida").unwrap();
+    assert_eq!(walk(&lixeira(&p.state)), guardadas);
+    assert_eq!(no_computador(&p.state, "p", nome).await, daqui);
+
+    // A da nuvem: na nuvem, na mesma conta.
+    let antes = walk(&p.nuvem);
+    let la = versoes::restaurar(&p.state, &de_la[0].id).await.unwrap();
+    versoes::restaurar(&p.state, &de_la[0].id).await.unwrap();
+    let criados = novos(&p.nuvem, &antes);
+    assert_eq!(criados.len(), 2, "{criados:?}");
+    assert!(criados.iter().all(|(_, texto)| texto == "a versão 3"));
+    assert!(la.ends_with(&nome_de(&criados[0].0)) || la.ends_with(&nome_de(&criados[1].0)));
+    assert_eq!(na_nuvem(&p.state, "p", nome).await, de_la);
+    let sobras = p.raiz.join("base/.brisasync-lixeira/entre-nuvens");
+    assert!(walk(&sobras).is_empty(), "o provisório foi para o lugar");
+
+    // A pasta ficou livre e a rodada seguinte leva tudo aos dois lados.
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    let nomes = |dir: &Path| -> BTreeSet<PathBuf> {
+        let todos = walk(dir).into_iter();
+        todos.map(|c| c.strip_prefix(dir).unwrap().into()).collect()
+    };
+    assert_eq!(nomes(&p.local), nomes(&p.nuvem));
+    assert_eq!(nomes(&p.local).len(), 4 + 2 + 4);
+    p.encerrar().await;
+}
+
+#[tokio::test]
+async fn versoes_dos_backups() {
+    for modo in [Modo::ParaNuvem, Modo::DaNuvem] {
+        let Some(c) = Cena::nova("versoes", &modo).await else {
+            return;
+        };
+        for conteudo in ["v1", "versão 2", "a versão 3"] {
+            escrever(c.origem(), "sub/a.txt", conteudo);
+            c.rodar().await.unwrap();
+        }
+        let daqui = no_computador(&c.state, "p", "sub/a.txt").await;
+        let de_la = na_nuvem(&c.state, "p", "sub/a.txt").await;
+        let (tem, nao_tem) = match modo {
+            Modo::ParaNuvem => (de_la, daqui),
+            _ => (daqui, de_la),
+        };
+        assert!(nao_tem.is_empty());
+        let tamanhos: Vec<_> = tem.iter().map(|v| (v.tamanho, v.so_dia)).collect();
+        // A pasta da rodada diz a hora também na nuvem.
+        assert_eq!(tamanhos, [("versão 2".len() as u64, false), (2, false)]);
+        let antes = walk(c.destino());
+        versoes::restaurar(&c.state, &tem[1].id).await.unwrap();
+        let criados = novos(c.destino(), &antes);
+        assert_eq!(criados.len(), 1);
+        assert_eq!(criados[0].1, "v1");
+        // A cópia seguinte não a tira de lá.
+        c.rodar().await.unwrap();
+        assert!(criados[0].0.is_file());
+        c.encerrar().await;
+    }
+}
+
+/// Uma falha na nuvem é erro só dela; as do computador continuam.
+#[tokio::test]
+async fn nuvem_que_falha_nao_esconde_as_do_computador() {
+    let Some(p) = PastaDaFila::preparar("versoesfalha", 1).await else {
+        return;
+    };
+    guardar(&p.state, "p", 1_700_000_000_000, "a0.txt", 1);
+    p.state.profiles.lock().await[0].account = "conta-que-nao-existe".into();
+    assert!(versoes::na_nuvem(&p.state, "p", "a0.txt").await.is_err());
+    assert_eq!(no_computador(&p.state, "p", "a0.txt").await.len(), 1);
+    for ruim in ["", "../p/a0.txt", "sub/../a0.txt", "a//b"] {
+        assert!(
+            no_computador(&p.state, "p", ruim).await.is_empty(),
+            "{ruim}"
+        );
+        assert!(versoes::na_nuvem(&p.state, "p", ruim)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+    p.encerrar().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn so_restaura_o_que_esta_na_lixeira_da_pasta() {
+    let Some(p) = PastaDaFila::preparar("versoesid", 1).await else {
+        return;
+    };
+    let rodada = ".brisasync-rodada-1700000000000-0";
+    guardar(&p.state, "p", 1_700_000_000_000, "a0.txt", 1);
+    guardar(&p.state, "removida", 1_700_000_000_000, "a0.txt", 1);
+    escrever(&p.state.dir, "segredo.txt", "x");
+    let base = lixeira(&p.state).join("p").join(rodada);
+    std::os::unix::fs::symlink(p.state.dir.join("segredo.txt"), base.join("link.txt")).unwrap();
+    std::os::unix::fs::symlink(&p.state.dir, base.join("pasta")).unwrap();
+    let lixeira_la = p.raiz.join("base/.brisasync-lixeira");
+    escrever(&lixeira_la, "p/2026-12-22/a0.txt", "x");
+    let (antes_aqui, antes_la) = (walk(&p.local), walk(&p.nuvem));
+    for id in [
+        String::new(),
+        "p/a0.txt".into(),
+        "computador:".into(),
+        "computador:p".into(),
+        format!("computador:p/{rodada}"),
+        format!("computador:p/{rodada}/nao-existe.txt"),
+        format!("computador:p/{rodada}/link.txt"),
+        format!("computador:p/{rodada}/pasta/segredo.txt"),
+        "computador:p/../../segredo.txt".into(),
+        format!("computador:p/{rodada}/../{rodada}/a0.txt"),
+        format!("computador:/p/{rodada}/a0.txt"),
+        format!("computador:removida/{rodada}/a0.txt"),
+        "nuvem:p/2026-12-22/nao-existe.txt".into(),
+        "nuvem:p/2026-12-22".into(),
+        "nuvem:p/a0.txt".into(),
+        "nuvem:p/2026-12-22/../2026-12-22/a0.txt".into(),
+        "nuvem:p/../../nuvem/a0.txt".into(),
+        "nuvem:removida/2026-12-22/a0.txt".into(),
+    ] {
+        assert!(versoes::restaurar(&p.state, &id).await.is_err(), "{id}");
+    }
+    assert_eq!(walk(&p.local), antes_aqui);
+    assert_eq!(walk(&p.nuvem), antes_la);
+    // Os mesmos lugares, com o id certo.
+    let certo = format!("computador:p/{rodada}/a0.txt");
+    versoes::restaurar(&p.state, &certo).await.unwrap();
+    versoes::restaurar(&p.state, "nuvem:p/2026-12-22/a0.txt")
+        .await
+        .unwrap();
+    let la = p.nuvem.join("a0 (versão de 22-12-2026).txt");
+    assert_eq!(fs::read_to_string(la).unwrap(), "x");
+    p.encerrar().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn pasta_original_que_sumiu() {
+    let Some(p) = PastaDaFila::preparar("versoespasta", 1).await else {
+        return;
+    };
+    let ms = 1_700_000_000_000;
+    guardar(&p.state, "p", ms, "foi/embora/a.txt", 3);
+    guardar(&p.state, "p", ms, "a0.txt/dentro/a.txt", 3);
+    guardar(&p.state, "p", ms, "saida/a.txt", 3);
+    let id = |caminho: &str| format!("computador:p/.brisasync-rodada-{ms}-0/{caminho}");
+    // Recriada dentro da pasta sincronizada.
+    let voltou = versoes::restaurar(&p.state, &id("foi/embora/a.txt"))
+        .await
+        .unwrap();
+    assert!(Path::new(&voltou).starts_with(p.local.canonicalize().unwrap().join("foi/embora")));
+    // Há um arquivo no lugar da pasta, ou um link que leva para fora.
+    assert!(versoes::restaurar(&p.state, &id("a0.txt/dentro/a.txt"))
+        .await
+        .is_err());
+    let fora = p.raiz.join("fora");
+    fs::create_dir(&fora).unwrap();
+    std::os::unix::fs::symlink(&fora, p.local.join("saida")).unwrap();
+    assert!(versoes::restaurar(&p.state, &id("saida/a.txt"))
+        .await
+        .is_err());
+    assert!(walk(&fora).is_empty());
+
+    // Em rodada: recusa e não solta a reserva dela.
+    assert!(p.state.begin_start("p").await);
+    let erro = versoes::restaurar(&p.state, &id("foi/embora/a.txt"))
+        .await
+        .unwrap_err();
+    assert_eq!(erro.code.as_deref(), Some("pasta_sincronizando"));
+    assert!(!p.state.begin_start("p").await);
+    p.state.end_start("p").await;
+
+    // Disco desconectado: o ponto de montagem vazio, ou nem isso.
+    let guardado = p.raiz.join("disco");
+    fs::rename(&p.local, &guardado).unwrap();
+    assert!(versoes::restaurar(&p.state, &id("foi/embora/a.txt"))
+        .await
+        .is_err());
+    assert!(!p.local.exists());
+    fs::create_dir(&p.local).unwrap();
+    assert!(versoes::restaurar(&p.state, &id("foi/embora/a.txt"))
+        .await
+        .is_err());
+    assert!(walk(&p.local).is_empty());
+    p.encerrar().await;
+}
+
+/// Alguém ocupou o lugar entre a consulta e o movimento: nada é trocado.
+#[tokio::test]
+async fn lugar_ocupado_na_nuvem_nao_e_trocado() {
+    let Some(p) = PastaDaFila::preparar("versoesocupado", 1).await else {
+        return;
+    };
+    let fs_da_conta = format!("{}:", p.state.profiles.lock().await[0].account);
+    escrever(&p.nuvem, "novo.txt", "da pessoa");
+    escrever(&p.raiz.join("base"), "provisorio/x.txt", "versão");
+    let mover = |para: &'static str| {
+        versoes::mover_sem_substituir(&p.state, &fs_da_conta, "provisorio/x.txt", para)
+    };
+    assert!(!mover("nuvem/novo.txt").await.unwrap());
+    assert_eq!(
+        fs::read_to_string(p.nuvem.join("novo.txt")).unwrap(),
+        "da pessoa"
+    );
+    assert!(mover("nuvem/novo 2.txt").await.unwrap());
+    assert_eq!(
+        fs::read_to_string(p.nuvem.join("novo 2.txt")).unwrap(),
+        "versão"
+    );
+    p.encerrar().await;
 }

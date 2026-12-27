@@ -31,7 +31,7 @@ pub use portabilidade::*;
 pub use previa::*;
 pub use sincronia::*;
 pub use system::*;
-pub(crate) use versoes::limpar_lixeira_local;
+pub use versoes::*;
 
 use crate::{
     error::{AppError, AppResult},

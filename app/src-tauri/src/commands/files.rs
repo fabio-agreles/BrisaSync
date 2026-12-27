@@ -2223,10 +2223,55 @@ fn restaurar_da_lixeira(lixeira: &Path, id: &str, destino: &Path) -> AppResult<P
             Err(erro) => return Err(erro),
         }
     }
-    Err(AppError::new(crate::idioma::texto(
+    Err(erro_sem_nome_livre())
+}
+
+/// A data de exclusão do item `id` da lixeira local, que está em `caminho`. Só lê o
+/// índice: quem lista é que o grava.
+pub(super) fn data_do_item(dir_do_app: &Path, id: &str, caminho: &Path) -> AppResult<u64> {
+    let mut indice = carregar_indice_lixeira(&indice_lixeira_em(dir_do_app));
+    let marca = marca_do_arquivo(&std::fs::metadata(caminho)?);
+    Ok(data_de_exclusao(&mut indice, id, marca, now_ms()))
+}
+
+/// Copia `origem` para um arquivo novo em `pasta`, com esse nome ou, se ele já
+/// existe, com um número. Copia de verdade, com a data: um hard link deixaria mexer
+/// na versão guardada pelo arquivo restaurado.
+pub(super) fn copiar_ao_lado(origem: &Path, pasta: &Path, nome: &str) -> AppResult<PathBuf> {
+    let (tmp, _) = reservar_temporario(pasta)?;
+    let copiar = || -> std::io::Result<()> {
+        let mut entrada = std::fs::File::open(origem)?;
+        let mut saida = std::fs::OpenOptions::new().write(true).open(&tmp)?;
+        std::io::copy(&mut entrada, &mut saida)?;
+        let meta = entrada.metadata()?;
+        // Nem todo disco guarda a data ou a permissão.
+        let _ = meta.modified().and_then(|data| saida.set_modified(data));
+        #[cfg(unix)]
+        let _ = saida.set_permissions(meta.permissions());
+        saida.sync_all()
+    };
+    let resultado = copiar()
+        .map_err(|erro| erro_de_disco(pasta, erro))
+        .and_then(|()| {
+            for _ in 0..5 {
+                let destino = unique_path(pasta, nome)?;
+                match colocar_no_lugar(&tmp, &destino, false) {
+                    Ok(()) => return Ok(destino),
+                    Err(erro) if erro.code.as_deref() == Some("destino_apareceu") => {}
+                    Err(erro) => return Err(erro),
+                }
+            }
+            Err(erro_sem_nome_livre())
+        });
+    let _ = std::fs::remove_file(&tmp);
+    resultado
+}
+
+pub(super) fn erro_sem_nome_livre() -> AppError {
+    AppError::new(crate::idioma::texto(
         "não foi possível achar um nome livre para restaurar",
         "could not find a free name to restore to",
-    )))
+    ))
 }
 
 #[tauri::command]
@@ -2454,7 +2499,7 @@ pub(super) async fn esvaziar_lixeira_local(state: &AppState) -> AppResult<()> {
 }
 
 /// Pasta da lixeira da nuvem na raiz de cada conta (ver `sincronia::lixeira_da_nuvem`).
-const LIXEIRA_DA_NUVEM: &str = ".brisasync-lixeira";
+pub(super) const LIXEIRA_DA_NUVEM: &str = ".brisasync-lixeira";
 
 /// O erro do rclone *parece* de caminho inexistente. É só uma pista (o texto
 /// pode vir de uma subpasta que sumiu no meio): antes de tratar como "não

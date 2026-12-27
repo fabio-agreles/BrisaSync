@@ -116,7 +116,7 @@ fn nome_do_dia(numero: i64) -> String {
 }
 
 /// `AAAA-MM-DD` em dias desde 1970. `None` = não é uma data.
-fn numero_do_dia(nome: &str) -> Option<i64> {
+pub(crate) fn numero_do_dia(nome: &str) -> Option<i64> {
     let mut partes = nome.splitn(3, '-').map(|parte| parte.parse::<i64>().ok());
     let (ano, mes, dia) = (partes.next()??, partes.next()??, partes.next()??);
     if !(0..=9999).contains(&ano) || !(1..=12).contains(&mes) || !(1..=31).contains(&dia) {
@@ -157,7 +157,7 @@ pub(crate) fn minuto_local_em(segundos: i64) -> Option<u16> {
 /// O `std` não sabe o fuso, e uma dependência nova mudaria o `Cargo.lock`.
 /// Devolve a data e os minutos desde a meia-noite.
 #[cfg(unix)]
-fn relogio_local(segundos: i64) -> Option<((i64, u32, u32), u16)> {
+pub(crate) fn relogio_local(segundos: i64) -> Option<((i64, u32, u32), u16)> {
     use std::ffi::{c_int, c_long};
 
     /// `struct tm`: estes campos são os primeiros em todo Unix; a folga passa do
@@ -191,7 +191,7 @@ fn relogio_local(segundos: i64) -> Option<((i64, u32, u32), u16)> {
 }
 
 #[cfg(windows)]
-fn relogio_local(segundos: i64) -> Option<((i64, u32, u32), u16)> {
+pub(crate) fn relogio_local(segundos: i64) -> Option<((i64, u32, u32), u16)> {
     /// `SYSTEMTIME`.
     #[repr(C)]
     #[derive(Default)]
