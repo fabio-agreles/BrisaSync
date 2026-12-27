@@ -273,18 +273,16 @@ fn par_vigente(dir: &Path, sessao: &str) -> Option<[PathBuf; 2]> {
 }
 
 /// O par de antes de uma rodada já terminada, começada em `inicio`, sempre da
-/// mesma geração nos dois lados. O rclone renomeia a lista anterior para `-old`
-/// ao terminar e para `-err` ao abortar, e a data dela fica: vale a mais recente
-/// entre as de antes da rodada.
+/// mesma geração nos dois lados. O rclone renomeia a lista anterior para `-old` ao
+/// gravar a nova, e para `-err` ao abortar; a data dela fica.
 ///
-/// A lista sem sufixo só serve se nada foi posto de lado e a tarefa não informou
-/// sucesso: ao lado de uma `-old` ou `-err`, ela pode ser a nova, com o relógio
-/// atrasado. Na dúvida, `None`: a pasta espera a ressincronização.
+/// Quem diz qual é a anterior é o fim da rodada, e não a comparação das datas: com o
+/// relógio mexido, uma sobra antiga pareceria a mais nova. As datas só servem para
+/// duvidar. Na dúvida, `None`: a pasta espera a ressincronização.
 fn par_de_antes(dir: &Path, sessao: &str, inicio: u64, sucesso: bool) -> Option<[PathBuf; 2]> {
-    let data = |arquivo: &Path| {
+    let data = |arquivo: &PathBuf| {
         let quando = std::fs::metadata(arquivo).ok()?.modified().ok()?;
-        let quando = quando.duration_since(std::time::UNIX_EPOCH).ok()?;
-        (quando.as_millis() < u128::from(inicio)).then_some(quando)
+        quando.duration_since(std::time::UNIX_EPOCH).ok()
     };
     let geracao = |fim: &str| {
         let par = LADOS.map(|lado| lista(dir, sessao, lado, fim));
@@ -292,21 +290,37 @@ fn par_de_antes(dir: &Path, sessao: &str, inicio: u64, sucesso: bool) -> Option<
         (par, datas)
     };
     let existe = |datas: &[Option<Duration>; 2]| datas.iter().any(Option::is_some);
+    let de_antes = |data: &Duration| data.as_millis() < u128::from(inicio);
     let (atual, da_atual) = geracao("");
-    let postas_de_lado = [geracao("-old"), geracao("-err")];
-    if existe(&da_atual) && !sucesso {
-        let sozinha = !postas_de_lado.iter().any(|(_, datas)| existe(datas));
-        return (sozinha && da_atual.iter().all(Option::is_some)).then_some(atual);
-    }
-    let [(antiga, da_antiga), (abortada, da_abortada)] = postas_de_lado;
-    // `None` < `Some`: a geração que falta perde.
-    let abortada_mais_nova = [0, 1].map(|lado| da_abortada[lado] > da_antiga[lado]);
-    let (par, datas) = match abortada_mais_nova {
-        [true, true] => (abortada, da_abortada),
-        [false, false] => (antiga, da_antiga),
-        _ => return None,
+    let (antiga, da_antiga) = geracao("-old");
+    let (abortada, da_abortada) = geracao("-err");
+    let atual_e_de_antes = da_atual.iter().flatten().any(de_antes);
+    let (par, datas) = if sucesso || (existe(&da_atual) && !atual_e_de_antes) {
+        // A nova foi gravada.
+        (antiga, da_antiga)
+    } else if existe(&da_atual) {
+        // Só serve se nada foi posto de lado: ao lado de uma `-old` ou `-err`, ela
+        // pode ser a nova, com o relógio atrasado.
+        if existe(&da_antiga) || existe(&da_abortada) {
+            return None;
+        }
+        (atual, da_atual)
+    } else if existe(&da_abortada) {
+        // Abortou. Uma `-old` mais nova diria que não foi agora.
+        if [0, 1]
+            .iter()
+            .any(|lado| da_antiga[*lado] >= da_abortada[*lado])
+        {
+            return None;
+        }
+        (abortada, da_abortada)
+    } else {
+        (antiga, da_antiga)
     };
-    datas.iter().all(Option::is_some).then_some(par)
+    datas
+        .iter()
+        .all(|data| data.as_ref().is_some_and(de_antes))
+        .then_some(par)
 }
 
 fn guardar_em(guarda: &Path, dir: &Path, mut registro: Registro) -> std::io::Result<()> {
@@ -1085,7 +1099,39 @@ mod tests {
     #[test]
     fn nome_desconhecido_usa_as_listas_que_o_rclone_pos_de_lado() {
         type Caso<'a> = (&'a str, &'a [(&'a str, u64)], bool, Option<&'a str>);
-        let casos: [Caso; 10] = [
+        let casos: [Caso; 15] = [
+            // O relógio andou para trás em algum momento: a data de uma sobra não
+            // pode passar na frente do que o fim da rodada diz.
+            (
+                "terminou, com -err velha de data maior",
+                &[("", 6000), ("-old", 4000), ("-err", 4500)],
+                true,
+                Some("-old"),
+            ),
+            (
+                "parou com a nova gravada e -err velha de data maior",
+                &[("", 6000), ("-old", 4000), ("-err", 4500)],
+                false,
+                Some("-old"),
+            ),
+            (
+                "-old com data no futuro",
+                &[("", 6000), ("-old", 7000), ("-err", 2000)],
+                true,
+                None,
+            ),
+            (
+                "-err com data no futuro",
+                &[("-err", 7000), ("-old", 2000)],
+                false,
+                None,
+            ),
+            (
+                "sem a atual, -old depois de -err",
+                &[("-old", 4000), ("-err", 3000)],
+                false,
+                None,
+            ),
             ("nem mexeu", &[("", 4000)], false, Some("")),
             // Pode ser a nova, com o relógio atrasado: não dá para saber.
             ("dúvida", &[("", 4000), ("-old", 3000)], false, None),
