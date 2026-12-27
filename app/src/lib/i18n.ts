@@ -975,6 +975,7 @@ const EN: Record<string, string> = {
   "Backup concluído": "Backup finished",
   "Backup incompleto": "Backup incomplete",
   "Links fora do backup": "Links left out of the backup",
+  "Links fora da sincronização": "Links left out of the sync",
   "Confira o seu backup": "Check your backup",
   "Motor anterior ainda aberto": "Previous engine still open",
   "Falha no backup": "Backup failed",

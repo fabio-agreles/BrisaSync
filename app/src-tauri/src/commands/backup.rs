@@ -110,6 +110,8 @@ pub(crate) struct Copia {
     pub erros: u64,
     /// Quantos arquivos ele viu dos dois lados e comparou.
     pub comparados: u64,
+    /// Os que ele pulou por haver outro com o mesmo nome na origem.
+    pub repetidos: Vec<String>,
 }
 
 impl Copia {
@@ -179,6 +181,39 @@ async fn ler_grupo(state: &AppState, geracao: u64, grupo: &str) -> (Option<Value
     (ler("core/transferred").await, ler("core/stats").await)
 }
 
+/// Quantos nomes repetidos são conferidos por rodada.
+const REPETIDOS_A_CONFERIR: usize = 5;
+
+/// Os nomes que o motor pulou nesta rodada por haver outro igual na origem. O log
+/// dele é um só: fica o que existe mesmo na origem dela.
+async fn repetidos_na_origem(state: &AppState, record: &JobRecord) -> Vec<String> {
+    let mut nomes = state.rclone.repetidos_desde(record.started_at);
+    nomes.truncate(REPETIDOS_A_CONFERIR);
+    if nomes.is_empty() {
+        return nomes;
+    }
+    if record.modo == Modo::ParaNuvem {
+        let raiz = PathBuf::from(&record.alvo.1);
+        let conferir = fora_do_executor(move || {
+            nomes.retain(|nome| std::fs::symlink_metadata(raiz.join(nome)).is_ok());
+            nomes
+        });
+        let conferidos = tokio::time::timeout(PRAZO_DA_CONSULTA, conferir).await;
+        return conferidos.unwrap_or(Ok(Vec::new())).unwrap_or_default();
+    }
+    let mut existem = Vec::new();
+    for nome in nomes {
+        let pedido = json!({ "fs": record.alvo.0, "remote": nome });
+        let resposta = state
+            .rclone
+            .call("operations/stat", pedido, PRAZO_DA_CONSULTA);
+        if resposta.await.is_ok_and(|r| !r["item"].is_null()) {
+            existem.push(nome);
+        }
+    }
+    existem
+}
+
 /// Chamada a cada leitura da tarefa, pelo monitor ou por quem a parou. `None` =
 /// não é um backup. Senão, se algo foi copiado (na dúvida, sim).
 ///
@@ -221,9 +256,15 @@ pub(crate) async fn anotar_tarefa(
     let ultimo_erro = stats
         .as_ref()
         .and_then(|stats| Some(stats["lastError"].as_str()?.to_string()));
+    let repetidos = if terminou && !record.parada_pedida {
+        repetidos_na_origem(state, &record).await
+    } else {
+        Vec::new()
+    };
     let mut copias = state.copias.lock().unwrap_or_else(|e| e.into_inner());
     let copia = copias.entry(record.profile_id.clone()).or_default();
     copia.guardou |= guardou;
+    copia.repetidos = repetidos;
     if let Some(nomes) = nomes {
         copia.anotar_nomes(&nomes);
     }
@@ -833,6 +874,7 @@ async fn disparar(
     .map_err(|erro| erro_sem_lixeira(&erro))?;
 
     let geracao = state.rclone.geracao();
+    let iniciada_em = now_ms();
     if let Ok(mut copias) = state.copias.lock() {
         copias.remove(&profile.id);
     }
@@ -848,7 +890,7 @@ async fn disparar(
     let registro = JobRecord {
         profile_id: profile.id.clone(),
         profile_name: nome_na_atividade(&profile),
-        started_at: now_ms(),
+        started_at: iniciada_em,
         resync: false,
         done: false,
         misses: 0,

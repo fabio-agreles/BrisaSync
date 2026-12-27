@@ -190,6 +190,18 @@ fn aviso(memoria: &Memoria) -> Option<AppError> {
     ))
 }
 
+/// Os que o motor pulou por haver outro com o mesmo nome (ver
+/// `Rclone::repetidos_desde`).
+fn aviso_dos_repetidos(nomes: &[String]) -> Option<String> {
+    let lista = super::backup::alguns_nomes(nomes);
+    (!nomes.is_empty()).then(|| {
+        crate::idioma::escolhe(
+            format!("Há dois itens com o mesmo nome na mesma pasta, e só um deles entra no backup: {lista}. Às vezes os nomes parecem iguais e só muda como o acento foi gravado. Renomeie um dos dois. O resto do backup continua."),
+            format!("There are two items with the same name in the same folder, and only one of them goes into the backup: {lista}. Sometimes the names look the same and only the way the accent was stored differs. Rename one of them. The rest of the backup goes on."),
+        )
+    })
+}
+
 /// A pasta inteira espera? Só vale para as rodadas automáticas.
 pub(super) fn pasta_em_espera(dados: &Path, id: &str) -> bool {
     let agora = now_ms();
@@ -297,7 +309,10 @@ pub(super) fn anotar(
             Fim::Limpo => {
                 memoria.falhas.retain(|nome, _| fora.contains(nome));
                 memoria.pasta = None;
-                memoria.aviso = aviso(memoria).map(|aviso| (aviso.message, ARQUIVO_FALHOU.into()));
+                memoria.aviso = aviso(memoria)
+                    .map(|aviso| aviso.message)
+                    .or_else(|| aviso_dos_repetidos(&copia.repetidos))
+                    .map(|mensagem| (mensagem, ARQUIVO_FALHOU.into()));
                 return;
             }
             Fim::Parcial(erro) if copia.falhas.is_empty() => {

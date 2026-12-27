@@ -1759,6 +1759,45 @@ async fn devolucao_so_termina_com_cada_item_no_lugar_ou_avisado() {
     }
 }
 
+/// Dois nomes que só mudam em como o acento está guardado: para o motor são o mesmo,
+/// e ele copia um só, calado. A pasta diz qual ficou de fora, até a pessoa renomear.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn nomes_gemeos_sao_avisados() {
+    for modo in &MODOS {
+        let Some(c) = Cena::nova("gemeos", modo).await else {
+            return;
+        };
+        escrever_em(c.origem(), "resto.txt", b"resto", 90);
+        escrever_em(c.origem(), "Caf\u{e9}.txt", b"um", 90);
+        escrever_em(c.origem(), "Cafe\u{301}.txt", b"dois", 90);
+        escrever_em(c.origem(), "Pra\u{e7}a/a.jpg", b"tres", 90);
+        escrever_em(c.origem(), "Prac\u{327}a/b.jpg", b"quatro", 90);
+        for rodada in 0..2 {
+            c.rodar().await.unwrap();
+            let (texto, codigo) = c.erro().await;
+            assert_eq!(codigo.as_deref(), Some("arquivo_falhou"), "{rodada}");
+            let texto = texto.unwrap();
+            assert!(texto.contains("Caf") && texto.contains("Pra"), "{texto}");
+        }
+        assert_eq!(fs::read(c.destino().join("resto.txt")).unwrap(), b"resto");
+        // Ficou certo: o aviso sai sozinho, e nada se perdeu.
+        fs::rename(
+            c.origem().join("Cafe\u{301}.txt"),
+            c.origem().join("Cafe 2.txt"),
+        )
+        .unwrap();
+        fs::rename(c.origem().join("Prac\u{327}a"), c.origem().join("Praca 2")).unwrap();
+        c.rodar().await.unwrap();
+        assert_eq!(c.erro().await, (None, None));
+        let destino = inteiros(&c);
+        for texto in ["resto", "um", "dois", "tres", "quatro"] {
+            assert!(destino.contains(&texto.as_bytes().to_vec()), "{texto}");
+        }
+        c.encerrar().await;
+    }
+}
+
 /// O destino tem o acento separado da letra (veio de um Mac) e a origem, junto, ou o
 /// contrário: para o motor é o mesmo arquivo. A conferência da devolução não pode
 /// prender o backup por isso.

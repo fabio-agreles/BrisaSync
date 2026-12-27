@@ -1,6 +1,7 @@
 use crate::error::{AppError, AppResult};
 use serde_json::{json, Value};
 use std::{
+    collections::VecDeque,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
@@ -134,7 +135,13 @@ struct Inner {
     duvidas: std::sync::Mutex<Vec<crate::motor_orfao::Registro>>,
     /// Quando se tentou encerrar um deles pela última vez.
     tentou_encerrar: std::sync::Mutex<Option<std::time::Instant>>,
+    repetidos: Repetidos,
 }
+
+/// O que o log do motor disse ter deixado de fora por haver outro com o mesmo nome:
+/// quando (epoch ms) e qual. Só os últimos.
+type Repetidos = Arc<std::sync::Mutex<VecDeque<(u64, String)>>>;
+const LIMITE_DE_REPETIDOS: usize = 500;
 
 impl Rclone {
     #[cfg(test)]
@@ -166,8 +173,23 @@ impl Rclone {
                 registro,
                 duvidas: Default::default(),
                 tentou_encerrar: Default::default(),
+                repetidos: Default::default(),
             }),
         }
+    }
+
+    /// Os nomes que o motor deixou de fora desde `desde` por haver outro igual (ver
+    /// `repetido_na_origem`). O log é um só: podem ser de outra cópia.
+    pub fn repetidos_desde(&self, desde: u64) -> Vec<String> {
+        let repetidos = self.inner.repetidos.lock();
+        let repetidos = repetidos.unwrap_or_else(|e| e.into_inner());
+        let mut nomes: Vec<String> = Vec::new();
+        for (_, nome) in repetidos.iter().filter(|(quando, _)| *quando >= desde) {
+            if !nomes.contains(nome) {
+                nomes.push(nome.clone());
+            }
+        }
+        nomes
     }
 
     /// Atualiza o proxy usado pelo daemon `rclone rcd`. Devolve `true` se o valor mudou.
@@ -475,7 +497,8 @@ impl Rclone {
             )));
         };
         let (aviso_porta, porta_lida) = oneshot::channel();
-        tokio::spawn(drenar_stderr(stderr, aviso_porta));
+        let repetidos = self.inner.repetidos.clone();
+        tokio::spawn(drenar_stderr(stderr, aviso_porta, repetidos));
 
         let prontidao = async {
             let port = match tokio::time::timeout(Duration::from_secs(10), porta_lida).await {
@@ -884,34 +907,48 @@ fn comando_do_daemon(binary: &Path, usuario: &str, senha: &str, proxy: &str) -> 
 }
 
 /// Lê o stderr do daemon: avisa a porta assim que a linha do painel aparece e
-/// continua consumindo o resto (descartado, como antes) até o processo fechar o
-/// pipe — com `--stats 1s` o rclone escreve sem parar e travaria com o pipe cheio.
-async fn drenar_stderr(stderr: ChildStderr, aviso_porta: oneshot::Sender<u16>) {
+/// continua consumindo o resto até o processo fechar o pipe — com `--stats 1s` o
+/// rclone escreve sem parar e travaria com o pipe cheio. Do resto só ficam os
+/// `repetidos`.
+async fn drenar_stderr(
+    stderr: ChildStderr,
+    aviso_porta: oneshot::Sender<u16>,
+    repetidos: Repetidos,
+) {
     let mut aviso_porta = Some(aviso_porta);
-    let mut linhas = BufReader::new(stderr).lines();
-    loop {
-        match linhas.next_line().await {
-            Ok(Some(linha)) => {
-                if aviso_porta.is_some() {
-                    if let Some(porta) = porta_do_log(&linha) {
-                        if let Some(aviso) = aviso_porta.take() {
-                            let _ = aviso.send(porta);
-                        }
-                    }
+    let mut stderr = BufReader::new(stderr);
+    let mut bytes = Vec::new();
+    while matches!(stderr.read_until(b'\n', &mut bytes).await, Ok(n) if n > 0) {
+        let linha = String::from_utf8_lossy(&bytes);
+        let linha = linha.trim_end_matches(['\r', '\n']);
+        if aviso_porta.is_some() {
+            if let Some(porta) = porta_do_log(linha) {
+                if let Some(aviso) = aviso_porta.take() {
+                    let _ = aviso.send(porta);
                 }
             }
-            Ok(None) => break,
-            // Linha que não é UTF-8 válido: `lines` desiste; segue drenando em bytes.
-            Err(_) => {
-                let mut resto = linhas.into_inner();
-                let mut lixo = Vec::new();
-                while matches!(resto.read_until(b'\n', &mut lixo).await, Ok(n) if n > 0) {
-                    lixo.clear();
-                }
-                break;
+        } else if let Some(nome) = repetido_na_origem(linha) {
+            let mut repetidos = repetidos.lock().unwrap_or_else(|e| e.into_inner());
+            if repetidos.len() == LIMITE_DE_REPETIDOS {
+                repetidos.pop_front();
             }
+            repetidos.push_back((crate::models::now_ms(), nome.to_string()));
         }
+        bytes.clear();
     }
+}
+
+/// `… NOTICE: sub/a.txt: Duplicate object found in source - ignoring` → o nome.
+/// Numa cópia, o rclone pula um de dois nomes que só mudam em como o acento está
+/// guardado, ou que são iguais (o Google Drive aceita), e segue com sucesso.
+fn repetido_na_origem(linha: &str) -> Option<&str> {
+    let (_, mensagem) = linha.split_once(" NOTICE: ")?;
+    [
+        ": Duplicate object found in source - ignoring",
+        ": Duplicate directory found in source - ignoring",
+    ]
+    .iter()
+    .find_map(|fim| mensagem.strip_suffix(fim))
 }
 
 /// Gid que nenhum arquivo tem (`(gid_t)-1`): usado quando não dá para saber o
@@ -989,6 +1026,21 @@ mod tests {
 
     /// O corpo de erro do rclone traz os parâmetros enviados em `input`; a
     /// mensagem que chega à tela não pode conter senha, `client_secret` nem token.
+    #[test]
+    fn repetido_so_na_origem_da_copia() {
+        let linha = |fim: &str| format!("2026/12/26 23:44:10 NOTICE: a: b/c.txt: {fim}");
+        for tipo in ["object", "directory"] {
+            let da_origem = linha(&format!("Duplicate {tipo} found in source - ignoring"));
+            assert_eq!(repetido_na_origem(&da_origem), Some("a: b/c.txt"));
+        }
+        for outra in [
+            linha("Duplicate object found in destination - ignoring"),
+            "Transferred: 1 / 1, 100%".into(),
+        ] {
+            assert_eq!(repetido_na_origem(&outra), None);
+        }
+    }
+
     #[test]
     fn erro_do_rc_nao_vaza_credenciais() {
         let corpo = r#"{"error":"couldn't connect","input":{"parameters":{"pass":"segredo","client_secret":"abc","token":"xyz"}},"path":"config/create","status":500}"#;
