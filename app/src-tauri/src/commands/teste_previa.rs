@@ -1056,3 +1056,30 @@ async fn previa_segue_o_tipo_da_proxima_rodada() {
     assert!(prever(&p.state, "p").await.unwrap().ressincroniza);
     p.encerrar().await;
 }
+
+/// Uma pasta que nunca rodou, com o lugar dela ocupado ou fechado: a prévia diz o que
+/// é, sem o texto cru do sistema.
+#[tokio::test]
+async fn previa_da_primeira_vez_explica_o_lugar_ocupado() {
+    let Some(p) = PastaDaFila::preparar("previaocupada", 1).await else {
+        return;
+    };
+    escrever(&p.raiz, "ocupado", "um arquivo");
+    let casos = ["ocupado", "ocupado/dentro"];
+    for lugar in casos {
+        let caminho = p.raiz.join(lugar);
+        {
+            let mut pastas = p.state.profiles.lock().await;
+            pastas[0].local_path = caminho.to_string_lossy().into_owned();
+            pastas[0].last_sync = None;
+            pastas[0].resync_needed = true;
+        }
+        let erro = prever(&p.state, "p").await.expect_err(lugar);
+        assert!(erro.message.contains("há um arquivo"), "{lugar}: {erro}");
+        assert!(!erro.message.contains("os error"), "{lugar}: {erro}");
+        let da_rodada = super::start_profile(&p.state, "p", false).await;
+        assert_eq!(da_rodada.err().unwrap().message, erro.message);
+    }
+    assert_eq!(fs::read(p.raiz.join("ocupado")).unwrap(), b"um arquivo");
+    p.encerrar().await;
+}

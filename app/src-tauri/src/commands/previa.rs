@@ -149,11 +149,18 @@ pub(super) async fn conferir_pastas(
         if caminho.is_dir() {
             return Ok(false);
         }
-        if ja_sincronizou || caminho.exists() {
-            // Sumiu, ou há um arquivo com o nome dela: o mesmo erro da rodada.
-            return pasta_local_disponivel(&caminho, ja_sincronizou).map(|()| false);
+        if ja_sincronizou {
+            // Sumiu: o mesmo erro da rodada.
+            return pasta_local_disponivel(&caminho, true).map(|()| false);
         }
-        AppResult::Ok(true)
+        let motivo = match caminho.try_exists() {
+            Ok(false) => return Ok(true),
+            Ok(true) => std::io::ErrorKind::AlreadyExists,
+            Err(erro) => erro.kind(),
+        };
+        // Os mesmos textos da rodada, que tentaria criá-la.
+        Err(erro_do_lugar_da_pasta(&caminho, motivo)
+            .unwrap_or_else(|| erro_pasta_local_sem_resposta(&caminho.to_string_lossy())))
     })
     .await??;
     let conta = format!("{}:", profile.account);

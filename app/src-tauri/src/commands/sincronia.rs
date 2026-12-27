@@ -2193,6 +2193,9 @@ pub(crate) fn pasta_local_disponivel(caminho: &Path, ja_sincronizou: bool) -> Ap
         )));
     }
     std::fs::create_dir_all(caminho).map_err(|error| {
+        if let Some(erro) = erro_do_lugar_da_pasta(caminho, error.kind()) {
+            return erro;
+        }
         AppError::new(crate::idioma::escolhe(
             format!(
                 "não foi possível preparar a pasta local {}: {error}",
@@ -2203,6 +2206,36 @@ pub(crate) fn pasta_local_disponivel(caminho: &Path, ja_sincronizou: bool) -> Ap
                 caminho.display()
             ),
         ))
+    })
+}
+
+/// Por que uma pasta que ainda não existe não pode nascer em `caminho`, quando o
+/// motivo tem conserto. `None` = outro erro.
+pub(super) fn erro_do_lugar_da_pasta(
+    caminho: &Path,
+    motivo: std::io::ErrorKind,
+) -> Option<AppError> {
+    let pasta = caminho.display();
+    let (codigo, mensagem) = match motivo {
+        std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::NotADirectory => (
+            None,
+            crate::idioma::escolhe(
+                format!("não dá para usar {pasta} como pasta: há um arquivo no lugar dela. Renomeie o arquivo ou escolha outra pasta"),
+                format!("{pasta} can't be used as a folder: there is a file in its place. Rename the file or choose another folder"),
+            ),
+        ),
+        std::io::ErrorKind::PermissionDenied => (
+            Some("permissao"),
+            crate::idioma::escolhe(
+                format!("sem permissão para usar a pasta {pasta}. Confira a permissão dela e da pasta onde ela fica"),
+                format!("no permission to use the folder {pasta}. Check its permission and that of the folder it is in"),
+            ),
+        ),
+        _ => return None,
+    };
+    Some(match codigo {
+        Some(codigo) => AppError::com_codigo(codigo, mensagem),
+        None => AppError::new(mensagem),
     })
 }
 
@@ -4183,6 +4216,19 @@ mod tests {
         let sumida = std::env::temp_dir().join("brisasync-sumida-xyz");
         assert!(pasta_local_disponivel(&sumida, true).is_err());
         assert!(!sumida.exists());
+    }
+
+    #[test]
+    fn lugar_da_pasta_ocupado_ou_fechado_tem_texto_proprio() {
+        use std::io::ErrorKind::*;
+        let erro = |motivo| super::erro_do_lugar_da_pasta(std::path::Path::new("/x/a"), motivo);
+        for motivo in [AlreadyExists, NotADirectory] {
+            assert!(erro(motivo).unwrap().message.contains("há um arquivo"));
+        }
+        let fechado = erro(PermissionDenied).unwrap();
+        assert!(fechado.message.contains("sem permissão"), "{fechado}");
+        assert_eq!(fechado.code.as_deref(), Some("permissao"));
+        assert!(erro(StorageFull).is_none());
     }
 
     #[test]
