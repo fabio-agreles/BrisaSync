@@ -423,6 +423,29 @@ Cada pasta é um par `conta:caminho ←→ pasta local`. O app usa `sync/bisync`
 - O arquivo oculto `.brisasync-backup`, na pasta do computador que recebe um
   backup, diz ao app que ela é a certa. Sem ele (disco desconectado, outra pasta no
   lugar) nada é gravado até a pessoa confirmar. Nunca é copiado.
+- Dois itens da mesma pasta com nomes iguais, ou que só mudam em como o acento foi
+  gravado (acontece com arquivos vindos de um Mac), são um só para o rclone: entra um
+  deles, e a pasta mostra o nome até a pessoa renomear.
+- Se o nome muda na forma do acento **e** o arquivo virou pasta (ou o contrário) no
+  outro lado, uma devolução interrompida pode ficar pendente, com aviso. Não testado.
+
+### O que a sincronização nos dois sentidos não faz
+
+- Links da pasta do computador, e o que há dentro deles, ficam fora. Se a nuvem tem
+  algo com o mesmo nome, os dois lados ficam como estão e a atividade avisa: o rclone
+  gravaria através do link e, na rodada seguinte, apagaria da nuvem.
+- Se o disco enche no meio de uma rodada, a pasta pode pedir uma ressincronização.
+  Libere espaço e confirme: ela junta os dois lados e não apaga nada, então um arquivo
+  apagado pouco antes pode voltar.
+- As versões anteriores não incluem as que um conflito descartou nem as que o Enviar
+  da aba Arquivos substituiu. As duas ficam 30 dias na lixeira.
+- Um conflito novo num arquivo cujo conflito anterior ainda não foi resolvido toma o
+  lugar das cópias antigas, que vão para a lixeira. A da nuvem guarda uma versão por
+  dia: se a cópia `..path1` também foi mudada ou apagada no computador, a versão
+  antiga dela na nuvem se perde. Resolva os conflitos antes de voltar a editar.
+- No Windows, caracteres que o sistema não aceita em nomes (`:`, `?`, `*`…) aparecem
+  trocados por parecidos (`：`). Um arquivo assim, restaurado da lixeira depois de uma
+  rodada interrompida, pode voltar para ela na rodada seguinte. Não testado.
 
 ### O que a cópia entre nuvens não garante
 
