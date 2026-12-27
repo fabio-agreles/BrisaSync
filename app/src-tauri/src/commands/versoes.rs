@@ -132,7 +132,9 @@ async fn aplicar_limite(
         }
         // Sob a admissão, como o Esvaziar: nenhuma rodada da pasta começa no meio.
         let _admissao = state.admissao.lock().await;
-        if state.pastas_rodando().await.contains(&id) {
+        if state.pastas_rodando().await.contains(&id)
+            || state.lixeiras_em_restauracao().contains(&id)
+        {
             continue;
         }
         let root = state.dir.join("lixeira");
@@ -157,7 +159,9 @@ pub(super) async fn varrer(
     agora: u64,
 ) -> AppResult<Vec<TrashItem>> {
     let dir = state.dir.clone();
-    let mut itens = em_segundo_plano(move || Ok(purgar_lixeira_vencida(&dir, agora))).await?;
+    let em_copia = state.lixeiras_em_restauracao();
+    let mut itens =
+        em_segundo_plano(move || Ok(purgar_lixeira_vencida(&dir, agora, &em_copia))).await?;
     let sairam = aplicar_limite(state, &itens, agora).await?;
     itens.retain(|item| !sairam.contains(&item.id));
     itens.sort_by_key(|item| std::cmp::Reverse(ordem(item)));
@@ -433,13 +437,20 @@ async fn restaurar_no_computador(
     let guarda = state.lixeira_trava.lock().await;
     let _reserva = Reserva::tomar(state, vec![pasta.id.clone()]).await?;
     conferir_a_pasta(pasta).await?;
+    // Com ele protegido, a lixeira não fica presa pela cópia, que pode demorar.
+    let _em_copia = state.proteger_na_lixeira(item).ok_or_else(|| {
+        AppError::new(crate::idioma::texto(
+            "esta versão já está sendo restaurada",
+            "this version is already being restored",
+        ))
+    })?;
+    drop(guarda);
     let (dir, raiz, item) = (
         state.dir.clone(),
         PathBuf::from(&pasta.local_path),
         item.to_string(),
     );
     let copiada = em_segundo_plano(move || copiar_no_computador(&dir, &item, &raiz)).await;
-    drop(guarda);
     let copiada = copiada?;
     // Com a pasta ainda reservada, como em `restaurar_item`.
     super::listas::esquecer_caminho(state, std::slice::from_ref(&pasta.id), &copiada).await;

@@ -2066,7 +2066,8 @@ fn collect_trash_items(
             continue;
         }
         if tipo.is_dir() {
-            // O que ainda vai voltar ao destino de um backup não vence.
+            // O que ainda vai voltar ao destino de um backup, ou está sendo
+            // copiado para fora daqui, não vence.
             let pendente = pendentes.contains(&path);
             let cutoff_ms = if pendente { 0 } else { cutoff_ms };
             let parada = parada_ha_tempo(&entry);
@@ -2186,7 +2187,17 @@ fn acertar_relogio_atrasado(
 /// registra no índice a data de exclusão do que é novo, tira do índice o que
 /// não está mais no disco e devolve os itens que ficaram, do mais recente ao
 /// mais antigo. Síncrona; quem chama segura `lixeira_trava`.
+#[cfg(test)]
 pub(super) fn varrer_lixeira(dir_do_app: &Path, agora: u64) -> Vec<TrashItem> {
+    varrer_lixeira_menos(dir_do_app, agora, &[])
+}
+
+/// `varrer_lixeira` sem apagar nada das pastas `em_restauracao`.
+fn varrer_lixeira_menos(
+    dir_do_app: &Path,
+    agora: u64,
+    em_restauracao: &[String],
+) -> Vec<TrashItem> {
     let root = dir_do_app.join("lixeira");
     if !root.exists() {
         return Vec::new();
@@ -2195,7 +2206,8 @@ pub(super) fn varrer_lixeira(dir_do_app: &Path, agora: u64) -> Vec<TrashItem> {
     let index_path = indice_lixeira_em(dir_do_app);
     let mut indice = carregar_indice_lixeira(&index_path);
     let mut items = Vec::new();
-    let pendentes = super::devolucao::lixeiras_locais_pendentes(dir_do_app);
+    let mut pendentes = super::devolucao::lixeiras_locais_pendentes(dir_do_app);
+    pendentes.extend(em_restauracao.iter().map(|pasta| root.join(pasta)));
     collect_trash_items(
         &root,
         &root,
@@ -2219,12 +2231,17 @@ pub(super) fn varrer_lixeira(dir_do_app: &Path, agora: u64) -> Vec<TrashItem> {
 ///
 /// Síncrona (E/S de disco): chame dentro de `spawn_blocking`. **O chamador
 /// precisa segurar `state.lixeira_trava`** durante a chamada (ver
-/// `versoes::limpar_lixeira_local`); a função não trava sozinha.
-pub(super) fn purgar_lixeira_vencida(dir_do_app: &Path, agora: u64) -> Vec<TrashItem> {
+/// `versoes::limpar_lixeira_local`); a função não trava sozinha. `em_restauracao`:
+/// ver `AppState::lixeiras_em_restauracao`.
+pub(super) fn purgar_lixeira_vencida(
+    dir_do_app: &Path,
+    agora: u64,
+    em_restauracao: &[String],
+) -> Vec<TrashItem> {
     if let Err(erro) = apagar_o_que_saiu(&dir_do_app.join("lixeira")) {
         eprintln!("lixeira local: sobrou o que já tinha sido esvaziado: {erro}");
     }
-    varrer_lixeira(dir_do_app, agora)
+    varrer_lixeira_menos(dir_do_app, agora, em_restauracao)
 }
 
 #[tauri::command]
@@ -2352,11 +2369,18 @@ pub(super) async fn restaurar_item(
     // a rodada podia ver o arquivo pela metade.
     let cobertos =
         perfis_que_cobrem_local(&state.profiles.lock().await, Path::new(&destination_dir));
+    let em_copia = state
+        .proteger_na_lixeira(&id)
+        .ok_or_else(erro_ja_restaurando)?;
     reservar_pastas(state, &cobertos).await?;
+    // A cópia de um arquivo enorme para outro disco demora: a lixeira fica livre, e
+    // só a pasta deste item não é esvaziada.
+    drop(guarda);
     let resultado = em_segundo_plano(move || {
         restaurar_da_lixeira(&lixeira, &item, Path::new(&destination_dir))
     })
     .await;
+    drop(em_copia);
     // Com a pasta ainda reservada: a próxima rodada não pode partir de uma lista
     // que tem o arquivo, ou o apagaria de novo.
     if let Ok(alvo) = &resultado {
@@ -2366,11 +2390,19 @@ pub(super) async fn restaurar_item(
     let target = resultado?;
     // O arquivo já voltou; um índice que não deu para gravar só deixa uma
     // entrada velha, que a próxima listagem limpa.
+    let guarda = state.lixeira_trava.lock().await;
     let _ = atualizar_indice(state, &guarda, move |indice| {
         indice.remove(&id);
     })
     .await;
     Ok(target.to_string_lossy().to_string())
+}
+
+fn erro_ja_restaurando() -> AppError {
+    AppError::new(crate::idioma::texto(
+        "este arquivo já está sendo restaurado",
+        "this file is already being restored",
+    ))
 }
 
 /// Pasta, dentro da lixeira local, do que já saiu dela e falta apagar. Fica no
@@ -2506,6 +2538,8 @@ pub(super) async fn separar_lixeira_local(
     let mut ocupadas = state.pastas_rodando().await;
     // Nem o que ainda vai voltar ao destino de um backup.
     ocupadas.extend(super::devolucao::pastas_com_devolucao(&state.dir));
+    // Nem o que está sendo copiado para fora dela.
+    ocupadas.extend(state.lixeiras_em_restauracao());
     let root = state.dir.join("lixeira");
     em_segundo_plano(move || separar_lixeira_em(&root, &ocupadas)).await
 }
@@ -3838,7 +3872,7 @@ mod tests {
         ]);
         crate::state::write_json(&indice_lixeira(&state), &indice).expect("gravar");
 
-        purgar_lixeira_vencida(&state.dir, now_ms());
+        purgar_lixeira_vencida(&state.dir, now_ms(), &[]);
 
         assert!(!lixeira.join("velho.txt").exists());
         assert!(lixeira.join("novo.txt").is_file());

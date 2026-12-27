@@ -100,6 +100,9 @@ pub struct AppState {
     /// descarte da resolução de conflitos. Sem ela, duas leituras-e-escritas
     /// do índice ao mesmo tempo perdiam entradas.
     pub lixeira_trava: Mutex<()>,
+    /// Itens da lixeira local em cópia para outro lugar. A cópia pode demorar e não
+    /// segura `lixeira_trava`: quem apaga da lixeira pula as pastas deles.
+    em_restauracao: std::sync::Mutex<Vec<String>>,
     /// Um Esvaziar da lixeira local está em curso: o segundo é recusado.
     pub esvaziando: Mutex<()>,
     /// Atualização (ou saída) em curso: nenhuma rodada começa e a pausa não
@@ -448,6 +451,19 @@ impl RodadaPerdida {
     }
 }
 
+/// Um item da lixeira local em cópia (ver `AppState::proteger_na_lixeira`).
+pub struct EmRestauracao<'a> {
+    state: &'a AppState,
+    item: String,
+}
+
+impl Drop for EmRestauracao<'_> {
+    fn drop(&mut self) {
+        let mut itens = self.state.itens_em_restauracao();
+        itens.retain(|item| *item != self.item);
+    }
+}
+
 /// Uma tarefa em conclusão. Largada no meio, volta a poder ser concluída.
 struct EmConclusao<'a> {
     state: &'a AppState,
@@ -543,6 +559,7 @@ impl AppState {
             niveis_de_cota: Mutex::new(niveis_de_cota.unwrap_or_default()),
             conexao: Mutex::new(()),
             lixeira_trava: Mutex::new(()),
+            em_restauracao: Default::default(),
             esvaziando: Mutex::new(()),
             conflitos_incompletos: Mutex::new(Vec::new()),
             varredura_conflitos: Mutex::new(()),
@@ -914,6 +931,33 @@ impl AppState {
             record.escritas_locais = escritas_locais;
         }
         Conclusao::Aplicar
+    }
+
+    fn itens_em_restauracao(&self) -> std::sync::MutexGuard<'_, Vec<String>> {
+        let itens = self.em_restauracao.lock();
+        itens.unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Até o guarda cair, o Esvaziar e a limpeza da lixeira local não mexem na pasta
+    /// do `item`. Chame com `lixeira_trava`, que pode ser solta em seguida. `None` =
+    /// ele já está sendo copiado.
+    pub fn proteger_na_lixeira(&self, item: &str) -> Option<EmRestauracao<'_>> {
+        let mut itens = self.itens_em_restauracao();
+        if itens.iter().any(|outro| outro == item) {
+            return None;
+        }
+        itens.push(item.to_string());
+        Some(EmRestauracao {
+            state: self,
+            item: item.to_string(),
+        })
+    }
+
+    /// As pastas de primeiro nível da lixeira local com um item em cópia.
+    pub fn lixeiras_em_restauracao(&self) -> Vec<String> {
+        let itens = self.itens_em_restauracao();
+        let pasta = |item: &String| item.split('/').next().unwrap_or_default().to_string();
+        itens.iter().map(pasta).collect()
     }
 
     fn tarefas_em_conclusao(&self) -> std::sync::MutexGuard<'_, HashSet<(u64, u64)>> {

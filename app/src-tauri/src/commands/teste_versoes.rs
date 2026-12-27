@@ -12,6 +12,7 @@ use crate::state::AppState;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 fn lixeira(state: &AppState) -> PathBuf {
     state.dir.join("lixeira")
@@ -769,4 +770,75 @@ async fn nome_escrito_de_outro_jeito() {
     assert_eq!(quantas(&["tab\tx.txt"]).await, (1, 1));
     assert_eq!(quantas(&["tab x.txt"]).await, (0, 0));
     p.encerrar().await;
+}
+
+/// Restaurar um arquivo enorme demora. A lixeira segue utilizável, e nem o Esvaziar
+/// nem a limpeza levam o que está sendo copiado.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn restaurar_enorme_nao_prende_a_lixeira() {
+    const ENORME: u64 = 700 * 1024 * 1024;
+    let raiz = pasta_temporaria("enorme");
+    let state = std::sync::Arc::new(crate::state::AppState::load(raiz.join("dados")));
+    let local = raiz.join("local");
+    fs::create_dir_all(&local).unwrap();
+    escrever(&local, "a.txt", "a");
+    let mut pasta = perfil_real("p", "conta", &local);
+    pasta.last_sync = Some(1);
+    state.profiles.lock().await.push(pasta);
+    let guardado = state.dir.join("lixeira/p/.brisasync-rodada-1-0/grande.bin");
+    fs::create_dir_all(guardado.parent().unwrap()).unwrap();
+    escrever(&state.dir.join("lixeira/outra"), "velho.txt", "sai");
+    let arquivo = fs::File::create(&guardado).unwrap();
+    arquivo.set_len(ENORME).unwrap();
+    varrer_lixeira(&state.dir, super::now_ms());
+
+    let copia = {
+        let state = state.clone();
+        let id = "computador:p/.brisasync-rodada-1-0/grande.bin";
+        tokio::spawn(async move { super::versoes::restaurar(&state, id).await })
+    };
+    // Os temporários nascem ao lado do destino.
+    while fs::read_dir(&local).unwrap().count() < 2 {
+        assert!(!copia.is_finished(), "{:?}", copia.await);
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    let prazo = Duration::from_secs(30);
+    let depois = super::now_ms() + 40 * 86_400_000;
+    let limpeza = async {
+        let guarda = state.lixeira_trava.lock().await;
+        super::versoes::varrer(&state, &guarda, depois).await
+    };
+    let itens = tokio::time::timeout(prazo, limpeza).await.unwrap().unwrap();
+    assert!(
+        !copia.is_finished(),
+        "a lixeira só ficou livre depois da cópia"
+    );
+    assert_eq!(itens.len(), 1, "{itens:?}");
+    let erro = esvaziar_lixeira_local(&state).await.unwrap_err();
+    assert_eq!(erro.code.as_deref(), Some("pasta_sincronizando"));
+    assert!(guardado.exists() && !state.dir.join("lixeira/outra").exists());
+
+    let criado = copia.await.unwrap().unwrap();
+    assert_eq!(fs::metadata(criado).unwrap().len(), ENORME);
+    // Terminada, ela volta a sair como as outras.
+    esvaziar_lixeira_local(&state).await.unwrap();
+    assert!(!guardado.exists());
+    let _ = fs::remove_dir_all(&raiz);
+}
+
+/// Pela Lixeira, o mesmo item pedido duas vezes não vira duas cópias.
+#[tokio::test]
+async fn item_em_restauracao_nao_comeca_de_novo() {
+    let raiz = pasta_temporaria("duasvezes");
+    let state = crate::state::AppState::load(raiz.join("dados"));
+    escrever(&state.dir.join("lixeira/p"), "a.txt", "a");
+    let destino = raiz.join("destino");
+    fs::create_dir_all(&destino).unwrap();
+    let em_copia = state.proteger_na_lixeira("p/a.txt").unwrap();
+    let pedir = || restaurar_item(&state, "p/a.txt".into(), destino.to_string_lossy().into());
+    assert!(pedir().await.is_err());
+    drop(em_copia);
+    assert!(pedir().await.is_ok());
+    assert_eq!(walk(&destino).len(), 1);
+    let _ = fs::remove_dir_all(&raiz);
 }
