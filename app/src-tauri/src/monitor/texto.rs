@@ -492,8 +492,8 @@ pub(crate) fn friendly_error(error: &str) -> String {
     }
     if lower.contains("objecthandle is invalid") || lower.contains("invalidresourceid") {
         return crate::idioma::escolhe(
-            "o OneDrive bloqueou o acesso a uma pasta protegida (como o Cofre Pessoal / Personal Vault). Exclua essa pasta na sincronização seletiva ou sincronize uma subpasta específica.".to_string(),
-            "OneDrive blocked access to a protected folder (such as Personal Vault). Exclude that folder in selective sync or sync a specific subfolder.".to_string(),
+            "o OneDrive bloqueou o acesso a uma pasta protegida (como o Cofre Pessoal / Personal Vault). Desmarque essa pasta em Escolher subpastas ou sincronize uma subpasta específica.".to_string(),
+            "OneDrive blocked access to a protected folder (such as Personal Vault). Uncheck that folder in Choose subfolders or sync a specific subfolder.".to_string(),
         );
     }
     if lower.contains("drive_id and drive_type") {

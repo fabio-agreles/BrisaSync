@@ -166,25 +166,25 @@ pub(crate) async fn dump_da_configuracao(state: &AppState) -> AppResult<HashMap<
         .await
         .map_err(|_| {
             AppError::new(crate::idioma::escolhe(
-                "o rclone demorou demais para ler a configuração".to_string(),
-                "rclone took too long to read the configuration".to_string(),
+                "a leitura das contas demorou demais".to_string(),
+                "reading the accounts took too long".to_string(),
             ))
         })?
         .map_err(|error| {
             AppError::new(crate::idioma::escolhe(
-                format!("não foi possível ler a configuração do rclone: {error}"),
-                format!("could not read the rclone configuration: {error}"),
+                format!("não foi possível ler as contas deste computador: {error}"),
+                format!("could not read this computer's accounts: {error}"),
             ))
         })?;
 
     if !output.status.success() {
         return Err(AppError::new(crate::idioma::escolhe(
             format!(
-                "rclone config dump falhou: {}",
+                "a leitura das contas falhou: {}",
                 String::from_utf8_lossy(&output.stderr).trim()
             ),
             format!(
-                "rclone config dump failed: {}",
+                "reading the accounts failed: {}",
                 String::from_utf8_lossy(&output.stderr).trim()
             ),
         )));

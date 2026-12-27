@@ -1470,7 +1470,7 @@ async fn anotar(state: &AppState, pedido: &Pedido, r: &ResultadoDaCopia) {
     } else if r.cancelada {
         crate::idioma::texto(
             "Cópia entre nuvens cancelada",
-            "Copy between clouds cancelled",
+            "Copy between clouds canceled",
         )
     } else {
         crate::idioma::texto("Copiado entre nuvens", "Copied between clouds")

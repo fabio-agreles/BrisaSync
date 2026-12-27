@@ -109,7 +109,7 @@ describe("Ajustes em abas", () => {
     renderizar({ tab: "sync", nonce: 1 }, { onUpdate });
     const limite = screen.getByRole("combobox", { name: "Limite de exclusões de uma vez" });
     expect(limite).toHaveValue("500");
-    expect(screen.getByRole("option", { name: "Só pela metade" })).toHaveValue("0");
+    expect(screen.getByRole("option", { name: "Só se passar da metade" })).toHaveValue("0");
     fireEvent.change(limite, { target: { value: "100" } });
     expect(onUpdate).toHaveBeenCalledWith({ maxExclusoes: 100 });
   });
@@ -308,7 +308,7 @@ describe("Ajustes: toast só depois do salvamento confirmado", () => {
       expect(notify).toHaveBeenCalledWith(expect.stringContaining("projeto do BrisaSync"), "ok"),
     );
     expect(oauthInfo).toHaveBeenCalled();
-    expect(notify).not.toHaveBeenCalledWith(expect.stringContaining("projeto do rclone"), "ok");
+    expect(notify).not.toHaveBeenCalledWith(expect.stringContaining("projeto compartilhado"), "ok");
   });
 });
 

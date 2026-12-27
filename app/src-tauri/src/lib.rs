@@ -112,8 +112,10 @@ pub fn run() {
                     perfis.iter().any(|p| p.modo.e_backup())
                 };
                 if let (Err(erro), true) = (resultado, ha_backup) {
-                    let titulo =
-                        idioma::texto("Motor anterior ainda aberto", "Previous engine still open");
+                    let titulo = idioma::texto(
+                        "Cópia anterior ainda em andamento",
+                        "Previous copy still running",
+                    );
                     estado
                         .push_activity("error", titulo, &erro.message, None)
                         .await;

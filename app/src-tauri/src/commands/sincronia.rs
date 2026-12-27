@@ -330,8 +330,8 @@ pub(crate) fn erro_listagem_adiada(bruto: Option<&AppError>) -> AppError {
     let bruto = bruto
         .map(|erro| erro.message.as_str())
         .unwrap_or(crate::idioma::texto(
-            "resposta inesperada do rclone",
-            "unexpected rclone response",
+            "resposta inesperada da nuvem",
+            "unexpected response from the cloud",
         ));
     AppError::com_codigo(
         LISTAGEM_ADIADA,
@@ -1982,8 +1982,8 @@ pub(super) async fn iniciar_tarefa(
             let recusada = respondeu && resposta.is_err();
             let erro = resposta.err().unwrap_or_else(|| {
                 AppError::new(crate::idioma::texto(
-                    "o rclone não retornou um identificador de tarefa",
-                    "rclone did not return a job identifier",
+                    "a sincronização não começou; tente de novo",
+                    "the sync did not start; try again",
                 ))
             });
             // Uma falha passageira não basta para reiniciar o motor (o que
@@ -2512,8 +2512,8 @@ pub(super) fn recusar_pasta_proibida(
 ) -> AppResult<()> {
     if pasta_local_proibida(candidata, protegidas, home) {
         return Err(AppError::new(crate::idioma::texto(
-            "esta pasta não pode ser sincronizada: é a raiz do disco, a sua pasta pessoal inteira ou contém os dados do próprio BrisaSync/rclone. Escolha outra pasta.",
-            "this folder cannot be synced: it is the disk root, your whole home folder or it holds BrisaSync/rclone's own data. Choose another folder.",
+            "esta pasta não pode ser sincronizada: é a raiz do disco, a sua pasta pessoal inteira ou contém os dados do próprio BrisaSync. Escolha outra pasta.",
+            "this folder cannot be synced: it is the disk root, your whole home folder or it holds BrisaSync's own data. Choose another folder.",
         )));
     }
     Ok(())
@@ -3043,7 +3043,7 @@ async fn limpar_travas_se_nada_roda(state: &AppState, profile_id: &str) {
         state
             .push_activity(
                 "info",
-                crate::idioma::texto("Trava antiga do bisync removida", "Old bisync lock removed"),
+                crate::idioma::texto("Trava antiga removida", "Old lock removed"),
                 &crate::idioma::escolhe(
                     format!("{removidas} arquivo(s) .lck de uma execução interrompida"),
                     format!("{removidas} .lck file(s) from an interrupted run"),

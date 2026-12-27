@@ -177,14 +177,14 @@ export function Files({
               codigo === "pasta_existe"
                 ? await ask(
                     t(
-                      `Já existe a pasta "{nome}" na nuvem. Substituir os arquivos iguais? Os substituídos ficam guardados por 30 dias em ".brisasync-lixeira/envios/", na raiz da conta, numa subpasta com a data de hoje. A aba Arquivos não mostra essa pasta: para recuperá-los, use o site ou o app do provedor.`,
+                      `Já existe a pasta "{nome}" na nuvem. Substituir os arquivos iguais? Os substituídos ficam guardados por 30 dias em ".brisasync-lixeira/envios/", dentro da sua conta, numa subpasta com a data de hoje. A aba Arquivos não mostra essa pasta: para recuperá-los, use o site ou o app do provedor.`,
                       { nome },
                     ),
                     { title: t("Pasta já existe"), kind: "warning" },
                   )
                 : await ask(
                     t(
-                      `Já existe "{nome}" nessa pasta da nuvem. Substituir? Uma cópia da versão atual fica guardada por 30 dias em ".brisasync-lixeira/envios/", na raiz da conta, numa subpasta com a data de hoje. A aba Arquivos não mostra essa pasta: para recuperar a cópia, use o site ou o app do provedor.`,
+                      `Já existe "{nome}" nessa pasta da nuvem. Substituir? Uma cópia da versão atual fica guardada por 30 dias em ".brisasync-lixeira/envios/", dentro da sua conta, numa subpasta com a data de hoje. A aba Arquivos não mostra essa pasta: para recuperar a cópia, use o site ou o app do provedor.`,
                       { nome },
                     ),
                     { title: t("Arquivo já existe"), kind: "warning" },

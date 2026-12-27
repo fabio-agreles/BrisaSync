@@ -55,7 +55,7 @@ pub(crate) fn desistir_se_cancelada() -> AppResult<()> {
     if cancelada() {
         return Err(falha(
             "a autorização foi cancelada — nada foi alterado.",
-            "the authorization was cancelled — nothing was changed.",
+            "the authorization was canceled — nothing was changed.",
         ));
     }
     Ok(())
@@ -200,7 +200,7 @@ pub(crate) async fn atender_conexao(
                         format!("{artigo} {provedor} recusou a autorização")
                     },
                     &if recusou {
-                        "Authorization cancelled".to_string()
+                        "Authorization canceled".to_string()
                     } else {
                         format!("{provedor} refused the authorization")
                     },

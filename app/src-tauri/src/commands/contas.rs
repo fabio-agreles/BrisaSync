@@ -447,8 +447,8 @@ pub async fn connect_account(
         .find(|account| account.name == account_name)
         .ok_or_else(|| {
             AppError::new(crate::idioma::texto(
-                "a conta não apareceu na configuração do rclone",
-                "the account did not show up in the rclone configuration",
+                "a conta não apareceu na configuração deste computador",
+                "the account did not show up in this computer's configuration",
             ))
         })?;
 

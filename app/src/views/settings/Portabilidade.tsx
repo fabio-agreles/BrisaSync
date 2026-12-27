@@ -50,7 +50,7 @@ function textoDoValor(campo: AjusteQueViaja, valor: ValorDeAjuste, t: Traduz): s
   if (campo === "pausarNaBateria") return t("abaixo de {n}%", { n: Number(valor) });
   if (campo === "syncIntervalMin") return t("{n} min", { n: Number(valor) });
   if (campo === "maxExclusoes") {
-    return valor === 0 ? t("Só pela metade") : t("{n} arquivos", { n: Number(valor) });
+    return valor === 0 ? t("Só se passar da metade") : t("{n} arquivos", { n: Number(valor) });
   }
   if (valor === "") return campo === "proxy" ? t("do sistema") : t("sem limite");
   const opcao = OPCOES[campo]?.[String(valor)];

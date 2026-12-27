@@ -84,8 +84,8 @@ export function Sidebar({
           <>
             {engine?.available ? null : (
               <div className="sidebar-card" role="status">
-                <strong>{t("Motor indisponível")}</strong>
-                {t("Reinstale o BrisaSync. Se continuar, instale o rclone.")}
+                <strong>{t("Falta uma parte do BrisaSync")}</strong>
+                {t("Sem ela, nada sincroniza. Reinstale o BrisaSync.")}
               </div>
             )}
             <div className="sidebar-card">

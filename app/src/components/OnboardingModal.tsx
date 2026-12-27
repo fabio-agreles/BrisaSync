@@ -41,8 +41,8 @@ export function OnboardingModal({
       <div className="onb">
         <p className="onb-intro">
           {hasAccount
-            ? t("Sua conta já está conectada. Agora escolha uma pasta deste computador para manter em sincronização bidirecional com a nuvem.")
-            : t("Mantenha suas pastas em sincronização bidirecional com Google Drive, OneDrive, Dropbox ou Nextcloud em dois passos simples.")}
+            ? t("Sua conta já está conectada. Agora escolha uma pasta para sincronizar ou fazer backup.")
+            : t("Sincronize suas pastas com Google Drive, OneDrive, Dropbox ou Nextcloud, ou faça backup delas, em dois passos simples.")}
         </p>
 
         <div className="onb-steps">

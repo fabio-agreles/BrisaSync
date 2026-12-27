@@ -197,8 +197,8 @@ function Resultado({ r, t }: { r: ResultadoDaCopia; t: Tr }) {
           tipo="aviso"
           texto={conta(
             r.ocupados,
-            "1 não foi copiado porque o lugar foi ocupado durante a cópia.",
-            "{n} não foram copiados porque o lugar foi ocupado durante a cópia.",
+            "1 não foi copiado porque apareceu um arquivo com o mesmo nome durante a cópia.",
+            "{n} não foram copiados porque apareceram arquivos com o mesmo nome durante a cópia.",
           )}
           nomes={lista(r.nomesOcupados, r.ocupados, t)}
         />
@@ -260,7 +260,7 @@ function Resultado({ r, t }: { r: ResultadoDaCopia; t: Tr }) {
         <Linha
           tipo="info"
           texto={t(
-            "O que já tinha sido enviado ficou guardado na lixeira do BrisaSync da conta de destino, ocupa espaço nela e sai sozinho em 30 dias. Repetir a cópia aproveita o que serve.",
+            "O que já tinha sido enviado ficou na lixeira na nuvem da conta de destino, ocupa espaço nela e sai sozinho em 30 dias. Repetir a cópia aproveita o que serve.",
           )}
         />
       ) : null}

@@ -48,7 +48,7 @@ export function AvancadoDropbox({
   const rotulo = {
     usuario: "seu app",
     brisasync: "app do BrisaSync",
-    rclone: "app do rclone",
+    rclone: "app compartilhado",
   }[fonte]; // chave em português; traduzida em `t(rotulo)`
   const dropboxConectado = accounts.some((account) => account.provider === "dropbox");
 
@@ -121,7 +121,7 @@ export function AvancadoDropbox({
               <div className="row-text">
                 <div className="row-title">{t("App em uso")}</div>
                 <div className="row-desc mono" style={{ fontSize: "var(--fs-sm)", wordBreak: "break-all" }}>
-                  {oauth?.dropboxClientId ?? t("sem app key (app do rclone)")}
+                  {oauth?.dropboxClientId ?? t("sem app key (app compartilhado)")}
                 </div>
               </div>
             </div>
@@ -133,7 +133,7 @@ export function AvancadoDropbox({
                 : fonte === "usuario"
                   ? t("Novas contas do Dropbox neste computador usam o app que você colou abaixo.")
                   : t(
-                      "Sem app próprio, o login do Dropbox usa o app do rclone. Crie o seu para a cota ser só sua.",
+                      "Sem app próprio, o login do Dropbox usa um app compartilhado. Crie o seu para a cota ser só sua.",
                     )}
             </p>
             <p className="muted" style={{ fontSize: "var(--fs-md)", marginTop: 8 }}>

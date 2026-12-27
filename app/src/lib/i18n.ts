@@ -90,11 +90,11 @@ export function locale(lang: Lang = idioma): string {
 // Agrupado por tela, na mesma ordem em que o usuário encontra as coisas.
 // ---------------------------------------------------------------------------
 const EN: Record<string, string> = {
-  "Já existe \"{nome}\" nessa pasta da nuvem. Substituir? Uma cópia da versão atual fica guardada por 30 dias em \".brisasync-lixeira/envios/\", na raiz da conta, numa subpasta com a data de hoje. A aba Arquivos não mostra essa pasta: para recuperar a cópia, use o site ou o app do provedor.":
-    "A file named \"{nome}\" already exists in that cloud folder. Replace it? A copy of the current version is kept for 30 days in \".brisasync-lixeira/envios/\", at the root of the account, in a subfolder named with today's date. The Files tab does not show that folder: to recover the copy, use the provider's website or app.",
+  "Já existe \"{nome}\" nessa pasta da nuvem. Substituir? Uma cópia da versão atual fica guardada por 30 dias em \".brisasync-lixeira/envios/\", dentro da sua conta, numa subpasta com a data de hoje. A aba Arquivos não mostra essa pasta: para recuperar a cópia, use o site ou o app do provedor.":
+    "A file named \"{nome}\" already exists in that cloud folder. Replace it? A copy of the current version is kept for 30 days in \".brisasync-lixeira/envios/\", inside your account, in a subfolder named with today's date. The Files tab does not show that folder: to recover the copy, use the provider's website or app.",
   "Arquivo já existe": "File already exists",
-  "Já existe a pasta \"{nome}\" na nuvem. Substituir os arquivos iguais? Os substituídos ficam guardados por 30 dias em \".brisasync-lixeira/envios/\", na raiz da conta, numa subpasta com a data de hoje. A aba Arquivos não mostra essa pasta: para recuperá-los, use o site ou o app do provedor.":
-    "A folder named \"{nome}\" already exists in the cloud. Replace the files that match? Replaced files are kept for 30 days in \".brisasync-lixeira/envios/\", at the root of the account, in a subfolder named with today's date. The Files tab does not show that folder: to recover them, use the provider's website or app.",
+  "Já existe a pasta \"{nome}\" na nuvem. Substituir os arquivos iguais? Os substituídos ficam guardados por 30 dias em \".brisasync-lixeira/envios/\", dentro da sua conta, numa subpasta com a data de hoje. A aba Arquivos não mostra essa pasta: para recuperá-los, use o site ou o app do provedor.":
+    "A folder named \"{nome}\" already exists in the cloud. Replace the files that match? Replaced files are kept for 30 days in \".brisasync-lixeira/envios/\", inside your account, in a subfolder named with today's date. The Files tab does not show that folder: to recover them, use the provider's website or app.",
   "Pasta já existe": "Folder already exists",
   // ---- comum -------------------------------------------------------------
   Fechar: "Close",
@@ -144,7 +144,8 @@ const EN: Record<string, string> = {
   "Não foi possível ver as versões guardadas na nuvem.": "Couldn't read the versions kept in the cloud.",
   "Na nuvem ({conta})": "In the cloud ({conta})",
   "Restaurar como cópia": "Restore as a copy",
-  "Restaurar como cópia a versão guardada em {quando}": "Restore as a copy the version kept on {quando}",
+  "Restaurar como cópia a versão guardada em {quando}":
+    "Restore the version kept on {quando} as a copy",
   "Guardada em {quando}": "Kept on {quando}",
   "Guardada entre {de} e {ate}": "Kept between {de} and {ate}",
   "Restaurar como cópia a versão guardada entre {de} e {ate}": "Restore as a copy the version kept between {de} and {ate}",
@@ -160,8 +161,8 @@ const EN: Record<string, string> = {
   "Arquivos sobrescritos ou apagados neste computador ficam guardados por até 30 dias.":
     "Files overwritten or deleted on this computer are kept for up to 30 days.",
   "Lixeira na nuvem": "Cloud trash",
-  "Na nuvem, o que a sincronização apaga ou substitui fica 30 dias na pasta .brisasync-lixeira de cada conta e ocupa espaço da sua cota.":
-    "In the cloud, whatever syncing deletes or replaces stays 30 days in each account's .brisasync-lixeira folder and takes up space in your quota.",
+  "Na nuvem, o que a sincronização ou o backup apaga ou substitui fica guardado por 30 dias e ocupa espaço da conta, na pasta .brisasync-lixeira.":
+    "In the cloud, whatever syncing or a backup deletes or replaces is kept for 30 days and takes up space in the account, in the .brisasync-lixeira folder.",
   "Calculando…": "Calculating…",
   "Não foi possível medir: {erro}": "Couldn't measure: {erro}",
   "Vazia": "Empty",
@@ -170,7 +171,8 @@ const EN: Record<string, string> = {
   "Esvaziando…": "Emptying…",
   "Esvaziar a lixeira na nuvem de {conta}": "Empty the cloud trash of {conta}",
   "Esvaziar a lixeira na nuvem de {conta}?": "Empty the cloud trash of {conta}?",
-  "Saem da .brisasync-lixeira desta conta: {quanto}.": "Removed from this account's .brisasync-lixeira: {quanto}.",
+  "Saem da lixeira na nuvem desta conta, com as versões anteriores guardadas nela: {quanto}.":
+    "Removed from this account's cloud trash, along with the previous versions kept in it: {quanto}.",
   "A exclusão é definitiva: os arquivos não passam pela lixeira do Google Drive e não dá para recuperá-los. Se a conta não puder apagar de vez (num drive compartilhado, por exemplo), eles vão para a lixeira do Google Drive.":
     "This is permanent: the files skip the Google Drive trash and cannot be recovered. If the account can't delete permanently (in a shared drive, for example), they go to the Google Drive trash.",
   "A exclusão é definitiva: os arquivos não passam pela lixeira do OneDrive e não dá para recuperá-los. Se a conta não puder apagar de vez, eles vão para a lixeira do OneDrive.":
@@ -217,9 +219,9 @@ const EN: Record<string, string> = {
   "Ocorreu um erro inesperado na interface. Você pode recarregar a janela para continuar.":
     "An unexpected interface error occurred. You can reload the window to continue.",
   "Recarregar": "Reload",
-  "Motor indisponível": "Engine unavailable",
-  "Reinstale o BrisaSync. Se continuar, instale o rclone.":
-    "Reinstall BrisaSync. If it continues, install rclone.",
+  "Falta uma parte do BrisaSync": "Part of BrisaSync is missing",
+  "Sem ela, nada sincroniza. Reinstale o BrisaSync.":
+    "Nothing syncs without it. Reinstall BrisaSync.",
   "Sincroniza na bandeja": "Keeps syncing in the tray",
   "Fechar a janela não interrompe as pastas.":
     "Closing the window does not stop the folders.",
@@ -379,10 +381,11 @@ const EN: Record<string, string> = {
   "Ela começa na próxima rodada, ou toque em Sincronizar agora.": "It starts on the next run, or tap Sync now.",
   "Remova as pastas desta conta, depois remova a conta em Visão geral → Contas e conecte de novo.": "Remove the folders that use this account, then remove the account in Overview → Accounts and connect it again.",
   "Pasta protegida pelo OneDrive": "Folder protected by OneDrive",
-  "Exclua essa pasta na sincronização seletiva ou sincronize uma subpasta específica.": "Exclude that folder in selective sync or sync a specific subfolder.",
+  "Desmarque essa pasta em Escolher subpastas ou sincronize uma subpasta específica.":
+    "Uncheck that folder in Choose subfolders or sync a specific subfolder.",
   "Conta OneDrive incompleta": "Incomplete OneDrive account",
   "O BrisaSync tenta completar sozinho. Se voltar, remova a conta em Visão geral → Contas e conecte de novo.": "BrisaSync tries to complete it on its own. If it comes back, remove the account in Overview → Accounts and connect it again.",
-  "O motor parou no meio da sincronização": "The engine stopped mid-sync",
+  "A sincronização parou no meio": "The sync stopped midway",
   "Tente de novo. Se repetir, reinicie o BrisaSync.": "Try again. If it repeats, restart BrisaSync.",
   "Confira a internet. O BrisaSync tenta de novo na próxima rodada automática.": "Check your internet. BrisaSync tries again on the next automatic run.",
   "Confira a internet e toque em tentar de novo.": "Check your internet and try again.",
@@ -434,11 +437,11 @@ const EN: Record<string, string> = {
   "Sincronizar esta pasta": "Sync this folder",
   "Sincronizar {pasta}": "Sync {pasta}",
   "Remover {nome}?": "Remove {nome}?",
-  "Esta conexão fica na configuração do rclone deste computador e é compartilhada com ele: programas, scripts ou montagens que usem “{nome}” também deixam de funcionar.":
-    "This connection lives in this computer's rclone configuration and is shared with it: programs, scripts or mounts that use “{nome}” also stop working.",
+  "Outros programas deste computador que usam a conexão “{nome}” também deixam de funcionar.":
+    "Other programs on this computer that use the “{nome}” connection also stop working.",
   "Abrir Pastas": "Open Folders",
-  "O BrisaSync apaga as credenciais desta conta do rclone neste computador. Nada é apagado na nuvem nem no disco.":
-    "BrisaSync deletes this account's credentials from rclone on this computer. Nothing is deleted in the cloud or on disk.",
+  "O BrisaSync apaga o acesso a esta conta neste computador. Nenhum arquivo é apagado, nem na nuvem nem no disco.":
+    "BrisaSync deletes the access to this account on this computer. No file is deleted, in the cloud or on disk.",
   "Esta conta ainda tem pasta configurada. Remova a pasta antes para não deixar um par de sincronização apontando para uma conta que não existe.":
     "This account still has a folder set up. Remove the folder first so no sync pair points at an account that no longer exists.",
   "Para voltar depois, é só conectar de novo (o navegador abre para a autorização).":
@@ -515,15 +518,18 @@ const EN: Record<string, string> = {
   "Conecte uma conta primeiro.": "Connect an account first.",
   "Escolha a pasta local.": "Choose the local folder.",
   "Pasta na nuvem": "Cloud folder",
-  "Projetos (vazio = raiz da conta)": "Projects (empty = account root)",
-  "Escolha na lista ou digite o caminho (vazio = raiz da conta).":
-    "Pick from the list or type the path (empty = account root).",
+  "Projetos (vazio = a conta inteira)": "Projects (empty = the whole account)",
+  "Projetos (vazio = o início da conta)": "Projects (empty = the top of the account)",
+  "Escolha na lista ou digite o caminho (vazio = o início da conta).":
+    "Pick from the list or type the path (empty = the top of the account).",
+  "Usar o início da conta": "Use the top of the account",
+  "Escolha na lista ou digite o caminho (vazio = a conta inteira).":
+    "Pick from the list or type the path (empty = the whole account).",
   "Subir um nível": "Go up one level",
   "Início": "Home",
   "Usar {caminho}": "Use {caminho}",
-  "Usar a raiz da conta": "Use the account root",
   "Usar “{pasta}”": "Use “{pasta}”",
-  "Usar a raiz": "Use the root",
+  "Usar a conta inteira": "Use the whole account",
   "Lendo a nuvem…": "Reading the cloud…",
   "Nenhuma subpasta aqui.": "No subfolders here.",
   "Entrar em {pasta}": "Open {pasta}",
@@ -541,7 +547,7 @@ const EN: Record<string, string> = {
   "Nenhuma pasta ainda": "No folders yet",
   "Escolha uma pasta na nuvem e uma pasta local. O BrisaSync mantém as duas iguais ou guarda em uma o backup da outra.":
     "Pick a cloud folder and a local folder. BrisaSync keeps both identical, or keeps a backup of one in the other.",
-  "Raiz da conta": "Account root",
+  "Conta inteira": "Whole account",
   "{erro} — Ressincronizar {pasta}": "{erro} — Resync {pasta}",
   // Resync só com confirmação (auditoria da rc.4)
   "Clique para tentar de novo.": "Click to try again.",
@@ -565,8 +571,8 @@ const EN: Record<string, string> = {
   "Desativar": "Disable",
   "Ativar": "Enable",
   "Pasta {pasta} ativa": "Folder {pasta} on",
-  "Nas pastas de dois sentidos, as mudanças de um lado vão para o outro. Ao alterar caminhos, a próxima sincronização refaz a comparação completa.":
-    "In two-way folders, changes on one side go to the other. When you change paths, the next sync redoes the full comparison.",
+  "Nas pastas de dois sentidos, as mudanças de um lado vão para o outro.":
+    "In two-way folders, changes on one side go to the other.",
   "Remover pasta?": "Remove folder?",
   "Rede": "Network",
   "Proxy": "Proxy",
@@ -608,7 +614,7 @@ const EN: Record<string, string> = {
   "Desmarque as subpastas que não devem ser baixadas para este computador.":
     "Uncheck subfolders that should not be downloaded to this computer.",
   "Nenhuma subpasta encontrada aqui.": "No subfolders found here.",
-  "Raiz da pasta": "Folder root",
+  "Início da pasta": "Top of the folder",
   "Salvar seleção": "Save selection",
   "Seleção salva. A próxima sincronização aplicará os filtros.":
     "Selection saved. The next sync will apply the filters.",
@@ -730,18 +736,15 @@ const EN: Record<string, string> = {
   "Autorizada com o projeto OAuth do BrisaSync":
     "Authorized with the BrisaSync OAuth project",
   "cota do BrisaSync": "BrisaSync quota",
-  "Autorizada no projeto OAuth compartilhado do rclone, de uma versão antiga: conecte a conta de novo com um projeto seu para ter uma cota própria.":
-    "Authorized on rclone's shared OAuth project, from an old version: connect the account again with a project of your own to get your own quota.",
+  "Autorizada no projeto compartilhado antigo: conecte a conta de novo com um projeto seu para ter uma cota própria.":
+    "Authorized on the old shared project: connect the account again with a project of your own to get your own quota.",
   "projeto antigo · reconectar": "old project · reconnect",
   "Motor de sincronização": "Sync engine",
-  "não encontrado": "not found",
+  "Versão": "Version",
   "indisponível": "unavailable",
-  "Modo bisync": "Bisync mode",
-  "Duas vias, com ressincronização automática ao mudar caminhos. As pastas de backup só copiam.":
-    "Two-way, with automatic resync when paths change. Backup folders only copy.",
-  ativo: "active",
   "Você está no modo demonstração (navegador).": "You are in demo mode (browser).",
-  "Instale o rclone ou defina BRISASYNC_RCLONE.": "Install rclone or set BRISASYNC_RCLONE.",
+  "Falta uma parte do BrisaSync, e sem ela nada sincroniza. Reinstale o aplicativo.":
+    "Part of BrisaSync is missing, and nothing syncs without it. Reinstall the app.",
   "Limite de envio": "Upload limit",
   "Vazio = sem limite. Ex.: 5M, 800k.": "Empty = no limit. E.g.: 5M, 800k.",
   "Limite de download": "Download limit",
@@ -797,7 +800,8 @@ const EN: Record<string, string> = {
   Claro: "Light",
   Escuro: "Dark",
   "Notificações": "Notifications",
-  "Avisar sobre conflitos e falhas.": "Warn about conflicts and failures.",
+  "Avisar sobre conflitos, falhas e nuvem quase cheia.":
+    "Warn about conflicts, failures and a cloud that is almost full.",
   "Sincronizar sozinho": "Sync on its own",
   "Verifica as pastas e envia mudanças locais sem você pedir. Reage a arquivos novos em segundos e confere a nuvem no intervalo escolhido.":
     "Checks the folders and uploads local changes without being asked. Reacts to new files within seconds and checks the cloud at the chosen interval.",
@@ -814,11 +818,11 @@ const EN: Record<string, string> = {
   "Perguntar antes de apagar muitos arquivos": "Ask before deleting many files",
   "Para e pergunta antes de apagar mais que isto ou mais da metade da pasta. Em pastas muito grandes, só a partir de 1% dos arquivos.":
     "Stops and asks before deleting more than this or more than half of the folder. In very large folders, only from 1% of the files on.",
-  "Limite de exclusões de uma vez": "Limit of deletions at once",
+  "Limite de exclusões de uma vez": "Deletion limit",
   "100 arquivos": "100 files",
   "500 arquivos": "500 files",
   "1000 arquivos": "1000 files",
-  "Só pela metade": "Only past half",
+  "Só se passar da metade": "Only if more than half",
   "Quando sincronizar sozinho": "When to sync on its own",
   "Vale só para o que o BrisaSync faz sozinho: “Sincronizar agora” funciona sempre. O que mudar durante a espera é sincronizado depois.":
     "Applies only to what BrisaSync does on its own: “Sync now” always works. Whatever changes while waiting is synced afterwards.",
@@ -849,12 +853,12 @@ const EN: Record<string, string> = {
   "esperando o horário": "waiting for the scheduled time",
   "esperando a tomada": "waiting for power",
   "rede limitada": "metered network",
-  "As mudanças entram no horário escolhido nos Ajustes.":
-    "Changes go in at the time chosen in Settings.",
-  "A bateria está abaixo do limite dos Ajustes: as mudanças entram quando você ligar na tomada.":
-    "The battery is below the limit in Settings: changes go in when you plug in.",
-  "Esta rede está marcada como limitada no sistema: as mudanças entram em outra rede.":
-    "The system marks this network as metered: changes go in on another network.",
+  "As mudanças são copiadas no horário escolhido nos Ajustes.":
+    "Changes sync during the hours set in Settings.",
+  "A bateria está abaixo do limite dos Ajustes: as mudanças são copiadas quando você ligar na tomada.":
+    "The battery is below the limit in Settings: changes sync when you plug in.",
+  "Esta rede está marcada como limitada no sistema: as mudanças são copiadas em outra rede.":
+    "The system marks this network as metered: changes sync on another network.",
   "“Sincronizar agora” continua funcionando.": "“Sync now” still works.",
   "Tentar de novo sozinho": "Retry on its own",
   "Repete a sincronização até 3 vezes (15 s, 60 s, 180 s) quando a falha parece ser de rede ou de limite do provedor.":
@@ -872,19 +876,19 @@ const EN: Record<string, string> = {
   "Avançado · Dropbox": "Advanced · Dropbox",
   "seu app": "your app",
   "app do BrisaSync": "BrisaSync app",
-  "app do rclone": "rclone app",
+  "app compartilhado": "shared app",
   "app próprio": "own app",
   "Autorizada com o seu app do Dropbox": "Authorized with your Dropbox app",
   "App em uso": "App in use",
-  "sem app key (app do rclone)": "no app key (rclone app)",
+  "sem app key (app compartilhado)": "no app key (shared app)",
   "O Dropbox aplica o limite de requisições por app. Com um app seu no Dropbox App Console, a cota é só sua — e dá para restringir o acesso a uma única pasta (App folder).":
     "Dropbox applies its request limit per app. With your own app in the Dropbox App Console, the quota is yours alone — and you can restrict access to a single folder (App folder).",
   "Este build já usa o app do próprio BrisaSync no Dropbox. Preencha os campos abaixo só se quiser usar um app seu.":
     "This build already uses BrisaSync's own Dropbox app. Fill in the fields below only if you want to use an app of your own.",
   "Novas contas do Dropbox neste computador usam o app que você colou abaixo.":
     "New Dropbox accounts on this computer use the app you pasted below.",
-  "Sem app próprio, o login do Dropbox usa o app do rclone. Crie o seu para a cota ser só sua.":
-    "Without your own app, Dropbox sign-in uses rclone's app. Create yours so the quota is yours alone.",
+  "Sem app próprio, o login do Dropbox usa um app compartilhado. Crie o seu para a cota ser só sua.":
+    "Without your own app, Dropbox sign-in uses a shared app. Create yours so the quota is yours alone.",
   "1. Em dropbox.com/developers/apps, crie um app com Scoped access. 2. Em Permissions, marque account_info.read, files.metadata.read e .write, files.content.read e .write. 3. Em Redirect URIs, adicione http://localhost:53682/. 4. Cole aqui o App key e o App secret.":
     "1. At dropbox.com/developers/apps, create an app with Scoped access. 2. Under Permissions, check account_info.read, files.metadata.read and .write, files.content.read and .write. 3. Under Redirect URIs, add http://localhost:53682/. 4. Paste the App key and App secret here.",
   "Contas do Dropbox já conectadas continuam no app com que foram autorizadas: remova as pastas que usam a conta, remova a conta e conecte de novo para usar o app novo.":
@@ -904,27 +908,26 @@ const EN: Record<string, string> = {
   "Avançado · Google Drive": "Advanced · Google Drive",
   "seu projeto": "your project",
   "projeto do BrisaSync": "BrisaSync project",
-  "projeto do rclone": "rclone project",
-  "O Google cobra a cota de requisições por minuto no projeto OAuth usado na autorização. O projeto compartilhado do rclone é usado por todos os usuários dele e vive estourado — daí a sincronização arrastar mesmo com banda sobrando.":
-    "Google charges the requests-per-minute quota to the OAuth project used for authorization. rclone's shared project is used by all of its users and is always maxed out — which is why sync crawls even with bandwidth to spare.",
+  "projeto compartilhado": "shared project",
+  "O Google cobra a cota de requisições por minuto no projeto OAuth usado na autorização. O projeto compartilhado é usado por muita gente e vive estourado — daí a sincronização arrastar mesmo com banda sobrando.":
+    "Google charges the requests-per-minute quota to the OAuth project used for authorization. The shared project is used by many people and is always maxed out — which is why sync crawls even with bandwidth to spare.",
   "Projeto em uso": "Project in use",
-  "sem client_id (projeto compartilhado do rclone)":
-    "no client_id (rclone's shared project)",
-  "Este build já usa o projeto OAuth do próprio BrisaSync: a cota é do aplicativo e não a do rclone. Preencha os campos abaixo só se quiser usar um projeto seu.":
-    "This build already uses BrisaSync's own OAuth project: the quota belongs to the app, not to rclone. Fill in the fields below only if you want to use a project of your own.",
+  "sem client_id (projeto compartilhado)": "no client_id (shared project)",
+  "Esta versão já usa o projeto OAuth do próprio BrisaSync: a cota é a do aplicativo. Preencha os campos abaixo só se quiser usar um projeto seu.":
+    "This version already uses BrisaSync's own OAuth project: the quota is the app's. Fill in the fields below only if you want to use a project of your own.",
   "As contas Google deste computador usam o projeto que você colou abaixo.":
     "The Google accounts on this computer use the project you pasted below.",
-  "Sem projeto próprio, a cota é a do projeto compartilhado do rclone. Crie o seu para a fila ser só sua.":
-    "Without your own project, the quota is rclone's shared project. Create yours so the queue is only yours.",
+  "Sem projeto próprio, a cota é a do projeto compartilhado. Crie o seu para a fila ser só sua.":
+    "Without your own project, the quota is the shared project's. Create yours so the queue is only yours.",
   "1. Crie um projeto no Google Cloud, ative a Drive API e configure a tela de consentimento. 2. Em Credenciais, crie um ID do cliente OAuth do tipo app para computador. 3. Cole aqui os dois valores.":
     "1. Create a project in Google Cloud, enable the Drive API and set up the consent screen. 2. Under Credentials, create an OAuth client ID of type desktop app. 3. Paste both values here.",
-  "As contas Google já conectadas continuam no projeto do rclone: remova as pastas que usam a conta, remova a conta em Visão geral → Contas e conecte de novo. O navegador pede a autorização uma vez.":
-    "Google accounts already connected stay on the rclone project: remove the folders that use the account, remove the account under Overview → Accounts and connect again. The browser asks for authorization once.",
+  "As contas Google já conectadas continuam no projeto com que foram autorizadas: remova as pastas que usam a conta, remova a conta em Visão geral → Contas e conecte de novo. O navegador pede a autorização uma vez.":
+    "Google accounts already connected stay on the project they were authorized with: remove the folders that use the account, remove the account under Overview → Accounts and connect again. The browser asks for authorization once.",
   "Contas conectadas antes desta mudança só passam a usar as credenciais novas depois de removidas e conectadas de novo.":
     "Accounts connected before this change only use the new credentials after being removed and connected again.",
   "Fica salvo em": "Saved in",
-  ", neste computador, do mesmo jeito que o rclone guarda os tokens. Projeto no modo Testing do Google expira a autorização em 7 dias; publicar o app evita reautorizar toda semana.":
-    " on this computer, the same way rclone stores tokens. A project in Google's Testing mode expires authorization in 7 days; publishing the app avoids reauthorizing every week.",
+  ", neste computador. Projeto no modo Testing do Google expira a autorização em 7 dias; publicar o app evita reautorizar toda semana.":
+    " on this computer. A project in Google's Testing mode expires authorization in 7 days; publishing the app avoids reauthorizing every week.",
   "Preencha o client_id e o client_secret juntos — ou deixe os dois em branco.":
     "Fill in client_id and client_secret together — or leave both blank.",
   "O client_id do Google termina em .apps.googleusercontent.com.":
@@ -933,8 +936,8 @@ const EN: Record<string, string> = {
     "Credentials saved. Connected accounts now need to be authorized again.",
   "Credenciais apagadas. O Google Drive volta a usar o projeto do BrisaSync.":
     "Credentials deleted. Google Drive goes back to using the BrisaSync project.",
-  "Credenciais apagadas. O Google Drive volta a usar o projeto do rclone.":
-    "Credentials deleted. Google Drive goes back to using the rclone project.",
+  "Credenciais apagadas. O Google Drive volta a usar o projeto compartilhado.":
+    "Credentials deleted. Google Drive goes back to using the shared project.",
   "Ocultar segredo": "Hide secret",
   "Mostrar segredo": "Show secret",
   Ocultar: "Hide",
@@ -967,8 +970,8 @@ const EN: Record<string, string> = {
     "Accounts, folders, settings and the latest errors in a text file — no passwords or tokens. Useful when opening an issue in the project.",
   "Relatório salvo em {caminho}": "Report saved to {caminho}",
   Privacidade: "Privacy",
-  "Credenciais ficam na configuração local do rclone. O BrisaSync não envia dados para servidores próprios.":
-    "Credentials stay in rclone's local configuration. BrisaSync does not send data to servers of its own.",
+  "Os acessos das contas ficam só neste computador. O BrisaSync não envia dados para servidores próprios.":
+    "Account access stays on this computer only. BrisaSync does not send data to servers of its own.",
 
   // ---- atividade gerada pelo backend (títulos fixos) --------------------
   "Sincronização concluída": "Sync finished",
@@ -979,7 +982,7 @@ const EN: Record<string, string> = {
   "Links fora do backup": "Links left out of the backup",
   "Links fora da sincronização": "Links left out of the sync",
   "Confira o seu backup": "Check your backup",
-  "Motor anterior ainda aberto": "Previous engine still open",
+  "Cópia anterior ainda em andamento": "Previous copy still running",
   "Falha no backup": "Backup failed",
   "Versões devolvidas": "Versions put back",
   "Versões ainda não devolvidas": "Versions not put back yet",
@@ -992,7 +995,9 @@ const EN: Record<string, string> = {
   "Lixeira na nuvem esvaziada (parte foi para a lixeira do provedor)":
     "Cloud trash emptied (some went to the provider's trash)",
   "Pasta adicionada": "Folder added",
-  "Trava antiga do bisync removida": "Old bisync lock removed",
+  "Trava antiga removida": "Old lock removed",
+  // Gravada na Atividade por versões até a 1.2.1.
+  "Trava antiga do bisync removida": "Old lock removed",
   "Ressincronização iniciada": "Resync started",
   "Configuração recuperada": "Configuration recovered",
   "Conta OneDrive reconfigurada": "OneDrive account reconfigured",
@@ -1014,10 +1019,10 @@ const EN: Record<string, string> = {
   "Configurar depois": "Set up later",
   "Escolher primeira pasta": "Choose first folder",
   "Conectar primeira conta": "Connect first account",
-  "Sua conta já está conectada. Agora escolha uma pasta deste computador para manter em sincronização bidirecional com a nuvem.":
-    "Your account is connected. Now choose a folder on this computer to keep in two-way sync with the cloud.",
-  "Mantenha suas pastas em sincronização bidirecional com Google Drive, OneDrive, Dropbox ou Nextcloud em dois passos simples.":
-    "Keep your folders in two-way sync with Google Drive, OneDrive, Dropbox, or Nextcloud in two simple steps.",
+  "Sua conta já está conectada. Agora escolha uma pasta para sincronizar ou fazer backup.":
+    "Your account is connected. Now choose a folder to sync or back up.",
+  "Sincronize suas pastas com Google Drive, OneDrive, Dropbox ou Nextcloud, ou faça backup delas, em dois passos simples.":
+    "Sync your folders with Google Drive, OneDrive, Dropbox or Nextcloud, or back them up, in two simple steps.",
   "Conectar uma conta na nuvem": "Connect a cloud account",
   "Google Drive, OneDrive, Dropbox ou Nextcloud via login direto.":
     "Google Drive, OneDrive, Dropbox, or Nextcloud via direct sign-in.",
@@ -1472,10 +1477,10 @@ const EN: Record<string, string> = {
   "A conferência final não foi feita.": "The final check was not done.",
   "A cópia parou antes do fim": "The copy stopped before the end",
   "Andamento da cópia": "Copy progress",
-  "Cancelando…": "Cancelling…",
+  "Cancelando…": "Canceling…",
   "Conferindo o que chegou…": "Checking what arrived…",
   "Conta de destino": "Destination account",
-  "Cópia cancelada": "Copy cancelled",
+  "Cópia cancelada": "Copy canceled",
   "Cópia concluída": "Copy finished",
   "Cópia concluída com falhas": "Copy finished with failures",
   "Cópia concluída com diferenças": "Copy finished with differences",
@@ -1495,8 +1500,8 @@ const EN: Record<string, string> = {
   "Nada é apagado nem substituído: o que já existe no destino fica como está. Pastas vazias não são copiadas.":
     "Nothing is deleted or replaced: what already exists at the destination stays as it is. Empty folders are not copied.",
   "Nenhum arquivo copiado.": "No files copied.",
-  "O que já tinha sido enviado ficou guardado na lixeira do BrisaSync da conta de destino, ocupa espaço nela e sai sozinho em 30 dias. Repetir a cópia aproveita o que serve.":
-    "What had already been sent was kept in the BrisaSync trash of the destination account. It takes up space there and is removed on its own after 30 days. Repeating the copy reuses what it can.",
+  "O que já tinha sido enviado ficou na lixeira na nuvem da conta de destino, ocupa espaço nela e sai sozinho em 30 dias. Repetir a cópia aproveita o que serve.":
+    "What had already been sent was kept in the cloud trash of the destination account. It takes up space there and is removed on its own after 30 days. Repeating the copy reuses what it can.",
   "Os arquivos já foram copiados. Conferindo com a origem…":
     "The files have been copied. Checking them against the source…",
   "Os dados passam por este computador e usam a sua internet. Deixe o app aberto até terminar.":
@@ -1519,10 +1524,10 @@ const EN: Record<string, string> = {
     "1 already existed and there is no way to tell if it is identical; it was left as it was.",
   "{n} já existiam e não dá para saber se são iguais; ficaram como estavam.":
     "{n} already existed and there is no way to tell if they are identical; they were left as they were.",
-  "1 não foi copiado porque o lugar foi ocupado durante a cópia.":
-    "1 was not copied because its place was taken during the copy.",
-  "{n} não foram copiados porque o lugar foi ocupado durante a cópia.":
-    "{n} were not copied because their places were taken during the copy.",
+  "1 não foi copiado porque apareceu um arquivo com o mesmo nome durante a cópia.":
+    "1 was not copied because a file with the same name appeared during the copy.",
+  "{n} não foram copiados porque apareceram arquivos com o mesmo nome durante a cópia.":
+    "{n} were not copied because files with the same names appeared during the copy.",
   "1 não foi copiado.": "1 was not copied.",
   "{n} não foram copiados.": "{n} were not copied.",
   "Na conferência, 1 está diferente da origem ou falta no destino.":

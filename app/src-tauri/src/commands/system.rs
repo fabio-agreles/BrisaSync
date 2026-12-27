@@ -1049,7 +1049,7 @@ async fn verificar_assinatura(url: &str, file_name: &str, bytes: &[u8]) -> AppRe
     chave.verify(bytes, &assinatura, false).map_err(|_| {
         AppError::new(crate::idioma::texto(
             "a assinatura da atualização não confere; instalação cancelada",
-            "the update signature does not match; installation cancelled",
+            "the update signature does not match; installation canceled",
         ))
     })?;
     // A assinatura vale para os bytes, mas não diz sozinha qual pacote é: sem esta
@@ -1059,7 +1059,7 @@ async fn verificar_assinatura(url: &str, file_name: &str, bytes: &[u8]) -> AppRe
     if !comentario_confere(comentario, file_name) {
         return Err(AppError::new(crate::idioma::texto(
             "a assinatura não é deste pacote; instalação cancelada",
-            "the signature is not for this package; installation cancelled",
+            "the signature is not for this package; installation canceled",
         )));
     }
     // Sem isto, url e file_name (vindos do front) poderiam apontar para uma versão
@@ -1068,7 +1068,7 @@ async fn verificar_assinatura(url: &str, file_name: &str, bytes: &[u8]) -> AppRe
     if !versao_do_comentario_e_nova(comentario, env!("CARGO_PKG_VERSION")) {
         return Err(AppError::new(crate::idioma::texto(
             "a versão assinada não é mais nova que a instalada; instalação cancelada",
-            "the signed version is not newer than the installed one; installation cancelled",
+            "the signed version is not newer than the installed one; installation canceled",
         )));
     }
     Ok(())

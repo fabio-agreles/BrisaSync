@@ -14,6 +14,7 @@ export function PastaNaNuvem({
   valor,
   onChange,
   disabled,
+  destino = false,
 }: {
   id: string;
   rotulo: string;
@@ -21,6 +22,8 @@ export function PastaNaNuvem({
   valor: string;
   onChange: (caminho: string) => void;
   disabled?: boolean;
+  /** Escolhe onde pôr algo, e não o que sincronizar: vazio é o início da conta. */
+  destino?: boolean;
 }) {
   const t = useT();
   // A pasta aberta vale para a conta em que foi aberta: noutra, volta ao início.
@@ -67,6 +70,7 @@ export function PastaNaNuvem({
 
   const trilha = browse.split("/").filter(Boolean);
   const atual = trilha[trilha.length - 1] ?? "";
+  const raiz = destino ? t("Usar o início da conta") : t("Usar a conta inteira");
 
   return (
     <div className="field">
@@ -76,11 +80,17 @@ export function PastaNaNuvem({
         className="input"
         value={valor}
         onChange={(event) => onChange(event.target.value)}
-        placeholder={t("Projetos (vazio = raiz da conta)")}
+        placeholder={
+          destino
+            ? t("Projetos (vazio = o início da conta)")
+            : t("Projetos (vazio = a conta inteira)")
+        }
         disabled={disabled}
       />
       <span className="hint">
-        {t("Escolha na lista ou digite o caminho (vazio = raiz da conta).")}
+        {destino
+          ? t("Escolha na lista ou digite o caminho (vazio = o início da conta).")
+          : t("Escolha na lista ou digite o caminho (vazio = a conta inteira).")}
       </span>
 
       <div className="remote-pick">
@@ -119,9 +129,9 @@ export function PastaNaNuvem({
             className="link"
             onClick={() => onChange(browse)}
             disabled={disabled}
-            title={browse ? t("Usar {caminho}", { caminho: browse }) : t("Usar a raiz da conta")}
+            title={browse ? t("Usar {caminho}", { caminho: browse }) : raiz}
           >
-            {browse ? t("Usar “{pasta}”", { pasta: atual }) : t("Usar a raiz")}
+            {browse ? t("Usar “{pasta}”", { pasta: atual }) : raiz}
           </button>
         </div>
         <div className="remote-list">

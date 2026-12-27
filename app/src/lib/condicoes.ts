@@ -20,10 +20,10 @@ export function seloDaEspera(espera: Espera | null | undefined, tr: Tr): string 
 export function explicacaoDaEspera(espera: Espera | null | undefined, tr: Tr): string {
   const motivo =
     espera === "bateria"
-      ? tr("A bateria está abaixo do limite dos Ajustes: as mudanças entram quando você ligar na tomada.")
+      ? tr("A bateria está abaixo do limite dos Ajustes: as mudanças são copiadas quando você ligar na tomada.")
       : espera === "rede"
-        ? tr("Esta rede está marcada como limitada no sistema: as mudanças entram em outra rede.")
-        : tr("As mudanças entram no horário escolhido nos Ajustes.");
+        ? tr("Esta rede está marcada como limitada no sistema: as mudanças são copiadas em outra rede.")
+        : tr("As mudanças são copiadas no horário escolhido nos Ajustes.");
   return `${motivo} ${tr("“Sincronizar agora” continua funcionando.")}`;
 }
 

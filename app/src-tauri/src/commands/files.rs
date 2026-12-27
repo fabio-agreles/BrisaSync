@@ -424,8 +424,8 @@ pub async fn folder_size(
             .and_then(Value::as_u64)
             .ok_or_else(|| {
                 AppError::new(crate::idioma::texto(
-                    "o rclone não devolveu o job do tamanho",
-                    "rclone did not return the size job",
+                    "não foi possível medir a pasta; tente de novo",
+                    "could not measure the folder; try again",
                 ))
             })?;
         *em_curso = Some((jobid, geracao));
@@ -446,7 +446,7 @@ async fn esperar_tamanho(state: &AppState, jobid: u64, geracao: u64) -> AppResul
     let cancelado = || {
         AppError::com_codigo(
             "tamanho_cancelado",
-            crate::idioma::texto("tamanho cancelado", "size cancelled"),
+            crate::idioma::texto("tamanho cancelado", "size canceled"),
         )
     };
     let limite = tokio::time::Instant::now() + Duration::from_secs(300);
@@ -2602,7 +2602,7 @@ async fn caminho_inexistente(state: &AppState, fs: &str, remote: &str) -> bool {
 fn medida_cancelada() -> AppError {
     AppError::com_codigo(
         "tamanho_cancelado",
-        crate::idioma::texto("tamanho cancelado", "size cancelled"),
+        crate::idioma::texto("tamanho cancelado", "size canceled"),
     )
 }
 
@@ -2623,8 +2623,8 @@ pub(super) async fn iniciar_job(
         .and_then(Value::as_u64)
         .ok_or_else(|| {
             AppError::new(crate::idioma::texto(
-                "o rclone não devolveu o job da operação",
-                "rclone did not return the operation's job",
+                "a operação não começou; tente de novo",
+                "the operation did not start; try again",
             ))
         })
 }

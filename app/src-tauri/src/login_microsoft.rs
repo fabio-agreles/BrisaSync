@@ -205,7 +205,7 @@ async fn esperar_codigo(ouvintes: Vec<TcpListener>, estado: &str) -> AppResult<S
                     Retorno::Recusa(erro, _) if erro == "access_denied" => {
                         return Err(falha(
                             "a autorização foi cancelada no navegador — nada foi alterado.",
-                            "the authorization was cancelled in the browser — nothing was changed.",
+                            "the authorization was canceled in the browser — nothing was changed.",
                         ))
                     }
                     Retorno::Recusa(erro, descricao) => {
@@ -236,7 +236,7 @@ async fn esperar_codigo(ouvintes: Vec<TcpListener>, estado: &str) -> AppResult<S
                 if cancelada() {
                     return Err(falha(
                         "a autorização foi cancelada — nada foi alterado.",
-                        "the authorization was cancelled — nothing was changed.",
+                        "the authorization was canceled — nothing was changed.",
                     ));
                 }
             }

@@ -213,7 +213,7 @@ export function Folders({
                 </div>
                 <div style={{ minWidth: 0 }}>
                   <strong title={`${profile.account}:${profile.remotePath}`}>
-                    {profile.remotePath || t("Raiz da conta")}
+                    {profile.remotePath || t("Conta inteira")}
                   </strong>
                   <div className="folder-path" title={profile.localPath}>
                     {profile.account} {modoDaPasta(profile)?.seta ?? "·"} {profile.localPath}
@@ -434,7 +434,7 @@ export function Folders({
       <p className="muted" style={{ fontSize: "var(--fs-sm)", marginTop: 10 }}>
         {profiles.length === 0 || profiles.some(eDoisSentidos)
           ? t(
-              "Nas pastas de dois sentidos, as mudanças de um lado vão para o outro. Ao alterar caminhos, a próxima sincronização refaz a comparação completa.",
+              "Nas pastas de dois sentidos, as mudanças de um lado vão para o outro.",
             )
           : null}
         {profiles.some(eBackup)
@@ -783,7 +783,7 @@ function SelectiveSyncModal({
           onClick={() => setSubPath("")}
           className={segments.length === 0 ? "current" : undefined}
         >
-          {profile.remotePath || t("Raiz da pasta")}
+          {profile.remotePath || t("Início da pasta")}
         </button>
         {segments.map((segment, index) => {
           const target = segments.slice(0, index + 1).join("/");

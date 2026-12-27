@@ -340,7 +340,7 @@ describe("erros do backup em palavras", () => {
   it.each([
     "Links fora do backup",
     "Confira o seu backup",
-    "Motor anterior ainda aberto",
+    "Cópia anterior ainda em andamento",
     "Backup incompleto",
   ])("a atividade traduz o título gravado: %s", (titulo) => {
     expect(traduzir(EN, titulo)).not.toBe(titulo);

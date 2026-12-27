@@ -60,7 +60,7 @@ export function AbaContas({
   const rotuloOauth = {
     usuario: "seu projeto",
     brisasync: "projeto do BrisaSync",
-    rclone: "projeto do rclone",
+    rclone: "projeto compartilhado",
   }[fonteOauth]; // chave em português; traduzida em `t(rotuloOauth)`
   const driveConectado = accounts.some((account) => account.provider === "drive");
 
@@ -95,7 +95,7 @@ export function AbaContas({
       fonte === "brisasync"
         ? t("Credenciais apagadas. O Google Drive volta a usar o projeto do BrisaSync.")
         : fonte === "rclone"
-          ? t("Credenciais apagadas. O Google Drive volta a usar o projeto do rclone.")
+          ? t("Credenciais apagadas. O Google Drive volta a usar o projeto compartilhado.")
           : t("Credenciais apagadas."),
       "ok",
     );
@@ -183,7 +183,7 @@ export function AbaContas({
                       <span
                         className="badge muted"
                         title={t(
-                          "Autorizada no projeto OAuth compartilhado do rclone, de uma versão antiga: conecte a conta de novo com um projeto seu para ter uma cota própria.",
+                          "Autorizada no projeto compartilhado antigo: conecte a conta de novo com um projeto seu para ter uma cota própria.",
                         )}
                       >
                         {t("projeto antigo · reconectar")}
@@ -210,24 +210,12 @@ export function AbaContas({
         <div className="card-body" style={{ paddingTop: 8 }}>
           <div className="row">
             <div className="row-text">
-              <div className="row-title">rclone</div>
-              <div className="row-desc mono">{engine?.binary ?? t("não encontrado")}</div>
+              <div className="row-title">{t("Versão")}</div>
             </div>
             <div className="row-control">
               <span className={`badge ${engine?.available ? "ok" : "danger"}`}>
                 {engine?.version ?? t("indisponível")}
               </span>
-            </div>
-          </div>
-          <div className="row">
-            <div className="row-text">
-              <div className="row-title">{t("Modo bisync")}</div>
-              <div className="row-desc">
-                {t("Duas vias, com ressincronização automática ao mudar caminhos. As pastas de backup só copiam.")}
-              </div>
-            </div>
-            <div className="row-control">
-              <span className="badge muted">{t("ativo")}</span>
             </div>
           </div>
           {!isDesktop ? (
@@ -239,7 +227,7 @@ export function AbaContas({
           {engine && !engine.available ? (
             <div className="banner danger" style={{ marginTop: 8 }}>
               <Icon name="alert" size={16} />
-              {t("Instale o rclone ou defina BRISASYNC_RCLONE.")}
+              {t("Falta uma parte do BrisaSync, e sem ela nada sincroniza. Reinstale o aplicativo.")}
             </div>
           ) : null}
         </div>
@@ -264,26 +252,26 @@ export function AbaContas({
               </div>
               <p className="muted" style={{ fontSize: "var(--fs-md)" }}>
                 {t(
-                  "O Google cobra a cota de requisições por minuto no projeto OAuth usado na autorização. O projeto compartilhado do rclone é usado por todos os usuários dele e vive estourado — daí a sincronização arrastar mesmo com banda sobrando.",
+                  "O Google cobra a cota de requisições por minuto no projeto OAuth usado na autorização. O projeto compartilhado é usado por muita gente e vive estourado — daí a sincronização arrastar mesmo com banda sobrando.",
                 )}
               </p>
               <div className="row" style={{ padding: "10px 0", borderBottom: "none" }}>
                 <div className="row-text">
                   <div className="row-title">{t("Projeto em uso")}</div>
                   <div className="row-desc mono" style={{ fontSize: "var(--fs-sm)", wordBreak: "break-all" }}>
-                    {oauth?.clientId ?? t("sem client_id (projeto compartilhado do rclone)")}
+                    {oauth?.clientId ?? t("sem client_id (projeto compartilhado)")}
                   </div>
                 </div>
               </div>
               <p className="muted" style={{ fontSize: "var(--fs-md)" }}>
                 {fonteOauth === "brisasync"
                   ? t(
-                      "Este build já usa o projeto OAuth do próprio BrisaSync: a cota é do aplicativo e não a do rclone. Preencha os campos abaixo só se quiser usar um projeto seu.",
+                      "Esta versão já usa o projeto OAuth do próprio BrisaSync: a cota é a do aplicativo. Preencha os campos abaixo só se quiser usar um projeto seu.",
                     )
                   : fonteOauth === "usuario"
                     ? t("As contas Google deste computador usam o projeto que você colou abaixo.")
                     : t(
-                        "Sem projeto próprio, a cota é a do projeto compartilhado do rclone. Crie o seu para a fila ser só sua.",
+                        "Sem projeto próprio, a cota é a do projeto compartilhado. Crie o seu para a fila ser só sua.",
                       )}
               </p>
               <p className="muted" style={{ fontSize: "var(--fs-md)", marginTop: 8 }}>
@@ -297,7 +285,7 @@ export function AbaContas({
                   <Icon name="info" size={16} />
                   {credenciaisProprias
                     ? t(
-                        "As contas Google já conectadas continuam no projeto do rclone: remova as pastas que usam a conta, remova a conta em Visão geral → Contas e conecte de novo. O navegador pede a autorização uma vez.",
+                        "As contas Google já conectadas continuam no projeto com que foram autorizadas: remova as pastas que usam a conta, remova a conta em Visão geral → Contas e conecte de novo. O navegador pede a autorização uma vez.",
                       )
                     : t(
                         "Contas conectadas antes desta mudança só passam a usar as credenciais novas depois de removidas e conectadas de novo.",
@@ -309,7 +297,7 @@ export function AbaContas({
                 {t("Fica salvo em")}{" "}
                 <span className="mono">settings.json</span>
                 {t(
-                  ", neste computador, do mesmo jeito que o rclone guarda os tokens. Projeto no modo Testing do Google expira a autorização em 7 dias; publicar o app evita reautorizar toda semana.",
+                  ", neste computador. Projeto no modo Testing do Google expira a autorização em 7 dias; publicar o app evita reautorizar toda semana.",
                 )}
               </p>
             </div>

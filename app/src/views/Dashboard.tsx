@@ -585,7 +585,7 @@ export function Dashboard({
         >
           <p style={{ fontSize: "var(--fs-md)", color: "var(--text-soft)" }}>
             {t(
-              "O BrisaSync apaga as credenciais desta conta do rclone neste computador. Nada é apagado na nuvem nem no disco.",
+              "O BrisaSync apaga o acesso a esta conta neste computador. Nenhum arquivo é apagado, nem na nuvem nem no disco.",
             )}
           </p>
           {profiles.some((profile) => profile.account === removendo.name) ? (
@@ -603,7 +603,7 @@ export function Dashboard({
           )}
           <p style={{ fontSize: "var(--fs-md)", color: "var(--warn-ink)", marginTop: 10 }}>
             {t(
-              "Esta conexão fica na configuração do rclone deste computador e é compartilhada com ele: programas, scripts ou montagens que usem “{nome}” também deixam de funcionar.",
+              "Outros programas deste computador que usam a conexão “{nome}” também deixam de funcionar.",
               { nome: removendo.name },
             )}
           </p>

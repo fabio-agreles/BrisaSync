@@ -233,7 +233,7 @@ describe("painel da cópia", () => {
       "2 já existiam, com o mesmo tamanho.",
       /1 já existia com outro conteúdo e ficou como estava/,
       /1 já existia e não dá para saber se é igual/,
-      /1 não foi copiado porque o lugar foi ocupado/,
+      /1 não foi copiado porque apareceu um arquivo com o mesmo nome/,
       /2 não foram copiados/,
       /1 está diferente da origem/,
       /1 confere pelo tamanho/,

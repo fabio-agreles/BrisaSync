@@ -340,7 +340,7 @@ export function AbaSincronizacao({
                 <option value={100}>{t("100 arquivos")}</option>
                 <option value={500}>{t("500 arquivos")}</option>
                 <option value={1000}>{t("1000 arquivos")}</option>
-                <option value={0}>{t("Só pela metade")}</option>
+                <option value={0}>{t("Só se passar da metade")}</option>
               </select>
             </div>
           </div>

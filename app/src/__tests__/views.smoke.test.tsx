@@ -446,12 +446,12 @@ describe("Dashboard: menu 'Pausar por…'", () => {
 });
 
 describe("Dashboard: remover conta", () => {
-  it("avisa que a conexão também está no rclone.conf compartilhado", () => {
+  it("avisa que outros programas podem usar a mesma conexão", () => {
     montarDashboard({ profiles: [] });
     fireEvent.click(screen.getByRole("button", { name: "Remover a conta pessoal" }));
     expect(
       screen.getByText(
-        "Esta conexão fica na configuração do rclone deste computador e é compartilhada com ele: programas, scripts ou montagens que usem “pessoal” também deixam de funcionar.",
+        "Outros programas deste computador que usam a conexão “pessoal” também deixam de funcionar.",
       ),
     ).toBeInTheDocument();
   });

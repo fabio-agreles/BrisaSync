@@ -91,7 +91,7 @@ export function AbaGeral({
           <div className="row">
             <div className="row-text">
               <div className="row-title">{t("Notificações")}</div>
-              <div className="row-desc">{t("Avisar sobre conflitos e falhas.")}</div>
+              <div className="row-desc">{t("Avisar sobre conflitos, falhas e nuvem quase cheia.")}</div>
             </div>
             <div className="row-control">
               <button

@@ -217,7 +217,7 @@ export function LixeiraDaNuvem({
       </h3>
       <p style={{ margin: "4px 0 10px", fontSize: "var(--fs-md)", color: "var(--muted)" }}>
         {t(
-          "Na nuvem, o que a sincronização apaga ou substitui fica 30 dias na pasta .brisasync-lixeira de cada conta e ocupa espaço da sua cota.",
+          "Na nuvem, o que a sincronização ou o backup apaga ou substitui fica guardado por 30 dias e ocupa espaço da conta, na pasta .brisasync-lixeira.",
         )}
       </p>
       <span className="sr-only" role="status" aria-live="polite">
@@ -298,7 +298,7 @@ export function LixeiraDaNuvem({
         >
           {emConfirmacao ? (
             <p style={{ fontSize: "var(--fs-md)", color: "var(--text-soft)" }}>
-              {t("Saem da .brisasync-lixeira desta conta: {quanto}.", { quanto: quantoOcupa(t, emConfirmacao) })}
+              {t("Saem da lixeira na nuvem desta conta, com as versões anteriores guardadas nela: {quanto}.", { quanto: quantoOcupa(t, emConfirmacao) })}
             </p>
           ) : null}
           <p style={{ fontSize: "var(--fs-md)", color: "var(--text-soft)" }}>{t(avisoDoProvedor(confirmar.provider))}</p>

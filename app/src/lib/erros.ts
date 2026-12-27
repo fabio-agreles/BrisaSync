@@ -58,7 +58,7 @@ const CAUSAS: Record<IdCausa, Omit<CausaDoErro, "id">> = {
   },
   onedrive_protegido: {
     titulo: "Pasta protegida pelo OneDrive",
-    acao: "Exclua essa pasta na sincronização seletiva ou sincronize uma subpasta específica.",
+    acao: "Desmarque essa pasta em Escolher subpastas ou sincronize uma subpasta específica.",
     pedeResync: false,
   },
   onedrive_drive: {
@@ -73,7 +73,7 @@ const CAUSAS: Record<IdCausa, Omit<CausaDoErro, "id">> = {
     pedeResync: false,
   },
   motor_parou: {
-    titulo: "O motor parou no meio da sincronização",
+    titulo: "A sincronização parou no meio",
     acao: "Tente de novo. Se repetir, reinicie o BrisaSync.",
     pedeResync: false,
   },

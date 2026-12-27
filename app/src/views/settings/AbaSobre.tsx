@@ -217,7 +217,7 @@ export function AbaSobre({
               <div className="row-title">{t("Privacidade")}</div>
               <div className="row-desc">
                 {t(
-                  "Credenciais ficam na configuração local do rclone. O BrisaSync não envia dados para servidores próprios.",
+                  "Os acessos das contas ficam só neste computador. O BrisaSync não envia dados para servidores próprios.",
                 )}
               </div>
             </div>

@@ -88,6 +88,7 @@ export function CopiarParaNuvemModal({
 
       <PastaNaNuvem
         id="copia-pasta"
+        destino
         rotulo={t("Pasta de destino")}
         conta={destino}
         valor={caminho}

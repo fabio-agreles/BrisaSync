@@ -162,7 +162,7 @@ async fn esperar_codigo(ouvinte: TcpListener, estado: &str) -> AppResult<String>
                     Retorno::Recusa(erro, _) if erro == "access_denied" => {
                         return Err(falha(
                             "a autorização foi cancelada no navegador — nada foi alterado.",
-                            "the authorization was cancelled in the browser — nothing was changed.",
+                            "the authorization was canceled in the browser — nothing was changed.",
                         ))
                     }
                     Retorno::Recusa(erro, _) => {
@@ -195,7 +195,7 @@ async fn esperar_codigo(ouvinte: TcpListener, estado: &str) -> AppResult<String>
                 if cancelada() {
                     return Err(falha(
                         "a autorização foi cancelada — nada foi alterado.",
-                        "the authorization was cancelled — nothing was changed.",
+                        "the authorization was canceled — nothing was changed.",
                     ));
                 }
             }
@@ -1107,7 +1107,7 @@ mod testes {
     fn pagina_de_erro_nao_mostra_marca_de_outro_programa() {
         let _trava = TRAVA.lock().unwrap_or_else(|erro| erro.into_inner());
         crate::idioma::definir("pt");
-        let pagina = pagina_de_erro("Autorização cancelada", "Authorization cancelled");
+        let pagina = pagina_de_erro("Autorização cancelada", "Authorization canceled");
         assert!(pagina.contains("Autorização cancelada"));
         assert!(!pagina.contains("rclone"));
     }

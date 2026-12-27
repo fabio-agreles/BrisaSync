@@ -291,9 +291,10 @@ impl Rclone {
 
     pub async fn binary(&self) -> AppResult<PathBuf> {
         Self::find_binary().ok_or_else(|| {
-            AppError::new(
-                crate::idioma::texto("rclone não encontrado. Instale o rclone ou defina BRISASYNC_RCLONE com o caminho do executável.", "rclone not found. Install rclone or set BRISASYNC_RCLONE to the executable's path."),
-            )
+            AppError::new(crate::idioma::texto(
+                "falta uma parte do BrisaSync, e sem ela nada sincroniza. Reinstale o aplicativo.",
+                "part of BrisaSync is missing, and nothing syncs without it. Reinstall the app.",
+            ))
         })
     }
 
@@ -480,8 +481,8 @@ impl Rclone {
         let mut command = comando_do_daemon(&binary, &usuario, &senha, &proxy);
         let mut child = command.spawn().map_err(|error| {
             AppError::new(crate::idioma::escolhe(
-                format!("não foi possível iniciar o rclone: {error}"),
-                format!("could not start rclone: {error}"),
+                format!("não foi possível iniciar o motor de sincronização: {error}"),
+                format!("could not start the sync engine: {error}"),
             ))
         })?;
 
@@ -508,12 +509,12 @@ impl Rclone {
                 Ok(Err(_)) => {
                     let erro = match child.try_wait() {
                         Ok(Some(status)) => AppError::new(crate::idioma::escolhe(format!(
-                            "o rclone encerrou durante a inicialização ({status})"
+                            "o motor de sincronização fechou ao iniciar ({status})"
                         ), format!(
-                            "rclone exited during startup ({status})"
+                            "the sync engine exited during startup ({status})"
                         ))),
                         _ => AppError::new(
-                            crate::idioma::texto("o motor de sincronização não informou a porta. Verifique a instalação do rclone.", "the sync engine did not report its port. Check the rclone installation."),
+                            crate::idioma::texto("o motor de sincronização não informou a porta. Reinicie o BrisaSync; se continuar, reinstale-o.", "the sync engine did not report its port. Restart BrisaSync; if it continues, reinstall it."),
                         ),
                     };
                     let _ = child.start_kill();
@@ -522,8 +523,8 @@ impl Rclone {
                 Err(_) => {
                     let _ = child.start_kill();
                     return Err(AppError::new(crate::idioma::texto(
-                        "o motor de sincronização não respondeu. Verifique a instalação do rclone.",
-                        "the sync engine did not respond. Check the rclone installation.",
+                        "o motor de sincronização não respondeu. Reinicie o BrisaSync; se continuar, reinstale-o.",
+                        "the sync engine did not respond. Restart BrisaSync; if it continues, reinstall it.",
                     )));
                 }
             };
@@ -544,8 +545,8 @@ impl Rclone {
                 // outro serviço que atenda na porta não conta como pronto.
                 if let Ok(Some(status)) = child.try_wait() {
                     return Err(AppError::new(crate::idioma::escolhe(
-                        format!("o rclone encerrou durante a inicialização ({status})"),
-                        format!("rclone exited during startup ({status})"),
+                        format!("o motor de sincronização fechou ao iniciar ({status})"),
+                        format!("the sync engine exited during startup ({status})"),
                     )));
                 }
                 if resposta.is_ok_and(|versao| resposta_de_versao_valida(&versao)) {
@@ -558,8 +559,8 @@ impl Rclone {
             if !ready {
                 let _ = child.start_kill();
                 return Err(AppError::new(crate::idioma::texto(
-                    "o motor de sincronização não respondeu. Verifique a instalação do rclone.",
-                    "the sync engine did not respond. Check the rclone installation.",
+                    "o motor de sincronização não respondeu. Reinicie o BrisaSync; se continuar, reinstale-o.",
+                    "the sync engine did not respond. Restart BrisaSync; if it continues, reinstall it.",
                 )));
             }
             Ok(port)

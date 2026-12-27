@@ -76,7 +76,7 @@ pub(crate) const PREVIA_CANCELADA: &str = "previa_cancelada";
 pub(super) fn erro_previa_cancelada() -> AppError {
     AppError::com_codigo(
         PREVIA_CANCELADA,
-        crate::idioma::texto("a prévia foi cancelada", "the preview was cancelled"),
+        crate::idioma::texto("a prévia foi cancelada", "the preview was canceled"),
     )
 }
 

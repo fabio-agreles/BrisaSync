@@ -102,7 +102,7 @@ describe("importar configurações", () => {
     expect(dialogo).toHaveTextContent("Tema: Claro → Escuro");
     expect(dialogo).toHaveTextContent("Limite de envio: sem limite → 5M");
     expect(dialogo).toHaveTextContent("Sincronizar sozinho: ligado → desligado");
-    expect(dialogo).toHaveTextContent("Limite de exclusões de uma vez: 500 arquivos → Só pela metade");
+    expect(dialogo).toHaveTextContent("Limite de exclusões de uma vez: 500 arquivos → Só se passar da metade");
     expect(dialogo).toHaveTextContent(
       "Início do horário para sincronizar sozinho: desligado → 22:00",
     );

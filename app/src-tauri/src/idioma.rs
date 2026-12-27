@@ -222,4 +222,45 @@ mod guarda_mensagens {
             achados.join("\n")
         );
     }
+
+    /// O que a pessoa lê não cita o motor pelo nome (o diagnóstico cita, e não passa
+    /// por aqui) e usa a grafia dos Estados Unidos.
+    #[test]
+    fn frases_sem_nome_do_motor_e_no_ingles_dos_eua() {
+        let raiz = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut arquivos = Vec::new();
+        fontes(&raiz, &mut arquivos);
+        let mut achados = Vec::new();
+        for arquivo in arquivos {
+            let texto = std::fs::read_to_string(&arquivo).unwrap();
+            let codigo = sem_testes(&texto);
+            for padrao in ["idioma::texto(", "idioma::escolhe("] {
+                for (pos, _) in codigo.match_indices(padrao) {
+                    let chamada = argumentos(&codigo[pos + padrao.len()..]);
+                    let proibidos = ["rclone", "RCLONE", "bisync", "ancelled", "ancelling"];
+                    if proibidos.iter().any(|termo| chamada.contains(termo)) {
+                        achados.push(format!("{}: {chamada}", arquivo.display()));
+                    }
+                }
+            }
+        }
+        assert!(achados.is_empty(), "{}", achados.join("\n"));
+    }
+
+    /// Os argumentos de uma chamada, até o parêntese que a fecha.
+    fn argumentos(s: &str) -> &str {
+        let (mut nivel, mut em_texto, mut escapado) = (0, false, false);
+        for (i, c) in s.char_indices() {
+            match c {
+                _ if escapado => escapado = false,
+                '\\' => escapado = true,
+                '"' => em_texto = !em_texto,
+                '(' if !em_texto => nivel += 1,
+                ')' if !em_texto && nivel == 0 => return &s[..i],
+                ')' if !em_texto => nivel -= 1,
+                _ => {}
+            }
+        }
+        s
+    }
 }

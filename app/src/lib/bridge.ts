@@ -316,9 +316,11 @@ export function subscribe(
 }
 
 export function errorMessage(error: unknown): string {
-  if (typeof error === "string") return error;
+  // `rclone operations/list: …`: a chamada do motor não diz nada a quem lê.
+  const semChamada = (texto: string) => texto.replace(/^rclone [a-z-]+\/[a-z-]+: /, "");
+  if (typeof error === "string") return semChamada(error);
   if (error && typeof error === "object" && "message" in error) {
-    return String((error as { message: unknown }).message);
+    return semChamada(String((error as { message: unknown }).message));
   }
   return t("Algo deu errado.");
 }

@@ -29,11 +29,11 @@ describe("Sidebar: o motor só aparece quando há problema", () => {
     const { container } = montar({ available: true, version: "v1.70.0", binary: "/x", accounts: 1 });
     expect(container.textContent).not.toMatch(/rclone/i);
     expect(screen.queryByText("v1.70.0")).toBeNull();
-    expect(screen.queryByText("Motor indisponível")).toBeNull();
+    expect(screen.queryByText("Falta uma parte do BrisaSync")).toBeNull();
   });
 
   it("sem o motor avisa, com status acessível", () => {
     montar({ available: false, version: null, binary: null, accounts: 0 });
-    expect(screen.getByText("Motor indisponível").closest("[role=status]")).not.toBeNull();
+    expect(screen.getByText("Falta uma parte do BrisaSync").closest("[role=status]")).not.toBeNull();
   });
 });
