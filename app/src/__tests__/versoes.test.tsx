@@ -95,15 +95,15 @@ describe("Trash: várias versões do mesmo arquivo", () => {
     ]);
   });
 
-  it("uma linha por arquivo; as outras versões abrem e também se restauram", async () => {
+  it("sem a pasta no app, as outras versões abrem na lista e também se restauram", async () => {
     vi.spyOn(api, "listTrash").mockResolvedValue(lista);
     const restaurar = vi.spyOn(api, "restoreTrashItem").mockResolvedValue("/tmp/a.txt");
     const contar = vi.fn();
-    render(<Trash notify={vi.fn()} onCountChange={contar} profiles={[pasta("p", "g", "Docs")]} />);
+    render(<Trash notify={vi.fn()} onCountChange={contar} profiles={[]} />);
 
     const abrir = await screen.findByRole("button", { name: "3 versões guardadas de a.txt" });
-    // A contagem continua sendo de tudo o que o Esvaziar apaga.
-    expect(contar).toHaveBeenCalledWith(6);
+    // A contagem é a de linhas da lista.
+    expect(contar).toHaveBeenCalledWith(4);
     expect(screen.getAllByRole("button", { name: "Restaurar a.txt" })).toHaveLength(3);
     expect(abrir).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(abrir);

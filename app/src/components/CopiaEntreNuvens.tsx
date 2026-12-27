@@ -137,6 +137,7 @@ function tituloDoFim(r: ResultadoDaCopia, t: Tr): string {
   if (r.erro) return t("A cópia parou antes do fim");
   if (r.cancelada) return t("Cópia cancelada");
   if (r.falhas > 0) return t("Cópia concluída com falhas");
+  if (r.conferencia && r.conferencia.divergem > 0) return t("Cópia concluída com diferenças");
   return t("Cópia concluída");
 }
 
@@ -213,8 +214,8 @@ function Resultado({ r, t }: { r: ResultadoDaCopia; t: Tr }) {
           tipo="erro"
           texto={conta(
             c.divergem,
-            "Na conferência, 1 está diferente da origem.",
-            "Na conferência, {n} estão diferentes da origem.",
+            "Na conferência, 1 está diferente da origem ou falta no destino.",
+            "Na conferência, {n} estão diferentes da origem ou faltam no destino.",
           )}
           nomes={lista(c.nomes, c.divergem, t)}
         />

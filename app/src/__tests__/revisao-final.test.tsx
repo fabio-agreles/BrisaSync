@@ -223,3 +223,21 @@ describe("interruptor da pasta", () => {
     expect(screen.getByRole("switch", { name: "Pasta Fotos ativa" })).not.toBeChecked();
   });
 });
+
+describe("erro gravado em outro idioma", () => {
+  const erro = {
+    lastErrorCode: "arquivo_falhou",
+    lastError: "“Outlook/caixa.pst” não foi copiado: está aberto em outro programa. Feche-o e tente de novo.",
+  };
+  it("mostra a mensagem inteira no mesmo idioma e o conselho traduzido no outro", () => {
+    montarPastas({ ...pasta, ...erro });
+    expect(screen.getByText(/Feche-o e tente de novo/)).toBeInTheDocument();
+    cleanup();
+    definirIdioma("en");
+    montarPastas({ ...pasta, ...erro });
+    expect(screen.queryByText(/Feche-o e tente de novo/)).toBeNull();
+    expect(screen.getByText("Check the file and try again.")).toBeInTheDocument();
+    // O nome do arquivo continua à mão, na dica.
+    expect(screen.getByText("File not copied").closest("button")!.title).toContain("caixa.pst");
+  });
+});

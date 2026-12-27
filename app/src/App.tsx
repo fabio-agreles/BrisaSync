@@ -20,6 +20,7 @@ import { useVolume } from "./hooks/useVolume";
 import { api, errorMessage, isDesktop, subscribe } from "./lib/bridge";
 import { definirIdioma, t as tr, useIdioma } from "./lib/i18n";
 import { eBackup } from "./lib/modoDaPasta";
+import { arquivosNaLixeira } from "./lib/versoes";
 import type { Account, MudancaNosAjustes, Settings, Snapshot, UpdateInfo, ViewId } from "./lib/types";
 import { Activity } from "./views/Activity";
 import { Conflicts } from "./views/Conflicts";
@@ -208,7 +209,7 @@ export default function App() {
   const lerLixeira = useCallback(() => {
     void api
       .listTrash()
-      .then((lista) => setTrashCount(lista.length))
+      .then((lista) => setTrashCount(arquivosNaLixeira(lista)))
       .catch(() => undefined);
   }, []);
   const updateSettings = useCallback(

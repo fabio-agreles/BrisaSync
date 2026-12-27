@@ -1476,6 +1476,7 @@ const EN: Record<string, string> = {
   "Cópia cancelada": "Copy cancelled",
   "Cópia concluída": "Copy finished",
   "Cópia concluída com falhas": "Copy finished with failures",
+  "Cópia concluída com diferenças": "Copy finished with differences",
   "Cópia entre nuvens": "Copy between clouds",
   "Copiando “{nome}”": "Copying “{nome}”",
   "Copiar “{nome}” para outra nuvem": "Copy “{nome}” to another cloud",
@@ -1522,8 +1523,10 @@ const EN: Record<string, string> = {
     "{n} were not copied because their places were taken during the copy.",
   "1 não foi copiado.": "1 was not copied.",
   "{n} não foram copiados.": "{n} were not copied.",
-  "Na conferência, 1 está diferente da origem.": "In the check, 1 differs from the source.",
-  "Na conferência, {n} estão diferentes da origem.": "In the check, {n} differ from the source.",
+  "Na conferência, 1 está diferente da origem ou falta no destino.":
+    "In the check, 1 differs from the source or is missing at the destination.",
+  "Na conferência, {n} estão diferentes da origem ou faltam no destino.":
+    "In the check, {n} differ from the source or are missing at the destination.",
   "Na conferência, 1 confere pelo tamanho. Estas nuvens não permitem comparar o conteúdo.":
     "In the check, 1 matches by size. These clouds do not allow comparing the content.",
   "Na conferência, {n} conferem pelo tamanho. Estas nuvens não permitem comparar o conteúdo.":

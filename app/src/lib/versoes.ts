@@ -43,3 +43,8 @@ export function agruparPorCaminho(itens: TrashItem[]): TrashItem[][] {
   }
   return [...grupos.values()];
 }
+
+/// Quantos arquivos a Lixeira mostra: as versões de um mesmo arquivo são uma linha só.
+export function arquivosNaLixeira(itens: TrashItem[]): number {
+  return agruparPorCaminho(itens).length;
+}

@@ -225,7 +225,8 @@ export function Icon({
       viewBox="0 0 24 24"
       fill={filled ? "currentColor" : "none"}
       stroke={filled ? "none" : "currentColor"}
-      strokeWidth={1.7}
+      // Os três pontos são só a espessura do traço: finos, quase não se veem.
+      strokeWidth={name === "more" ? 3.4 : 1.7}
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"

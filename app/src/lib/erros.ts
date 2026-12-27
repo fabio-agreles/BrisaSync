@@ -7,7 +7,7 @@
 /// escrevia (PT e EN). O texto bruto continua no tooltip.
 
 import { errorCode, errorMessage } from "./bridge";
-import { t } from "./i18n";
+import { idiomaAtual, t } from "./i18n";
 import { eDoisSentidos } from "./modoDaPasta";
 import type { Profile } from "./types";
 
@@ -234,13 +234,24 @@ export function causaDoErro(texto: string, codigo?: string | null): CausaDoErro 
   return regra ? montar(regra.id) : null;
 }
 
+/// O que toda mensagem mostrada inteira (`mensagemInteira`) tem em cada idioma.
+const NO_IDIOMA = {
+  pt: /não foi copiado|parte da origem|há uma pasta chamada/,
+  en: /was not copied|part of the source|there is a folder named/,
+};
+
 /// A causa do erro gravado na pasta. Num backup, o texto pode trazer um nome de
 /// arquivo que imita um erro do outro motor: ressincronizar e trava não valem.
 export function causaDaPasta(profile: Profile): CausaDoErro | null {
   if (!profile.lastError) return null;
   const causa = causaDoErro(profile.lastError, profile.lastErrorCode);
   const doOutroMotor = causa?.id === "ressincronizar" || causa?.id === "trava";
-  return doOutroMotor && !eDoisSentidos(profile) ? null : causa;
+  if (doOutroMotor && !eDoisSentidos(profile)) return null;
+  // O texto foi gravado no idioma de quando o erro aconteceu. Se ele mudou, vale o
+  // conselho traduzido; o texto original segue na dica.
+  return causa?.mensagemInteira && !NO_IDIOMA[idiomaAtual()].test(profile.lastError)
+    ? { ...causa, mensagemInteira: false }
+    : causa;
 }
 
 /// O que muda no conselho quando o erro é de uma cópia entre nuvens: ela não tenta de

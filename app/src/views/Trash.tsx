@@ -8,7 +8,7 @@ import { formatBytes, fullDateTime, relativeTime } from "../lib/format";
 import { useT } from "../lib/i18n";
 import type { Account, Profile, TrashItem } from "../lib/types";
 import { modoDaPasta } from "../lib/modoDaPasta";
-import { agruparPorCaminho } from "../lib/versoes";
+import { agruparPorCaminho, arquivosNaLixeira } from "../lib/versoes";
 import { LixeiraDaNuvem } from "./LixeiraDaNuvem";
 
 /// Passados 7 dias o tempo relativo já é uma data: não repete.
@@ -58,7 +58,7 @@ export function Trash({
       const lista = await api.listTrash();
       setTrash(lista);
       setErro(null);
-      onCountChange(lista.length);
+      onCountChange(arquivosNaLixeira(lista));
     } catch (cause) {
       setErro(errorMessage(cause));
     } finally {

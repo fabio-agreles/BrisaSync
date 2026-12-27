@@ -57,6 +57,9 @@ function razao(a: RGBA, b: RGBA): number {
   return (alto + 0.05) / (baixo + 0.05);
 }
 
+/** A variável de cor do fundo de um seletor. */
+const corDe = (seletor: string) => bloco(seletor).match(/background: var\(--([a-z0-9-]+)\)/)![1];
+
 const claro = variaveis(":root");
 const escuro = { ...claro, ...variaveis(':root[data-theme="dark"]') };
 const BRANCO: RGBA = [255, 255, 255, 1];
@@ -84,6 +87,8 @@ describe.each([
     ["item ativo da navegação", t("accent-ink"), sobre(t("accent-soft"), superficie)],
     ["botão primário (início do degradê)", BRANCO, t("cta-from")],
     ["botão primário (fim do degradê)", BRANCO, t("cta-to")],
+    ["contador no item ativo da navegação", t("accent-ink"), cor(v[corDe(".nav-item.active .nav-count")])],
+    ["número do passo atual do assistente", BRANCO, cor(v[corDe(".drive-etapas li.atual button")])],
     ["número do passo concluído (onboarding)", BRANCO, t("ok-solid")],
   ];
 

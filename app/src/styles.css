@@ -275,7 +275,7 @@ a {
 }
 
 .nav-item.active .nav-count {
-  background: rgba(79, 109, 245, 0.16);
+  background: var(--surface);
   color: var(--accent-ink);
 }
 
@@ -1354,13 +1354,6 @@ a {
 .row-actions {
   display: inline-flex;
   gap: 2px;
-  opacity: 0;
-  transition: opacity var(--dur-base) var(--ease-out);
-}
-
-.file-row:hover .row-actions,
-.file-row:focus-within .row-actions {
-  opacity: 1;
 }
 
 .tiny-btn {
@@ -2693,6 +2686,11 @@ a {
   overflow-y: auto;
 }
 
+/* O corpo rola: um botão solto nele não encolhe para caber. */
+.modal-body > .btn {
+  flex: none;
+}
+
 .modal-head,
 .modal-foot {
   flex: none;
@@ -3468,8 +3466,8 @@ a {
 }
 
 .drive-etapas li.atual button {
-  border-color: var(--accent);
-  background: var(--accent);
+  border-color: var(--cta-from);
+  background: var(--cta-from);
   color: #fff;
 }
 

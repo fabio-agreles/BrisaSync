@@ -370,7 +370,7 @@ describe("App: atalhos e sincronizar tudo", () => {
 
   it("barra lateral mostra a contagem da lixeira e some com zero", async () => {
     const item = { id: "t1", name: "a.txt", relativePath: "x", size: 1, deletedAt: Date.now() };
-    api.listTrash.mockResolvedValue([item, { ...item, id: "t2" }]);
+    api.listTrash.mockResolvedValue([item, { ...item, id: "t2" }, { ...item, id: "t3", relativePath: "y" }]);
     api.emptyTrash = vi.fn().mockResolvedValue(undefined);
     await abrir();
     const botao = screen.getByTitle("Lixeira (Alt+6)");
