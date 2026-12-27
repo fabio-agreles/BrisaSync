@@ -2865,7 +2865,18 @@ pub(super) async fn pasta_das_listas(state: &AppState) -> Option<PathBuf> {
         .call("config/paths", json!({}), Duration::from_secs(15))
         .await
         .ok()?;
-    Some(Path::new(caminhos.get("cache")?.as_str()?).join("bisync"))
+    let dir = Path::new(caminhos.get("cache")?.as_str()?).join("bisync");
+    *state.listas_em.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir.clone());
+    Some(dir)
+}
+
+/// `pasta_das_listas` sem ligar o motor nem depender dele: a última que ele
+/// informou ou, se nenhuma nesta execução, a padrão do rclone.
+pub(super) fn pasta_das_listas_sem_o_motor(state: &AppState) -> Option<PathBuf> {
+    let vista = state.listas_em.lock().unwrap_or_else(|e| e.into_inner());
+    vista
+        .clone()
+        .or_else(|| cache_padrao().map(|cache| cache.join("bisync")))
 }
 
 /// Arquivos na lista atual do bisync para este par (`<sessão>.path1.lst`, no

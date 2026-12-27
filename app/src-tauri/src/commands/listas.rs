@@ -47,7 +47,7 @@ use std::{
     collections::HashSet,
     io::ErrorKind,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard},
+    sync::{atomic::Ordering, Mutex, MutexGuard},
     time::Duration,
 };
 
@@ -63,6 +63,12 @@ static TRAVA: Mutex<()> = Mutex::new(());
 
 fn trava() -> MutexGuard<'static, ()> {
     TRAVA.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Um disco que demora, para os testes: enquanto durar, ninguém mexe nas cópias.
+#[cfg(test)]
+pub(crate) fn prender_listas() -> MutexGuard<'static, ()> {
+    trava()
 }
 
 /// O que foi copiado e de que rodada.
@@ -499,6 +505,14 @@ async fn esquecer_na_pasta(state: &AppState, profile: &Profile, alvo: &Path) -> 
     sessoes.sort();
     sessoes.dedup();
     let dir = async {
+        // Sob a admissão: uma atualização não começa entre a conferência e a
+        // subida do motor. Com ela em curso, ele fica parado (ver
+        // `system::parar_tudo_para_atualizar`), e a pasta reservada garante que
+        // ninguém mexe nas listas.
+        let _admissao = state.admissao.lock().await;
+        if state.em_manutencao.load(Ordering::SeqCst) {
+            return pasta_das_listas_sem_o_motor(state).ok_or_else(erro_sem_pasta);
+        }
         state.rclone.ensure().await?;
         pasta_das_listas(state).await.ok_or_else(erro_sem_pasta)
     };

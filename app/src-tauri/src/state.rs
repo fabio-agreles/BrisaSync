@@ -106,6 +106,11 @@ pub struct AppState {
     /// pode ser desfeita nem trocada até a atualização falhar e devolver o
     /// estado anterior (`commands::system::PausaAnterior`).
     pub em_manutencao: AtomicBool,
+    /// Onde o motor disse que ficam as listas do bisync.
+    pub listas_em: std::sync::Mutex<Option<PathBuf>>,
+    /// Tarefas `(id, geração)` em conclusão: o disco está sendo gravado, fora da
+    /// trava de `jobs` (ver `concluir_job`).
+    concluindo: std::sync::Mutex<HashSet<(u64, u64)>>,
     /// Envios e downloads da aba Arquivos em andamento (não são tarefas do
     /// bisync, então a parada não os cancela). A atualização espera chegar a 0.
     pub transferencias: AtomicUsize,
@@ -443,6 +448,18 @@ impl RodadaPerdida {
     }
 }
 
+/// Uma tarefa em conclusão. Largada no meio, volta a poder ser concluída.
+struct EmConclusao<'a> {
+    state: &'a AppState,
+    tarefa: (u64, u64),
+}
+
+impl Drop for EmConclusao<'_> {
+    fn drop(&mut self) {
+        self.state.tarefas_em_conclusao().remove(&self.tarefa);
+    }
+}
+
 /// Como terminou o registro de uma tarefa (ver `AppState::concluir_job_detalhado`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Conclusao {
@@ -531,6 +548,8 @@ impl AppState {
             varredura_conflitos: Mutex::new(()),
             tamanho_em_curso: Mutex::new(None),
             em_manutencao: AtomicBool::new(false),
+            listas_em: Default::default(),
+            concluindo: Default::default(),
             transferencias: AtomicUsize::new(0),
             saindo: AtomicBool::new(false),
             admissao: Mutex::new(()),
@@ -808,8 +827,13 @@ impl AppState {
     /// Conclui a tarefa `(id, geração)` e diz se foi esta chamada que a
     /// concluiu (falso: já concluída, ou a id é de outra geração agora).
     pub async fn concluir_se_pendente(&self, job_id: u64, geracao: u64) -> bool {
-        match self.jobs.lock().await.get_mut(&job_id) {
-            Some(record) if !record.done && record.geracao == geracao => {
+        let mut jobs = self.jobs.lock().await;
+        match jobs.get_mut(&job_id) {
+            Some(record)
+                if !record.done
+                    && record.geracao == geracao
+                    && !self.em_conclusao(job_id, geracao) =>
+            {
                 record.done = true;
                 true
             }
@@ -850,27 +874,54 @@ impl AppState {
         escritas_locais: Option<Vec<String>>,
         informado: bool,
     ) -> Conclusao {
-        match self.jobs.lock().await.get_mut(&job_id) {
-            Some(record) if !record.done && record.geracao == geracao => {
+        let (pasta, alvo, _em_conclusao) = {
+            let mut jobs = self.jobs.lock().await;
+            let Some(record) = jobs.get_mut(&job_id).filter(|record| {
+                !record.done && record.geracao == geracao && !self.em_conclusao(job_id, geracao)
+            }) else {
+                return Conclusao::Nada;
+            };
+            // Terminou depois de um pedido de parada: o resultado é de uma
+            // rodada que o app já desistiu de aplicar.
+            let parada = record.parada_pedida;
+            if parada || !informado || record.modo.e_backup() {
                 record.done = true;
                 record.escritas_locais = escritas_locais;
-                // Terminou depois de um pedido de parada: o resultado é de uma
-                // rodada que o app já desistiu de aplicar.
-                if record.parada_pedida {
+                return if parada {
                     Conclusao::Descartada
                 } else {
-                    if informado && !record.modo.e_backup() {
-                        crate::commands::confirmar_listas(
-                            &self.dir,
-                            &record.profile_id,
-                            &record.alvo,
-                        );
-                    }
                     Conclusao::Aplicar
-                }
+                };
             }
-            _ => Conclusao::Nada,
+            let tarefa = (job_id, geracao);
+            self.tarefas_em_conclusao().insert(tarefa);
+            let em_conclusao = EmConclusao {
+                state: self,
+                tarefa,
+            };
+            (record.profile_id.clone(), record.alvo.clone(), em_conclusao)
+        };
+        // Sem a trava: quem lê as tarefas (tela, pausa, outras pastas) não espera o
+        // disco. Esta segue pendente até o fim, e ninguém mais a conclui.
+        let dados = self.dir.clone();
+        let gravar = tokio::task::spawn_blocking(move || {
+            crate::commands::confirmar_listas(&dados, &pasta, &alvo);
+        });
+        let _ = gravar.await;
+        let mut jobs = self.jobs.lock().await;
+        if let Some(record) = jobs.get_mut(&job_id).filter(|r| r.geracao == geracao) {
+            record.done = true;
+            record.escritas_locais = escritas_locais;
         }
+        Conclusao::Aplicar
+    }
+
+    fn tarefas_em_conclusao(&self) -> std::sync::MutexGuard<'_, HashSet<(u64, u64)>> {
+        self.concluindo.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn em_conclusao(&self, job_id: u64, geracao: u64) -> bool {
+        self.tarefas_em_conclusao().contains(&(job_id, geracao))
     }
 
     /// Anota que o app pediu a parada da tarefa. Ela segue pendente até o
@@ -952,7 +1003,12 @@ impl AppState {
         self.condicoes.comecou(&record.profile_id);
         let mut jobs = self.jobs.lock().await;
         let orfao = match jobs.get(&job_id) {
-            Some(antigo) if !antigo.done && antigo.geracao != record.geracao => {
+            // Em conclusão, já tem quem lhe dê o desfecho.
+            Some(antigo)
+                if !antigo.done
+                    && antigo.geracao != record.geracao
+                    && !self.em_conclusao(job_id, antigo.geracao) =>
+            {
                 jobs.remove(&job_id)
             }
             _ => None,
@@ -1878,6 +1934,35 @@ mod tests {
         for thread in threads {
             thread.join().expect("thread");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// O disco da cópia das listas pode demorar: a tela, a pausa e as outras pastas
+    /// não esperam por ele, e a pasta só deixa de estar em andamento no fim.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    #[allow(clippy::await_holding_lock)] // é o que segura o disco
+    async fn concluir_job_nao_prende_as_tarefas_durante_o_disco() {
+        let dir = pasta_temporaria("concluir-disco");
+        let state = std::sync::Arc::new(AppState::load(dir.clone()));
+        let registro = crate::commands::registro_de_tarefa("a");
+        state.jobs.lock().await.insert(1, registro);
+        let disco = crate::commands::prender_listas();
+        let concluir = |state: std::sync::Arc<AppState>| {
+            tokio::spawn(async move { state.concluir_job(1, 0, None, true).await })
+        };
+        let primeira = concluir(state.clone());
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let prazo = std::time::Duration::from_secs(1);
+        let pendente = tokio::time::timeout(prazo, state.perfil_tem_job_pendente("a")).await;
+        let segunda = tokio::time::timeout(prazo, concluir(state.clone())).await;
+        let terceira = tokio::time::timeout(prazo, state.concluir_se_pendente(1, 0)).await;
+        drop(disco);
+        assert_eq!(primeira.await.unwrap(), Conclusao::Aplicar);
+        assert_eq!(pendente, Ok(true), "a próxima rodada começaria cedo demais");
+        assert_eq!(segunda.unwrap().unwrap(), Conclusao::Nada);
+        assert_eq!(terceira, Ok(false));
+        assert!(!state.perfil_tem_job_pendente("a").await);
+        assert_eq!(state.mark_job_done(1, 0).await, Conclusao::Nada);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

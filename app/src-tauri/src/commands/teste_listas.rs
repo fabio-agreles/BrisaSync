@@ -643,3 +643,50 @@ async fn previa_antes_de_restaurar_nao_apaga_o_restaurado() {
     assert!(!tem_copia(&p));
     p.encerrar().await;
 }
+
+/// Durante uma atualização o motor está parado para o arquivo dele ser trocado:
+/// restaurar não o religa, e o arquivo sai das listas do mesmo jeito.
+#[tokio::test]
+async fn restaurar_durante_a_atualizacao_nao_religa_o_motor() {
+    let conta = conta_com_nome_proprio;
+    let Some(p) = PastaDaFila::preparar_na_conta("manutencao", 20, conta).await else {
+        return;
+    };
+    let antigas = guardar_listas_do_par(&p).await;
+    fs::remove_file(p.nuvem.join("a1.txt")).unwrap();
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    assert!(!p.local.join("a1.txt").exists());
+    // Como depois de uma rodada que falhou: as listas de antes voltaram ao lugar.
+    for (caminho, bytes) in &antigas {
+        fs::write(caminho, bytes).unwrap();
+    }
+    p.state.em_manutencao.store(true, Ordering::SeqCst);
+    p.state.rclone.stop().await;
+    let lixeira = p.raiz.join("dados/lixeira");
+    let item = walk(&lixeira).pop().unwrap();
+    let id = item.strip_prefix(&lixeira).unwrap().to_string_lossy();
+    let destino = p.local.to_string_lossy().into_owned();
+    super::files::restaurar_item(&p.state, id.into_owned(), destino)
+        .await
+        .expect("restaurar");
+    assert!(!p.state.rclone.is_running().await, "religou o motor");
+
+    // A atualização falhou e o app seguiu.
+    p.state.em_manutencao.store(false, Ordering::SeqCst);
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    assert!(p.local.join("a1.txt").exists(), "apagou o restaurado");
+    assert!(p.nuvem.join("a1.txt").exists());
+    p.encerrar().await;
+}
+
+/// As listas em uso do par, com o conteúdo.
+async fn guardar_listas_do_par(p: &PastaDaFila) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let dir = super::pasta_das_listas(&p.state).await.unwrap();
+    let pasta = p.state.profiles.lock().await[0].clone();
+    super::nomes_possiveis_da_sessao(&pasta.remote(), &pasta.local_path)
+        .into_iter()
+        .flat_map(|sessao| ["path1", "path2"].map(|lado| format!("{sessao}.{lado}.lst")))
+        .map(|nome| dir.join(nome))
+        .filter_map(|caminho| Some((caminho.clone(), fs::read(caminho).ok()?)))
+        .collect()
+}

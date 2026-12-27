@@ -25,6 +25,8 @@ pub(crate) use devolucao::{devolver_em_segundo_plano, ha_devolucao_a_tentar};
 pub use entre_nuvens::*;
 pub(crate) use espera::{sem_caminhos, EM_ESPERA};
 pub use files::*;
+#[cfg(test)]
+pub(crate) use listas::prender_listas;
 pub(crate) use listas::{completar_guarda, confirmar_listas, descartar_guarda};
 pub use perfis::*;
 pub use portabilidade::*;
@@ -408,6 +410,8 @@ mod teste_backup;
 
 #[cfg(test)]
 mod teste_bisync;
+#[cfg(test)]
+pub(crate) use teste_bisync::registro_falso as registro_de_tarefa;
 
 #[cfg(test)]
 mod teste_condicoes;

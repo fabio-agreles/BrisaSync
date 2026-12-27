@@ -2263,7 +2263,7 @@ async fn cota_para_aviso_nao_religa_o_motor_parado() {
 }
 
 /// Registro de uma tarefa que não existe no daemon: ocupa a vez no teste.
-pub(super) fn registro_falso(id: &str) -> crate::state::JobRecord {
+pub(crate) fn registro_falso(id: &str) -> crate::state::JobRecord {
     crate::state::JobRecord {
         profile_id: id.into(),
         profile_name: id.into(),
