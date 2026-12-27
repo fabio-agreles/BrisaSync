@@ -210,6 +210,17 @@ export function AbaSincronizacao({
   const ruins = settings.ignoreRules.filter((regra) => regrasRuins.includes(regra));
 
   const erroProxy = erroDoProxy(proxy);
+  const maisEmUso =
+    settings.janelaInicio !== null ||
+    settings.pausarNaBateria !== null ||
+    settings.pausarEmRedeLimitada ||
+    [settings.bandwidthUp, settings.bandwidthDown, settings.proxy].some((valor) => valor.trim()) ||
+    erroProxy !== null;
+  // Abre quando algo passa a valer (os ajustes chegam depois da tela); fechar é da pessoa.
+  const [maisAberto, setMaisAberto] = useState(maisEmUso);
+  useEffect(() => {
+    if (maisEmUso) setMaisAberto(true);
+  }, [maisEmUso]);
   const salvarProxy = () => {
     if (erroProxy) return;
     // O aviso só vale depois que o backend aceitou o proxy.
@@ -313,7 +324,7 @@ export function AbaSincronizacao({
               <div className="row-title">{t("Perguntar antes de apagar muitos arquivos")}</div>
               <div className="row-desc">
                 {t(
-                  "A sincronização para e pede confirmação quando vai apagar mais arquivos que isto, ou mais da metade da pasta. A pergunta pode vir um pouco antes desse número. Em pastas muito grandes, o mínimo para perguntar é 1% dos arquivos.",
+                  "Para e pergunta antes de apagar mais que isto ou mais da metade da pasta. Em pastas muito grandes, só a partir de 1% dos arquivos.",
                 )}
               </div>
             </div>
@@ -383,67 +394,14 @@ export function AbaSincronizacao({
           </div>
         </div>
       </section>
-      <QuandoSincronizarSozinho settings={settings} onUpdate={onUpdate} />
-      {/* Banda e regras */}
+      {/* Regras de ignorar */}
       <section className="card">
         <div className="card-head">
-          <h2>{t("Banda e regras")}</h2>
+          <h2>{t("Regras de ignorar")}</h2>
         </div>
         <div className="card-body" style={{ paddingTop: 8 }}>
-          <div className="row">
-            <div className="row-text">
-              <div className="row-title">{t("Limite de envio")}</div>
-              <div className="row-desc">{t("Vazio = sem limite. Ex.: 5M, 800k.")}</div>
-            </div>
-            <div className="row-control">
-              <input
-                className="input sm"
-                value={up}
-                placeholder="∞"
-                onChange={(event) => setUp(event.target.value)}
-                aria-label={t("Limite de envio")}
-              />
-            </div>
-          </div>
-          <div className="row">
-            <div className="row-text">
-              <div className="row-title">{t("Limite de download")}</div>
-              <div className="row-desc">{t("Aplicado na próxima sincronização.")}</div>
-            </div>
-            <div className="row-control">
-              <input
-                className="input sm"
-                value={down}
-                placeholder="∞"
-                onChange={(event) => setDown(event.target.value)}
-                aria-label={t("Limite de download")}
-              />
-            </div>
-          </div>
-          <div style={{ display: "flex", justifyContent: "flex-end", paddingTop: 10 }}>
-            <button
-              className="btn sm ghost"
-              onClick={() => {
-                // Só confirma depois que o backend aceitou: ele recusa limite
-                // inválido e o erro já aparece como aviso.
-                void Promise.resolve(
-                  onUpdate({ bandwidthUp: up.trim(), bandwidthDown: down.trim() }),
-                ).then((salvou) => {
-                  if (salvou) notify(t("Limites salvos."), "ok");
-                });
-              }}
-            >
-              {t("Salvar limites")}
-            </button>
-          </div>
-
-          <div className="divider" />
-
-          <div className="row-title" style={{ fontSize: "var(--fs-md)" }}>
-            {t("Regras de ignorar")}
-          </div>
           {/* Embaixo, o mesmo espaço que uma `.row` deixa antes da linha seguinte. */}
-          <div className="row-desc" style={{ marginTop: 2, marginBottom: 12 }}>
+          <div className="row-desc" style={{ marginBottom: 12 }}>
             {t(
               "Valem para todas as pastas. Ao mudar as regras, a próxima sincronização de cada pasta confere tudo de novo — pode demorar mais que o normal.",
             )}
@@ -457,9 +415,9 @@ export function AbaSincronizacao({
                 <div className="row-text">
                   <div className="row-title">{t(nome)}</div>
                   <div className="row-desc" id={idDescricao}>
-                    {t(descricao)} {t("Regras: {regras}", { regras: modelo.regras.join(", ") })}
+                    {t(descricao)}
                     {estado === "algumas"
-                      ? ` — ${t("Algumas destas regras já estão na lista.")}`
+                      ? ` ${t("Algumas destas regras já estão na lista.")}`
                       : null}
                   </div>
                 </div>
@@ -562,56 +520,124 @@ export function AbaSincronizacao({
           </p>
         </Modal>
       ) : null}
-      {/* Rede */}
-      <section className="card">
-        <div className="card-head">
-          <h2>{t("Rede")}</h2>
-        </div>
-        <div className="card-body" style={{ paddingTop: 8 }}>
-          <div className="row">
-            <div className="row-text">
-              <div className="row-title">{t("Proxy")}</div>
-              <div className="row-desc">
-                {t(
-                  "Vazio = usa o proxy do sistema (HTTP_PROXY). Vale para a sincronização, a checagem da nuvem, o login e as atualizações. Ex.: http://proxy.empresa:3128",
-                )}
+      {/* O que a maioria não muda. Sem isso à vista, um ajuste ligado pareceria defeito:
+          com qualquer um deles em uso, o grupo abre sozinho. */}
+      <details
+        className="mais-opcoes"
+        open={maisAberto}
+        onToggle={(event) => setMaisAberto(event.currentTarget.open)}
+      >
+        <summary>
+          <Icon name="chevron-right" size={15} />
+          <span>{t("Mais opções")}</span>
+          <span className="muted">{t("Horário, bateria, rede limitada, banda e proxy")}</span>
+        </summary>
+        <div className="settings-grid">
+          <QuandoSincronizarSozinho settings={settings} onUpdate={onUpdate} />
+          <section className="card">
+            <div className="card-head">
+              <h2>{t("Banda")}</h2>
+            </div>
+            <div className="card-body" style={{ paddingTop: 8 }}>
+              <div className="row">
+                <div className="row-text">
+                  <div className="row-title">{t("Limite de envio")}</div>
+                  <div className="row-desc">{t("Vazio = sem limite. Ex.: 5M, 800k.")}</div>
+                </div>
+                <div className="row-control">
+                  <input
+                    className="input sm"
+                    value={up}
+                    placeholder="∞"
+                    onChange={(event) => setUp(event.target.value)}
+                    aria-label={t("Limite de envio")}
+                  />
+                </div>
+              </div>
+              <div className="row">
+                <div className="row-text">
+                  <div className="row-title">{t("Limite de download")}</div>
+                  <div className="row-desc">{t("Aplicado na próxima sincronização.")}</div>
+                </div>
+                <div className="row-control">
+                  <input
+                    className="input sm"
+                    value={down}
+                    placeholder="∞"
+                    onChange={(event) => setDown(event.target.value)}
+                    aria-label={t("Limite de download")}
+                  />
+                </div>
+              </div>
+              <div style={{ display: "flex", justifyContent: "flex-end", paddingTop: 10 }}>
+                <button
+                  className="btn sm ghost"
+                  onClick={() => {
+                    // Só confirma depois que o backend aceitou: ele recusa limite
+                    // inválido e o erro já aparece como aviso.
+                    void Promise.resolve(
+                      onUpdate({ bandwidthUp: up.trim(), bandwidthDown: down.trim() }),
+                    ).then((salvou) => {
+                      if (salvou) notify(t("Limites salvos."), "ok");
+                    });
+                  }}
+                >
+                  {t("Salvar limites")}
+                </button>
               </div>
             </div>
-            <div className="row-control">
-              <input
-                className="input"
-                value={proxy}
-                placeholder={t("do sistema")}
-                spellCheck={false}
-                autoComplete="off"
-                onChange={(event) => setProxy(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") salvarProxy();
-                }}
-                aria-label={t("Proxy")}
-                aria-invalid={erroProxy ? true : undefined}
-                aria-describedby={erroProxy ? "erro-proxy" : undefined}
-              />
+          </section>
+          <section className="card">
+            <div className="card-head">
+              <h2>{t("Rede")}</h2>
             </div>
-          </div>
-          {erroProxy ? (
-            <div id="erro-proxy" className="row-desc" role="alert" style={{ color: "var(--danger-ink)" }}>
-              {erroProxy === "esquema"
-                ? t("Use um proxy http:// ou https://.")
-                : t("Endereço de proxy inválido. Ex.: http://proxy.empresa:3128")}
+            <div className="card-body" style={{ paddingTop: 8 }}>
+              <div className="row">
+                <div className="row-text">
+                  <div className="row-title">{t("Proxy")}</div>
+                  <div className="row-desc">
+                    {t(
+                      "Vazio = usa o proxy do sistema (HTTP_PROXY). Vale para a sincronização, a checagem da nuvem, o login e as atualizações. Ex.: http://proxy.empresa:3128",
+                    )}
+                  </div>
+                </div>
+                <div className="row-control">
+                  <input
+                    className="input"
+                    value={proxy}
+                    placeholder={t("do sistema")}
+                    spellCheck={false}
+                    autoComplete="off"
+                    onChange={(event) => setProxy(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") salvarProxy();
+                    }}
+                    aria-label={t("Proxy")}
+                    aria-invalid={erroProxy ? true : undefined}
+                    aria-describedby={erroProxy ? "erro-proxy" : undefined}
+                  />
+                </div>
+              </div>
+              {erroProxy ? (
+                <div id="erro-proxy" className="row-desc" role="alert" style={{ color: "var(--danger-ink)" }}>
+                  {erroProxy === "esquema"
+                    ? t("Use um proxy http:// ou https://.")
+                    : t("Endereço de proxy inválido. Ex.: http://proxy.empresa:3128")}
+                </div>
+              ) : null}
+              <div style={{ display: "flex", justifyContent: "flex-end", paddingTop: 10 }}>
+                <button
+                  className="btn sm ghost"
+                  disabled={Boolean(erroProxy) || proxy.trim() === settings.proxy.trim()}
+                  onClick={salvarProxy}
+                >
+                  {t("Salvar proxy")}
+                </button>
+              </div>
             </div>
-          ) : null}
-          <div style={{ display: "flex", justifyContent: "flex-end", paddingTop: 10 }}>
-            <button
-              className="btn sm ghost"
-              disabled={Boolean(erroProxy) || proxy.trim() === settings.proxy.trim()}
-              onClick={salvarProxy}
-            >
-              {t("Salvar proxy")}
-            </button>
-          </div>
+          </section>
         </div>
-      </section>
+      </details>
     </>
   );
 }

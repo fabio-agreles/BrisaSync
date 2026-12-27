@@ -806,6 +806,14 @@ a {
   height: 28px;
 }
 
+.volume-abrir {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: inherit;
+  font: inherit;
+}
+
 .volume-vazio {
   font-size: var(--fs-md);
 }
@@ -1374,6 +1382,40 @@ a {
 .tiny-btn:hover {
   background: var(--surface-3);
   color: var(--text);
+}
+
+/* ---------- Ajustes: grupo recolhido ---------- */
+
+.mais-opcoes {
+  grid-column: 1 / -1;
+}
+
+.mais-opcoes > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 4px;
+  font-size: var(--fs-base);
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+}
+
+.mais-opcoes > summary::-webkit-details-marker {
+  display: none;
+}
+
+.mais-opcoes > summary .muted {
+  font-size: var(--fs-sm);
+  font-weight: 400;
+}
+
+.mais-opcoes[open] > summary {
+  margin-bottom: 8px;
+}
+
+.mais-opcoes[open] > summary > svg {
+  transform: rotate(90deg);
 }
 
 /* ---------- lixeira e versões anteriores ---------- */

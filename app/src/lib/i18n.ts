@@ -157,8 +157,8 @@ const EN: Record<string, string> = {
     "No versions kept. When a sync replaces or deletes this file, the old version appears here.",
   "A cópia fica ao lado do arquivo, com a data no nome. O arquivo atual não muda.":
     "The copy is placed next to the file, with the date in its name. The current file does not change.",
-  "Arquivos sobrescritos ou apagados neste computador ficam guardados por 30 dias. Nas pastas de dois sentidos, são até 20 versões de cada um: as 3 mais recentes sempre, e as outras enquanto couberem em 500 MB.":
-    "Files overwritten or deleted on this computer are kept for 30 days. In two-way folders, that is up to 20 versions of each: always the latest 3, and the others while they fit in 500 MB.",
+  "Arquivos sobrescritos ou apagados neste computador ficam guardados por até 30 dias.":
+    "Files overwritten or deleted on this computer are kept for up to 30 days.",
   "Lixeira na nuvem": "Cloud trash",
   "Na nuvem, o que a sincronização apaga ou substitui fica 30 dias na pasta .brisasync-lixeira de cada conta e ocupa espaço da sua cota.":
     "In the cloud, whatever syncing deletes or replaces stays 30 days in each account's .brisasync-lixeira folder and takes up space in your quota.",
@@ -742,7 +742,6 @@ const EN: Record<string, string> = {
   ativo: "active",
   "Você está no modo demonstração (navegador).": "You are in demo mode (browser).",
   "Instale o rclone ou defina BRISASYNC_RCLONE.": "Install rclone or set BRISASYNC_RCLONE.",
-  "Banda e regras": "Bandwidth and rules",
   "Limite de envio": "Upload limit",
   "Vazio = sem limite. Ex.: 5M, 800k.": "Empty = no limit. E.g.: 5M, 800k.",
   "Limite de download": "Download limit",
@@ -758,7 +757,10 @@ const EN: Record<string, string> = {
   "Office": "Office",
   "Arquivos de trava que o Office e o LibreOffice criam enquanto um documento está aberto.":
     "Lock files that Office and LibreOffice create while a document is open.",
-  "Regras: {regras}": "Rules: {regras}",
+  "Mais opções": "More options",
+  "Horário, bateria, rede limitada, banda e proxy":
+    "Hours, battery, metered network, bandwidth and proxy",
+  Banda: "Bandwidth",
   "Algumas destas regras já estão na lista.": "Some of these rules are already on the list.",
   "Modelo {nome}": "{nome} preset",
   "Ligar o modelo {nome}?": "Turn on the {nome} preset?",
@@ -810,8 +812,8 @@ const EN: Record<string, string> = {
   "30 minutos": "30 minutes",
   "1 hora": "1 hour",
   "Perguntar antes de apagar muitos arquivos": "Ask before deleting many files",
-  "A sincronização para e pede confirmação quando vai apagar mais arquivos que isto, ou mais da metade da pasta. A pergunta pode vir um pouco antes desse número. Em pastas muito grandes, o mínimo para perguntar é 1% dos arquivos.":
-    "The sync stops and asks for confirmation when it is about to delete more files than this, or more than half of the folder. The question may come a little before that number. In very large folders, the minimum for asking is 1% of the files.",
+  "Para e pergunta antes de apagar mais que isto ou mais da metade da pasta. Em pastas muito grandes, só a partir de 1% dos arquivos.":
+    "Stops and asks before deleting more than this or more than half of the folder. In very large folders, only from 1% of the files on.",
   "Limite de exclusões de uma vez": "Limit of deletions at once",
   "100 arquivos": "100 files",
   "500 arquivos": "500 files",
@@ -1044,8 +1046,8 @@ const EN: Record<string, string> = {
   "Intervalo da pasta salvo.": "Folder interval saved.",
   "Esvaziar a lixeira?": "Empty the trash?",
   "Esvaziar": "Empty",
-  "Os arquivos da lixeira são apagados de vez e não dá para restaurá-los depois.":
-    "Files in the trash are deleted for good and cannot be restored afterwards.",
+  "Os arquivos da lixeira e as versões anteriores guardadas neste computador são apagados de vez, e não dá para restaurá-los depois.":
+    "The files in the trash and the previous versions kept on this computer are deleted for good and can't be restored later.",
   "Algumas pastas estão sincronizando; a lixeira delas fica para depois.":
     "Some folders are syncing; their trash will be emptied later.",
   "A cópia deste computador vai para “Lixeira e versões anteriores”, na tela Lixeira, e dá para restaurá-la. A versão da nuvem volta ao nome original.":
@@ -1482,23 +1484,23 @@ const EN: Record<string, string> = {
   "Copiar “{nome}” para outra nuvem": "Copy “{nome}” to another cloud",
   "Copiar {nome} para outra nuvem": "Copy {nome} to another cloud",
   "Copiar para outra nuvem": "Copy to another cloud",
-  "Documentos, planilhas e apresentações do Google viram arquivos do Office. Pastas vazias não são copiadas.":
-    "Google Docs, Sheets and Slides become Office files. Empty folders are not copied.",
+  "Documentos, planilhas e apresentações do Google viram arquivos do Office.":
+    "Google Docs, Sheets and Slides become Office files.",
   "Enviando: {feito}": "Sending: {feito}",
   "Enviando: {feito} de {total}": "Sending: {feito} of {total}",
   "Espere a cópia entre nuvens em andamento terminar":
     "Wait for the current copy between clouds to finish",
   "Há uma cópia entre nuvens em andamento. Se o app for encerrado agora, ela para e não continua sozinha; repetir a cópia completa o que faltar.":
     "A copy between clouds is in progress. If the app quits now, it stops and does not resume on its own; repeating the copy completes what is missing.",
-  "Nada é apagado nem substituído: o que já existe no destino fica como está.":
-    "Nothing is deleted or replaced: what already exists at the destination stays as it is.",
+  "Nada é apagado nem substituído: o que já existe no destino fica como está. Pastas vazias não são copiadas.":
+    "Nothing is deleted or replaced: what already exists at the destination stays as it is. Empty folders are not copied.",
   "Nenhum arquivo copiado.": "No files copied.",
   "O que já tinha sido enviado ficou guardado na lixeira do BrisaSync da conta de destino, ocupa espaço nela e sai sozinho em 30 dias. Repetir a cópia aproveita o que serve.":
     "What had already been sent was kept in the BrisaSync trash of the destination account. It takes up space there and is removed on its own after 30 days. Repeating the copy reuses what it can.",
   "Os arquivos já foram copiados. Conferindo com a origem…":
     "The files have been copied. Checking them against the source…",
-  "Os dados passam por este computador e usam a sua internet para baixar e enviar. Deixe o app aberto até terminar.":
-    "The data goes through this computer and uses your internet to download and upload. Keep the app open until it finishes.",
+  "Os dados passam por este computador e usam a sua internet. Deixe o app aberto até terminar.":
+    "The data goes through this computer and uses your internet. Keep the app open until it finishes.",
   "Pasta de destino": "Destination folder",
   "Pondo no lugar: {n} de {total}": "Putting in place: {n} of {total}",
   "Pular conferência": "Skip check",
@@ -1536,8 +1538,8 @@ const EN: Record<string, string> = {
   "Confira a internet e repita a cópia.": "Check your internet and repeat the copy.",
   "Aguarde alguns minutos e repita a cópia.": "Wait a few minutes and repeat the copy.",
   "Atualize a lista de arquivos e repita a cópia.": "Refresh the file list and repeat the copy.",
-  "Muitos arquivos pequenos demoram: vão ao lugar um a um. As pastas sincronizadas no destino esperam até a cópia terminar.":
-    "Many small files take a while: they are put in place one by one. Synced folders at the destination wait until the copy finishes.",
+  "Muitos arquivos pequenos demoram: vão ao lugar um a um.":
+    "Many small files take a while: they are put in place one by one.",
   "Copiando “{nome}”: vendo o que já existe no destino":
     "Copying “{nome}”: looking at what already exists at the destination",
   "Copiando “{nome}”: enviando os arquivos": "Copying “{nome}”: sending the files",

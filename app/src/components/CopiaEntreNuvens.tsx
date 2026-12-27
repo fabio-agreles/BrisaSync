@@ -74,6 +74,11 @@ export function CopiaEntreNuvens({
             <span className="active" style={{ "--p": parte ?? 0 } as CSSProperties} />
           </div>
           <p>{textoDaFase(copia, t)}</p>
+          {copia.fase === "movendo" ? (
+            <p className="muted">
+              {t("Muitos arquivos pequenos demoram: vão ao lugar um a um.")}
+            </p>
+          ) : null}
           {esperam.length > 0 ? (
             <p className="muted">
               {esperam.length === 1

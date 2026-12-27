@@ -113,8 +113,6 @@ describe("Arquivos: copiar para outra nuvem", () => {
     expect(dialogo.getByText(/passam por este computador/)).toBeInTheDocument();
     expect(dialogo.getByText(/arquivos do Office/)).toBeInTheDocument();
     expect(dialogo.getByText(/Nada é apagado nem substituído/)).toBeInTheDocument();
-    expect(dialogo.getByText(/Muitos arquivos pequenos demoram/)).toBeInTheDocument();
-    expect(dialogo.getByText(/no destino esperam até a cópia terminar/)).toBeInTheDocument();
     fireEvent.click(await dialogo.findByTitle("Usar Documentos"));
     fireEvent.click(dialogo.getByRole("button", { name: "Copiar" }));
     await waitFor(() => expect(onCopiaIniciada).toHaveBeenCalled());

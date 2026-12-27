@@ -150,7 +150,7 @@ export function Trash({
           <div>
             <h3 style={{ margin: 0, fontSize: "var(--fs-lg)" }}>{t("Lixeira e versões anteriores")}</h3>
             <p style={{ margin: "4px 0 0", fontSize: "var(--fs-md)", color: "var(--muted)" }}>
-              {t("Arquivos sobrescritos ou apagados neste computador ficam guardados por 30 dias. Nas pastas de dois sentidos, são até 20 versões de cada um: as 3 mais recentes sempre, e as outras enquanto couberem em 500 MB.")}
+              {t("Arquivos sobrescritos ou apagados neste computador ficam guardados por até 30 dias.")}
             </p>
           </div>
           {trash.length > 0 ? (
@@ -197,7 +197,8 @@ export function Trash({
                           .filter(Boolean)
                           .join(" · ")}
                       </div>
-                      {outras.length > 0 ? (
+                      {/* Com a pasta no app, quem mostra as outras é a janela de versões. */}
+                      {outras.length > 0 && !doApp ? (
                         <button
                           className="link-btn lixeira-mais"
                           aria-expanded={aberto}
@@ -221,6 +222,7 @@ export function Trash({
                         >
                           <Icon name="clock" size={13} />
                           {t("Versões anteriores")}
+                          {outras.length > 0 ? ` (${outras.length + 1})` : null}
                         </button>
                       ) : null}
                       <button
@@ -234,7 +236,7 @@ export function Trash({
                       </button>
                     </div>
                   </div>
-                  {aberto
+                  {aberto && !doApp
                     ? outras.map((outra) => (
                         <div key={outra.id} className="lixeira-item lixeira-outra">
                           <div className="lixeira-dados">
@@ -296,7 +298,7 @@ export function Trash({
         >
           <p style={{ fontSize: "var(--fs-md)", color: "var(--text-soft)" }}>
             {t(
-              "Os arquivos da lixeira são apagados de vez e não dá para restaurá-los depois.",
+              "Os arquivos da lixeira e as versões anteriores guardadas neste computador são apagados de vez, e não dá para restaurá-los depois.",
             )}
           </p>
         </Modal>

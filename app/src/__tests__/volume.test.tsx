@@ -1,6 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { VolumePorDia } from "../components/VolumePorDia";
 import { definirIdioma } from "../lib/i18n";
 import type { DiaDeVolume } from "../lib/types";
@@ -61,6 +61,7 @@ describe("resumirVolume", () => {
 });
 
 describe("cartão de dados por dia", () => {
+  beforeEach(() => localStorage.setItem("brisasync.volumeAberto", "1"));
   const historico = [dia("2026-12-24", 1024 * 1024, 1234, 2), dia("2026-12-01", 3 * 1024 * 1024, 1, 0)];
 
   it("mostra o total de 7 dias e troca para 30", () => {
@@ -131,7 +132,7 @@ describe("cartão de dados por dia", () => {
     expect(screen.queryByText(/Nada copiado/)).toBeNull();
     expect(screen.queryByRole("slider")).toBeNull();
     expect(screen.queryByRole("table")).toBeNull();
-    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByRole("button", { name: /dias$/ })).toBeNull();
   });
 
   it("em inglês", () => {

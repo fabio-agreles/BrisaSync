@@ -61,10 +61,10 @@ describe("Ajustes em abas", () => {
   it("mostra só a aba escolhida e troca ao clicar", () => {
     renderizar();
     expect(screen.getByRole("heading", { name: "Aparência e Notificações" })).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Banda e regras" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Regras de ignorar" })).not.toBeInTheDocument();
 
     const abas: [string, string][] = [
-      ["Sincronização", "Banda e regras"],
+      ["Sincronização", "Regras de ignorar"],
       ["Contas e Avançado", "Avançado · Google Drive"],
       ["Sobre", "Sobre"],
       ["Geral", "Aplicativo e Sistema"],
@@ -85,7 +85,7 @@ describe("Ajustes em abas", () => {
 
     fireEvent.keyDown(geral, { key: "ArrowRight" });
     expect(screen.getByRole("tab", { name: "Sincronização" })).toHaveFocus();
-    expect(screen.getByRole("heading", { name: "Banda e regras" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Regras de ignorar" })).toBeInTheDocument();
 
     fireEvent.keyDown(screen.getByRole("tab", { name: "Sincronização" }), { key: "End" });
     expect(screen.getByRole("tab", { name: "Sobre" })).toHaveAttribute("aria-selected", "true");

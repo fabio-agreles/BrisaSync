@@ -836,6 +836,9 @@ export function Files({
         <CopiarParaNuvemModal
           contas={accounts.filter((outra) => outra.name !== aCopiar.conta)}
           conta={aCopiar.conta}
+          deGoogle={accounts.some(
+            (outra) => outra.name === aCopiar.conta && outra.provider === "drive",
+          )}
           item={aCopiar.item}
           onClose={() => setACopiar(null)}
           onComecou={() => onCopiaIniciada?.()}

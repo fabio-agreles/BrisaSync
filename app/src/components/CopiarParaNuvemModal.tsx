@@ -12,6 +12,7 @@ import type { Account, RemoteEntry } from "../lib/types";
 export function CopiarParaNuvemModal({
   contas,
   conta,
+  deGoogle,
   item,
   onClose,
   onComecou,
@@ -20,6 +21,8 @@ export function CopiarParaNuvemModal({
   contas: Account[];
   /** A conta do item. */
   conta: string;
+  /** A conta do item é do Google Drive. */
+  deGoogle: boolean;
   item: RemoteEntry;
   onClose: () => void;
   onComecou: () => void;
@@ -96,23 +99,20 @@ export function CopiarParaNuvemModal({
         <Icon name="info" size={16} />
         <div>
           <p>
-            {t("Nada é apagado nem substituído: o que já existe no destino fica como está.")}
-          </p>
-          <p>
             {t(
-              "Os dados passam por este computador e usam a sua internet para baixar e enviar. Deixe o app aberto até terminar.",
+              "Nada é apagado nem substituído: o que já existe no destino fica como está. Pastas vazias não são copiadas.",
             )}
           </p>
           <p>
             {t(
-              "Muitos arquivos pequenos demoram: vão ao lugar um a um. As pastas sincronizadas no destino esperam até a cópia terminar.",
+              "Os dados passam por este computador e usam a sua internet. Deixe o app aberto até terminar.",
             )}
           </p>
-          <p>
-            {t(
-              "Documentos, planilhas e apresentações do Google viram arquivos do Office. Pastas vazias não são copiadas.",
-            )}
-          </p>
+          {deGoogle ? (
+            <p>
+              {t("Documentos, planilhas e apresentações do Google viram arquivos do Office.")}
+            </p>
+          ) : null}
         </div>
       </div>
     </Modal>

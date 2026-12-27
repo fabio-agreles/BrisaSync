@@ -241,3 +241,203 @@ describe("erro gravado em outro idioma", () => {
     expect(screen.getByText("File not copied").closest("button")!.title).toContain("caixa.pst");
   });
 });
+
+describe("cópia entre nuvens", () => {
+  const copia: ProgressoDaCopia = {
+    id: 1,
+    origem: { conta: "pessoal", caminho: "Projetos" },
+    destino: { conta: "trabalho", caminho: "" },
+    nome: "Projetos",
+    fase: "terminada",
+    feitos: 3,
+    total: 3,
+    bytes: 1,
+    totalBytes: 1,
+    pastas: [],
+    cancelando: false,
+    resultado: {
+      copiados: 3,
+      iguais: 0,
+      iguaisSoNoTamanho: false,
+      diferentes: 0,
+      semComoSaber: 0,
+      ocupados: 0,
+      falhas: 0,
+      nomesDiferentes: [],
+      nomesSemComoSaber: [],
+      nomesOcupados: [],
+      detalhesDasFalhas: [],
+      conferencia: { conferem: 2, divergem: 1, semComoSaber: 0, soTamanho: false, nomes: ["a.txt"] },
+      conferenciaPulada: false,
+      cancelada: false,
+      erro: null,
+      sobrou: false,
+    },
+  };
+  const mostrar = (item: ProgressoDaCopia) =>
+    render(
+      <CopiaEntreNuvens copia={item} profiles={[]} onCancelar={() => {}} onPular={() => {}} onDispensar={() => {}} />,
+    );
+
+  it("conferência com diferença não vira só “Cópia concluída”", () => {
+    mostrar(copia);
+    expect(screen.getByRole("status")).toHaveTextContent("Cópia concluída com diferenças. 3 arquivos copiados.");
+    expect(screen.getByText("Na conferência, 1 está diferente da origem ou falta no destino.")).toBeInTheDocument();
+  });
+
+  it("o aviso de demora aparece quando os arquivos vão ao lugar", () => {
+    mostrar({ ...copia, fase: "enviando", resultado: null });
+    expect(screen.queryByText(/Muitos arquivos pequenos/)).toBeNull();
+    cleanup();
+    mostrar({ ...copia, fase: "movendo", resultado: null });
+    expect(screen.getByText(/Muitos arquivos pequenos/)).toBeInTheDocument();
+  });
+
+  const janela = (conta: string) =>
+    render(
+      <CopiarParaNuvemModal
+        contas={contas.filter((outra) => outra.name !== conta)}
+        conta={conta}
+        deGoogle={conta === "pessoal"}
+        item={{ name: "Projetos", path: "Projetos", size: 0, isDir: true, modified: null }}
+        onClose={() => {}}
+        onComecou={() => {}}
+      />,
+    );
+
+  it("só fala dos documentos do Google quando a origem é o Google Drive", () => {
+    janela("pessoal");
+    expect(screen.getByText(/viram arquivos do Office/)).toBeInTheDocument();
+    expect(screen.getByText(/Pastas vazias não são copiadas/)).toBeInTheDocument();
+    cleanup();
+    janela("trabalho");
+    expect(screen.queryByText(/viram arquivos do Office/)).toBeNull();
+    expect(screen.getByText(/Pastas vazias não são copiadas/)).toBeInTheDocument();
+    expect(screen.getByText(/Deixe o app aberto até terminar/)).toBeInTheDocument();
+  });
+
+  it("o erro fica acima dos botões", async () => {
+    vi.spyOn(api, "copyBetweenClouds").mockRejectedValue(new Error("esta conta está ocupada"));
+    janela("trabalho");
+    fireEvent.click(botao("Copiar"));
+    expect((await screen.findByRole("alert")).closest(".modal-body")).toBeNull();
+  });
+});
+
+describe("Lixeira", () => {
+  const item = (id: string, profileId: string, dias: number): TrashItem => ({
+    id,
+    name: "a.txt",
+    relativePath: `${profileId}/a.txt`,
+    size: 10,
+    deletedAt: Date.now() - dias * 86_400_000,
+    profileId,
+  });
+  const abrir = async (itens: TrashItem[]) => {
+    vi.spyOn(api, "listTrash").mockResolvedValue(itens);
+    const onCountChange = vi.fn();
+    render(
+      <Trash notify={() => {}} onCountChange={onCountChange} profiles={[pasta]} accounts={contas} />,
+    );
+    await screen.findAllByText("a.txt");
+    return onCountChange;
+  };
+
+  it("com a pasta no app, as versões ficam só na janela de versões", async () => {
+    const contar = await abrir([item("1", "p1", 1), item("2", "p1", 2), item("3", "p1", 3)]);
+    expect(botao("Versões anteriores de a.txt")).toHaveTextContent("Versões anteriores (3)");
+    expect(screen.queryByRole("button", { name: /versões guardadas de/ })).toBeNull();
+    // O contador da barra lateral conta o que a lista mostra.
+    expect(contar).toHaveBeenLastCalledWith(1);
+  });
+
+  it("sem a pasta no app, as versões antigas continuam ao alcance", async () => {
+    await abrir([item("1", "saiu", 1), item("2", "saiu", 2)]);
+    expect(screen.queryByRole("button", { name: /^Versões anteriores de/ })).toBeNull();
+    fireEvent.click(botao("2 versões guardadas de a.txt"));
+    expect(screen.getAllByRole("button", { name: /^Restaurar a\.txt/ })).toHaveLength(2);
+  });
+
+  it("esvaziar avisa que as versões anteriores vão junto", async () => {
+    await abrir([item("1", "p1", 1)]);
+    fireEvent.click(botao("Esvaziar lixeira"));
+    expect(screen.getByRole("dialog")).toHaveTextContent(/versões anteriores/);
+  });
+});
+
+describe("Ajustes: Mais opções", () => {
+  const abrir = async (extra: Partial<Settings> = {}) => {
+    const settings = { ...(await demoBackend.getSettings()), ...extra };
+    const tela = render(<AbaSincronizacao settings={settings} onUpdate={vi.fn()} notify={vi.fn()} />);
+    await act(async () => {});
+    const trocar = (mais: Partial<Settings>) =>
+      tela.rerender(
+        <AbaSincronizacao settings={{ ...settings, ...mais }} onUpdate={vi.fn()} notify={vi.fn()} />,
+      );
+    return { grupo: screen.getByText("Mais opções").closest("details")!, trocar };
+  };
+
+  it("fechado sem nada ligado; regras e modelos ficam à vista", async () => {
+    const { grupo } = await abrir();
+    expect(grupo).not.toHaveAttribute("open");
+    for (const titulo of ["Quando sincronizar sozinho", "Banda", "Rede"]) {
+      expect(grupo).toContainElement(screen.getByRole("heading", { name: titulo, hidden: true }));
+    }
+    expect(grupo).not.toContainElement(screen.getByRole("heading", { name: "Regras de ignorar" }));
+    expect(grupo).not.toContainElement(screen.getByRole("switch", { name: "Modelo Office" }));
+  });
+
+  it.each<Partial<Settings>>([
+    { janelaInicio: 0, janelaFim: 60 },
+    { pausarNaBateria: 30 },
+    { pausarEmRedeLimitada: true },
+    { bandwidthUp: "5M" },
+    { bandwidthDown: "800k" },
+    { proxy: "http://proxy.empresa:3128" },
+    { proxy: "ftp://ruim" },
+  ])("abre sozinho com %j", async (extra) => {
+    expect((await abrir(extra)).grupo).toHaveAttribute("open");
+  });
+
+  it("abre quando o ajuste chega depois e não se fecha ao desligar", async () => {
+    const { grupo, trocar } = await abrir();
+    trocar({ pausarNaBateria: 30 });
+    expect(grupo).toHaveAttribute("open");
+    trocar({ pausarNaBateria: null });
+    expect(grupo).toHaveAttribute("open");
+  });
+
+  it("o limite diz o que acontece nas pastas enormes", async () => {
+    await abrir();
+    expect(
+      screen.getByText(
+        "Para e pergunta antes de apagar mais que isto ou mais da metade da pasta. Em pastas muito grandes, só a partir de 1% dos arquivos.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("as regras do modelo aparecem na confirmação", async () => {
+    await abrir({ ignoreRules: [] });
+    expect(screen.queryByText(/__pycache__/)).toBeNull();
+    fireEvent.click(screen.getByRole("switch", { name: "Modelo Programação" }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("__pycache__/");
+  });
+});
+
+describe("volume na Visão geral", () => {
+  it("vem recolhido e lembra a escolha", () => {
+    const { unmount } = render(<VolumePorDia historico={[]} />);
+    const abrir = botao("Dados copiados por dia");
+    expect(abrir).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText(/A contagem começa/)).toBeNull();
+    fireEvent.click(abrir);
+    expect(abrir).toHaveAttribute("aria-expanded", "true");
+    unmount();
+    render(<VolumePorDia historico={[]} />);
+    expect(screen.getByText(/A contagem começa/)).toBeInTheDocument();
+    fireEvent.click(botao("Dados copiados por dia"));
+    cleanup();
+    render(<VolumePorDia historico={[]} />);
+    expect(screen.queryByText(/A contagem começa/)).toBeNull();
+  });
+});
