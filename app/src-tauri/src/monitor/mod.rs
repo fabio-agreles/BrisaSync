@@ -120,6 +120,7 @@ async fn tick(app: &AppHandle) {
     };
 
     let mut concluidas = 0usize;
+    let mut guardaram = false;
     for (job_id, record) in pending {
         let Some(resultado) = ler_tarefa(&state, job_id, record.geracao).await else {
             continue;
@@ -127,6 +128,8 @@ async fn tick(app: &AppHandle) {
         if !resultado.finished {
             continue;
         }
+        let lixeira = record.lixeira.as_deref().map(std::path::Path::new);
+        guardaram |= lixeira.is_some_and(|lixeira| lixeira.is_dir());
         // Se a tarefa foi parada enquanto o monitor a lia (pausa, pasta
         // editada ou desativada, atualização), o resultado é da configuração
         // antiga: não se aplica à pasta, mas o que ela moveu é registrado.
@@ -148,6 +151,14 @@ async fn tick(app: &AppHandle) {
         }
         concluir_rodada(app, &state, &record, resultado, notify_enabled, auto_retry).await;
         concluidas += 1;
+    }
+
+    if guardaram {
+        // Com a janela fechada ninguém mais varre a lixeira.
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            crate::commands::limpar_lixeira_local(&app.state::<AppState>()).await;
+        });
     }
 
     state.prune_jobs(12).await;
@@ -207,16 +218,7 @@ async fn manutencao_diaria(app: &AppHandle, state: &AppState) {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             let state = app.state::<AppState>();
-            // A guarda fica com a tarefa até a varredura acabar.
-            let _guarda = state.lixeira_trava.lock().await;
-            let app_blocking = app.clone();
-            let resultado = tokio::task::spawn_blocking(move || {
-                crate::commands::purgar_lixeira_vencida(&app_blocking.state::<AppState>());
-            })
-            .await;
-            if let Err(erro) = resultado {
-                eprintln!("lixeira local: a limpeza diária falhou: {erro}");
-            }
+            crate::commands::limpar_lixeira_local(&state).await;
         });
     }
     // A poda da nuvem usa o daemon: não o liga só para isso.

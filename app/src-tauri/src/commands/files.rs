@@ -11,7 +11,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::atomic::Ordering,
     time::Duration,
@@ -1932,9 +1932,9 @@ fn indice_lixeira_em(dir_do_app: &Path) -> PathBuf {
 }
 
 /// Uma entrada do índice da lixeira: quando o arquivo entrou nela e, desde a
-/// 1.2.0-rc.5, o tamanho e a data de modificação dele naquele momento. A lixeira
-/// local guarda um arquivo por caminho (o rclone sobrescreve a cópia anterior),
-/// então só a data por caminho fazia um arquivo apagado de novo herdar a data
+/// 1.2.0-rc.5, o tamanho e a data de modificação dele naquele momento. Até a 1.2.1
+/// a lixeira local guardava um arquivo por caminho (o rclone sobrescrevia a cópia
+/// anterior), então só a data por caminho fazia um arquivo apagado de novo herdar a data
 /// da primeira exclusão: a cópia nova aparecia com a data errada e podia ser
 /// purgada dias depois, e não em 30. Com a marca, um arquivo diferente no mesmo
 /// caminho é uma exclusão nova. Índices antigos (só a data) continuam valendo.
@@ -2005,6 +2005,17 @@ fn carregar_indice_lixeira(path: &Path) -> HashMap<String, EntradaDaLixeira> {
         .unwrap_or_default()
 }
 
+/// A pasta não muda há um minuto? Uma rodada cria a dela e só depois põe o
+/// arquivo: tirá-la nesse instante faria a versão não ter para onde ir.
+fn parada_ha_tempo(pasta: &std::fs::DirEntry) -> bool {
+    pasta
+        .metadata()
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|data| data.elapsed().ok())
+        .is_some_and(|tempo| tempo >= Duration::from_secs(60))
+}
+
 fn collect_trash_items(
     root: &Path,
     dir: &Path,
@@ -2035,10 +2046,12 @@ fn collect_trash_items(
             // O que ainda vai voltar ao destino de um backup não vence.
             let pendente = pendentes.contains(&path);
             let cutoff_ms = if pendente { 0 } else { cutoff_ms };
+            let parada = parada_ha_tempo(&entry);
             collect_trash_items(root, &path, cutoff_ms, agora, pendentes, indice, items);
-            if std::fs::read_dir(&path)
-                .map(|mut d| d.next().is_none())
-                .unwrap_or(false)
+            if parada
+                && std::fs::read_dir(&path)
+                    .map(|mut d| d.next().is_none())
+                    .unwrap_or(false)
             {
                 let _ = std::fs::remove_dir(&path);
             }
@@ -2050,7 +2063,12 @@ fn collect_trash_items(
         let Ok(rel) = path.strip_prefix(root) else {
             continue;
         };
-        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        // Fora do Windows `\` é parte do nome: trocada, o item não seria achado para
+        // restaurar nem guardaria a data.
+        let rel_str = match rel.to_string_lossy() {
+            nome if cfg!(windows) => nome.replace('\\', "/"),
+            nome => nome.into_owned(),
+        };
         // Data de exclusão: quando esta versão do arquivo entrou na lixeira,
         // registrada no índice na primeira vez que a vemos. Não é o mtime do
         // conteúdo — que o rclone preserva ao mover, e faria um arquivo antigo
@@ -2082,7 +2100,7 @@ fn collect_trash_items(
 }
 
 /// Roda um trabalho de disco síncrono fora do executor async (`spawn_blocking`).
-async fn em_segundo_plano<T: Send + 'static>(
+pub(super) async fn em_segundo_plano<T: Send + 'static>(
     trabalho: impl FnOnce() -> AppResult<T> + Send + 'static,
 ) -> AppResult<T> {
     tokio::task::spawn_blocking(trabalho)
@@ -2144,21 +2162,19 @@ pub(super) fn varrer_lixeira(dir_do_app: &Path, agora: u64) -> Vec<TrashItem> {
 /// o índice — a parte de purga do `list_trash`, para rodar sem a tela aberta.
 ///
 /// Síncrona (E/S de disco): chame dentro de `spawn_blocking`. **O chamador
-/// precisa segurar `state.lixeira_trava`** durante a chamada, por exemplo
-/// `let _g = state.lixeira_trava.lock().await;` antes do `spawn_blocking` e
-/// solto só depois do `.await` dele; a função não trava sozinha.
-pub(crate) fn purgar_lixeira_vencida(state: &AppState) {
-    if let Err(erro) = apagar_o_que_saiu(&state.dir.join("lixeira")) {
+/// precisa segurar `state.lixeira_trava`** durante a chamada (ver
+/// `versoes::limpar_lixeira_local`); a função não trava sozinha.
+pub(super) fn purgar_lixeira_vencida(dir_do_app: &Path) -> Vec<TrashItem> {
+    if let Err(erro) = apagar_o_que_saiu(&dir_do_app.join("lixeira")) {
         eprintln!("lixeira local: sobrou o que já tinha sido esvaziado: {erro}");
     }
-    varrer_lixeira(&state.dir, now_ms());
+    varrer_lixeira(dir_do_app, now_ms())
 }
 
 #[tauri::command]
 pub async fn list_trash(state: State<'_, AppState>) -> AppResult<Vec<TrashItem>> {
-    let _guarda = state.lixeira_trava.lock().await;
-    let dir = state.dir.clone();
-    em_segundo_plano(move || Ok(varrer_lixeira(&dir, now_ms()))).await
+    let guarda = state.lixeira_trava.lock().await;
+    super::versoes::varrer(&state, &guarda).await
 }
 
 /// Move o item `id` da lixeira `lixeira` para `destino`, sem sobrescrever nada.
@@ -2335,6 +2351,41 @@ fn erro_esvaziar_lixeira(erro: &std::io::Error) -> AppError {
         format!("não foi possível esvaziar a lixeira: {erro}"),
         format!("couldn't empty the trash: {erro}"),
     ))
+}
+
+/// Tira da lixeira local `root` os itens `ids`, como `separar_lixeira_em`: o que
+/// não dá para renomear é apagado ali mesmo. Tira também as pastas que esvaziou.
+/// Devolve os que saíram.
+pub(super) fn separar_itens(root: &Path, ids: Vec<String>) -> Vec<String> {
+    let destino = root.join(DE_SAIDA).join(super::new_id());
+    let separa = std::fs::create_dir_all(&destino).is_ok();
+    let mut sairam = Vec::new();
+    for (n, id) in ids.into_iter().enumerate() {
+        let item = root.join(&id);
+        let separado = separa && std::fs::rename(&item, destino.join(n.to_string())).is_ok();
+        if !separado && std::fs::remove_file(&item).is_err() {
+            continue;
+        }
+        for pasta in item.ancestors().skip(1) {
+            // Até a subpasta da pasta sincronizada; `remove_dir` só tira a vazia.
+            if pasta.parent() == Some(root) || std::fs::remove_dir(pasta).is_err() {
+                break;
+            }
+        }
+        sairam.push(id);
+    }
+    sairam
+}
+
+/// Apaga o que `separar_itens` tirou, e tira do índice os `ids`.
+pub(super) fn esquecer_itens(dir_do_app: &Path, ids: &HashSet<String>) {
+    if let Err(erro) = apagar_o_que_saiu(&dir_do_app.join("lixeira")) {
+        eprintln!("lixeira local: sobrou o que já tinha saído dela: {erro}");
+    }
+    let caminho = indice_lixeira_em(dir_do_app);
+    let mut indice = carregar_indice_lixeira(&caminho);
+    indice.retain(|rel, _| !ids.contains(rel));
+    let _ = crate::state::write_json(&caminho, &indice);
 }
 
 #[tauri::command]
@@ -3686,7 +3737,7 @@ mod tests {
         ]);
         crate::state::write_json(&indice_lixeira(&state), &indice).expect("gravar");
 
-        purgar_lixeira_vencida(&state);
+        purgar_lixeira_vencida(&state.dir);
 
         assert!(!lixeira.join("velho.txt").exists());
         assert!(lixeira.join("novo.txt").is_file());

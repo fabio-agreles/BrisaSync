@@ -46,7 +46,8 @@ pub struct JobRecord {
     pub geracao: u64,
     /// O modo da pasta no início da rodada.
     pub modo: Modo,
-    /// Para onde uma rodada de backup manda o que substitui.
+    /// Para onde a rodada manda o que substitui; numa de dois sentidos, a do
+    /// computador.
     pub lixeira: Option<String>,
 }
 

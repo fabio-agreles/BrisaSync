@@ -17,6 +17,7 @@ mod provisorio;
 mod sinal;
 mod sincronia;
 mod system;
+mod versoes;
 
 pub(crate) use backup::{anotar_tarefa, aviso_da_rodada, em_espera, tirar_copia, Copia};
 pub use contas::*;
@@ -30,6 +31,7 @@ pub use portabilidade::*;
 pub use previa::*;
 pub use sincronia::*;
 pub use system::*;
+pub(crate) use versoes::limpar_lixeira_local;
 
 use crate::{
     error::{AppError, AppResult},
@@ -425,6 +427,8 @@ mod teste_portabilidade;
 #[cfg(test)]
 mod teste_previa;
 
+#[cfg(test)]
+mod teste_versoes;
 #[cfg(test)]
 mod teste_volume;
 

@@ -2017,15 +2017,15 @@ async fn start_profile_inner(
         return Ok(None);
     }
 
-    let trash_dir = state.dir.join("lixeira").join(&profile.id);
-    let _ = std::fs::create_dir_all(&trash_dir);
+    // Uma pasta por rodada, que o rclone só cria se houver o que guardar.
+    let lixeira = super::backup::lixeira_da_rodada(&state.dir, &profile);
 
     let mut params = parametros_do_bisync(
         &remote,
         &profile.local_path,
         resync,
         filters,
-        &trash_dir,
+        Path::new(&lixeira),
         &lixeira_da_nuvem_do_dia(&profile.account, &profile.id, now_ms()),
         conflict_resolve,
         confirmar_exclusoes && !resync,
@@ -2073,7 +2073,7 @@ async fn start_profile_inner(
         geracao,
         alvo: (profile.remote(), profile.local_path.clone()),
         modo: Default::default(),
-        lixeira: None,
+        lixeira: Some(lixeira),
     };
     let job_id = match iniciar_tarefa(state, "sync/bisync", params, &grupo, geracao).await {
         Ok(job_id) => job_id,

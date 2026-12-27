@@ -541,9 +541,9 @@ fn repartir(arquivos: u32, enviar: u32, receber: u32) -> (u32, u32) {
     (enviados, (arquivos - enviados).min(receber))
 }
 
-/// Quantos arquivos há na lixeira, e o tamanho deles: a pasta toda, que é só desta
-/// rodada, ou os `nomes` dela. Curto e fora do executor. `None` = não deu tempo.
-async fn medir_a_lixeira(pasta: PathBuf, nomes: Option<Vec<String>>) -> Option<(u64, u64)> {
+/// Quantos arquivos há na lixeira da rodada, e o tamanho deles. Curto e fora do
+/// executor. `None` = não deu tempo.
+async fn medir_a_lixeira(pasta: PathBuf) -> Option<(u64, u64)> {
     let limite = Instant::now() + PRAZO_DA_LIXEIRA;
     let medida = tokio::task::spawn_blocking(move || {
         let mut soma = (0u64, 0u64);
@@ -552,17 +552,6 @@ async fn medir_a_lixeira(pasta: PathBuf, nomes: Option<Vec<String>>) -> Option<(
                 soma = (soma.0 + 1, soma.1.saturating_add(dados.len()));
             }
         };
-        if let Some(nomes) = nomes {
-            for nome in nomes {
-                if Instant::now() > limite {
-                    return None;
-                }
-                if let Ok(dados) = std::fs::symlink_metadata(pasta.join(nome)) {
-                    somar(&dados);
-                }
-            }
-            return Some(soma);
-        }
         let mut pastas = vec![pasta];
         while let Some(pasta) = pastas.pop() {
             for item in std::fs::read_dir(pasta).ok()? {
@@ -584,13 +573,13 @@ async fn medir_a_lixeira(pasta: PathBuf, nomes: Option<Vec<String>>) -> Option<(
     medida.ok()?.ok()?
 }
 
-/// Desfaz a dúvida com o que está na lixeira. Pode haver lá mais do que a rodada
-/// pôs, e então o resultado fica abaixo do certo; menos, não serve.
-async fn sem_duvida(medida: Medida, pasta: PathBuf, nomes: Option<Vec<String>>) -> u64 {
+/// Desfaz a dúvida com o que está na lixeira da rodada. Pode haver lá mais do que
+/// ela terminou de pôr, e então o resultado fica abaixo do certo; menos, não serve.
+async fn sem_duvida(medida: Medida, pasta: PathBuf) -> u64 {
     let Some(duvida) = medida.duvida else {
         return medida.bytes;
     };
-    match medir_a_lixeira(pasta, nomes).await {
+    match medir_a_lixeira(pasta).await {
         Some((arquivos, bytes)) if arquivos >= duvida.copiadas => {
             medida.bytes.max(duvida.teto.saturating_sub(bytes))
         }
@@ -654,7 +643,7 @@ pub(crate) async fn contar_rodada(state: &AppState, tarefa: (u64, u64), status: 
     }
     let (remoto, local) = &record.alvo;
     let plano = ler_plano(log, remoto, local);
-    let lixeira = state.dir.join("lixeira").join(&record.profile_id);
+    let lixeira = record.lixeira.clone().unwrap_or_default();
     let lista = if precisa_da_lista(&stats, plano.renomear) {
         perguntar(state, tarefa.1, "core/transferred", grupo).await
     } else {
@@ -663,21 +652,11 @@ pub(crate) async fn contar_rodada(state: &AppState, tarefa: (u64, u64), status: 
     let medida = medir(
         &stats,
         lista.as_ref(),
-        Some(&lixeira.to_string_lossy()),
+        record.lixeira.as_deref(),
         plano.renomear,
     );
     let arquivos = medida.arquivos;
-    // A lixeira é a mesma de outras rodadas: só valem os nomes desta.
-    let nomes = medida.duvida.is_some().then(|| {
-        let mut nomes = Vec::new();
-        cada_mudanca(log, remoto, local, |nome, acao| {
-            if matches!(acao, "received" | "deletedRemote") {
-                nomes.push(nome);
-            }
-        });
-        nomes
-    });
-    let bytes = sem_duvida(medida, lixeira, nomes).await;
+    let bytes = sem_duvida(medida, PathBuf::from(lixeira)).await;
     let sentidos = repartir(arquivos, plano.enviar, plano.receber);
     anotar(state, Some(tarefa), conta_de(remoto), bytes, sentidos);
 }
@@ -701,7 +680,7 @@ pub(crate) async fn contar_backup(
         (0, arquivos)
     };
     let lixeira = PathBuf::from(record.lixeira.clone().unwrap_or_default());
-    let bytes = sem_duvida(medida, lixeira, None).await;
+    let bytes = sem_duvida(medida, lixeira).await;
     anotar(
         state,
         Some(tarefa),
@@ -995,7 +974,7 @@ mod tests {
     async fn a_duvida_se_desfaz_pelo_que_esta_na_lixeira() {
         let dir = pasta_temporaria("lixeira");
         std::fs::create_dir_all(dir.join("sub")).unwrap();
-        for nome in ["a", "sub/b", "velho"] {
+        for nome in ["a", "sub/b", "c"] {
             std::fs::write(dir.join(nome), [0; 100]).unwrap();
         }
         let medida = |copiadas| Medida {
@@ -1006,12 +985,11 @@ mod tests {
                 teto: 993,
             }),
         };
-        let nomes = || Some(vec!["a".to_string(), "sub/b".into(), "novo".into()]);
-        assert_eq!(sem_duvida(medida(2), dir.clone(), nomes()).await, 793);
-        assert_eq!(sem_duvida(medida(3), dir.clone(), None).await, 693);
+        assert_eq!(sem_duvida(medida(2), dir.clone()).await, 693);
+        assert_eq!(sem_duvida(medida(3), dir.clone()).await, 693);
         // Falta algo lá, ou a pasta: fica o que se viu.
-        assert_eq!(sem_duvida(medida(3), dir.clone(), nomes()).await, 45);
-        assert_eq!(sem_duvida(medida(1), dir.join("nada"), None).await, 45);
+        assert_eq!(sem_duvida(medida(4), dir.clone()).await, 45);
+        assert_eq!(sem_duvida(medida(1), dir.join("nada")).await, 45);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

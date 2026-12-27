@@ -366,11 +366,15 @@ async fn restaurado_de_nome_especial_nao_e_apagado() {
     comecar(&p.state).await;
     terminar_sem_ler(&p).await;
     reabrir(&mut p).await;
+    let guardados = super::super::files::varrer_lixeira(&p.state.dir, super::super::now_ms());
     for nome in especiais {
         assert!(!p.local.join(nome).exists(), "{nome:?}");
+        let item = guardados
+            .iter()
+            .find(|item| item.relative_path == format!("p/{nome}"));
         super::super::files::restaurar_item(
             &p.state,
-            format!("p/{nome}"),
+            item.unwrap_or_else(|| panic!("{nome:?}")).id.clone(),
             p.local.join("x").to_string_lossy().into_owned(),
         )
         .await

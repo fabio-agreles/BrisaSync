@@ -62,14 +62,15 @@ const PRAZO_DA_CONSULTA: Duration = Duration::from_secs(5);
 const PRAZO_DOS_LADOS_NA_VEZ: Duration = Duration::from_secs(60);
 
 /// Começo do nome da pasta de cada rodada na lixeira.
-const RODADA: &str = ".brisasync-rodada-";
+pub(super) const RODADA: &str = ".brisasync-rodada-";
 
 // ---------------------------------------------------------------- lixeira ---
 
 /// A lixeira de uma rodada nova. Cada uma tem a sua: com uma só por dia, a
 /// segunda troca do mesmo arquivo passaria por cima da primeira. Na nuvem fica
-/// dentro da pasta do dia, que é por onde a limpeza de 30 dias vai.
-fn lixeira_da_rodada(dados: &Path, profile: &Profile) -> String {
+/// dentro da pasta do dia, que é por onde a limpeza de 30 dias vai. Numa pasta de
+/// dois sentidos é a do computador; a da nuvem continua uma por dia.
+pub(super) fn lixeira_da_rodada(dados: &Path, profile: &Profile) -> String {
     let rodada = format!("{RODADA}{}", new_id());
     if profile.modo == Modo::ParaNuvem {
         let dia = lixeira_da_nuvem_do_dia(&profile.account, &profile.id, now_ms());
@@ -251,7 +252,7 @@ pub(crate) async fn anotar_tarefa(
 
 /// O aviso que a rodada deixou para a pasta, se deixou: `(texto, código)`.
 pub(crate) fn aviso_da_rodada(state: &AppState, record: &JobRecord) -> Option<(String, String)> {
-    let lixeira = record.lixeira.as_ref()?;
+    let lixeira = record.lixeira.as_ref().filter(|_| record.modo.e_backup())?;
     espera::aviso_da_rodada(&state.dir, &record.profile_id, lixeira)
 }
 
