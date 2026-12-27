@@ -130,8 +130,63 @@ async fn estado_com_pastas(raiz: &Path) -> AppState {
 }
 
 async fn varrer(state: &AppState) -> Vec<TrashItem> {
+    varrer_em(state, super::now_ms()).await
+}
+
+async fn varrer_em(state: &AppState, agora: u64) -> Vec<TrashItem> {
     let guarda = state.lixeira_trava.lock().await;
-    super::versoes::varrer(state, &guarda).await.unwrap()
+    super::versoes::varrer(state, &guarda, agora).await.unwrap()
+}
+
+/// O relógio e o índice errados não fazem a mais recente parecer a mais velha.
+#[tokio::test]
+async fn relogio_e_indice_errados_nao_tiram_a_mais_recente() {
+    const HORA: u64 = 3_600_000;
+    let agora = super::now_ms();
+    for caso in [
+        "sem índice",
+        "índice ilegível",
+        "atrasou ao guardar",
+        "estava adiantado",
+    ] {
+        let raiz = pasta_temporaria("versoes-relogio");
+        let state = estado_com_pastas(&raiz).await;
+        // Uma a cada 6 minutos, cada uma vista logo depois da rodada dela.
+        let mut versoes = Vec::new();
+        for n in 0..24 {
+            let adianto = if caso == "estava adiantado" {
+                2 * HORA
+            } else {
+                0
+            };
+            let quando = agora - (25 - n) * HORA / 10 + adianto;
+            versoes.push(guardar(&state, "p", quando, "a.txt", 1));
+            varrer_lixeira(&state.dir, quando + 1);
+        }
+        let indice = state.dir.join("lixeira-indice.json");
+        match caso {
+            "sem índice" => fs::remove_file(&indice).unwrap(),
+            "índice ilegível" => fs::write(&indice, "{\"p/a").unwrap(),
+            _ => {}
+        }
+        let ultima = match caso {
+            "atrasou ao guardar" => agora - 3 * HORA,
+            _ => agora - HORA / 20,
+        };
+        versoes.push(guardar(&state, "p", ultima, "a.txt", 1));
+        varrer_em(&state, ultima + 1).await;
+        assert!(versoes[24].exists(), "{caso}: na primeira varredura");
+        // Com o relógio certo, inclusive depois de passar a hora adiantada.
+        for hora in [0, 1, 3] {
+            let itens = varrer_em(&state, agora + hora * HORA).await;
+            assert!(versoes[24].exists(), "{caso}: {hora} h depois");
+            let topo = itens.iter().find(|item| item.relative_path == "p/a.txt");
+            let topo = lixeira(&state).join(&topo.unwrap().id);
+            assert_eq!(topo, versoes[24], "{caso}: {hora} h depois");
+        }
+        assert_eq!(existem(&versoes), (5..25).collect::<Vec<_>>(), "{caso}");
+        let _ = fs::remove_dir_all(&raiz);
+    }
 }
 
 /// Vistas na mesma varredura, todas têm a mesma data: vale a ordem das rodadas.
@@ -146,20 +201,41 @@ async fn limite_por_arquivo_deixa_as_mais_recentes() {
             .collect()
     };
     let pequeno = varias("p", "sub/a.txt", 23, 1);
-    let grande = varias("p", "v.mp4", 5, 101 * MB);
-    let no_limite = varias("p", "w.mp4", 5, 100 * MB);
+    // Três sempre; daí em diante, só o que couber nos 500 MB.
+    let grande = varias("p", "v.mp4", 5, 200 * MB);
+    let no_limite = varias("p", "w.mp4", 6, 100 * MB);
+    let quase = varias("p", "y.mp4", 20, 99 * MB);
+    // As que saem não ocupam o lugar das pequenas, mais antigas.
+    let cresceu: Vec<_> = (0..25)
+        .map(|n| {
+            guardar(
+                &state,
+                "p",
+                ms(n),
+                "x.db",
+                if n < 15 { 10 } else { 101 * MB },
+            )
+        })
+        .collect();
     let backup = varias("bk", "a.txt", 23, 1);
     let removida = varias("removida", "a.txt", 23, 1);
     // De antes da atualização: conta como uma, e não sai por empate de data.
     escrever(&lixeira(&state).join("p"), "sub/a.txt", "antiga");
     escrever(&lixeira(&state).join("conflitos/1"), "a.txt", "x");
 
+    // O que a varredura vê pela primeira vez não sai nela.
+    let vistas = varrer(&state).await.len();
+    assert_eq!(walk(&lixeira(&state)).len(), vistas);
+    assert_eq!(vistas, 23 + 5 + 6 + 20 + 25 + 23 + 23 + 2);
     let ficaram = varrer(&state).await;
 
     assert_eq!(existem(&pequeno), (4..23).collect::<Vec<_>>());
     assert!(lixeira(&state).join("p/sub/a.txt").is_file());
     assert_eq!(existem(&grande), [2, 3, 4]);
-    assert_eq!(existem(&no_limite).len(), 5);
+    assert_eq!(existem(&no_limite), [1, 2, 3, 4, 5]);
+    assert_eq!(existem(&quase), (15..20).collect::<Vec<_>>());
+    let esperado: Vec<_> = (0..15).chain(21..25).collect();
+    assert_eq!(existem(&cresceu), esperado);
     assert_eq!(existem(&backup).len(), 23);
     assert_eq!(existem(&removida).len(), 23);
     let na_ordem: Vec<_> = ficaram
@@ -172,12 +248,12 @@ async fn limite_por_arquivo_deixa_as_mais_recentes() {
         [grande[4].clone(), grande[3].clone(), grande[2].clone()]
     );
     // A lista e o índice são só do que ficou; a pasta esvaziada saiu.
-    assert_eq!(ficaram.len(), 20 + 3 + 5 + 23 + 23 + 1);
+    assert_eq!(ficaram.len(), 20 + 3 + 5 + 5 + 19 + 23 + 23 + 1);
     assert_eq!(walk(&lixeira(&state)).len(), ficaram.len());
     let indice = fs::read_to_string(state.dir.join("lixeira-indice.json")).unwrap();
     assert_eq!(indice.matches("\"em\"").count(), ficaram.len());
     assert!(lixeira(&state)
-        .join("p/.brisasync-rodada-1700000000000-0/w.mp4")
+        .join("p/.brisasync-rodada-1700000000000-0/x.db")
         .exists());
     assert!(!lixeira(&state)
         .join("p/.brisasync-rodada-1700000000000-0/sub")
@@ -185,6 +261,7 @@ async fn limite_por_arquivo_deixa_as_mais_recentes() {
 
     // Mais uma: sai só a mais antiga, e a que acabou de chegar fica.
     let nova = guardar(&state, "p", ms(99), "sub/a.txt", 1);
+    varrer(&state).await;
     varrer(&state).await;
     assert!(nova.exists());
     assert_eq!(existem(&pequeno), (5..23).collect::<Vec<_>>());

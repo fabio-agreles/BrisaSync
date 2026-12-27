@@ -3,8 +3,7 @@
 //! Cada rodada guarda numa pasta só dela (`backup::lixeira_da_rodada`), então a
 //! segunda troca do mesmo arquivo não passa por cima da primeira. Para um arquivo
 //! que muda sempre não encher o disco, a lixeira do computador das pastas de dois
-//! sentidos fica com as `LIMITE` versões mais recentes de cada caminho; das que
-//! passam de `GRANDE`, só as `LIMITE_DAS_GRANDES` mais recentes.
+//! sentidos tem um limite por caminho (ver `SEMPRE`).
 
 use super::backup::{sem_a_rodada, RODADA};
 use super::entre_nuvens::{foi_movido, juntar, mover_no_servidor, Reserva};
@@ -35,9 +34,11 @@ use std::{
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::MutexGuard;
 
+/// De cada arquivo ficam as `SEMPRE` mais recentes e, até `LIMITE`, as seguintes que
+/// couberem em `ESPACO` junto das que ficam.
+const SEMPRE: usize = 3;
 const LIMITE: usize = 20;
-const LIMITE_DAS_GRANDES: usize = 3;
-const GRANDE: u64 = 100 * 1024 * 1024;
+const ESPACO: u64 = 500 * 1024 * 1024;
 /// Em bytes. O disco aceita 255, e o motor ainda põe um sufixo enquanto copia.
 const MAIOR_NOME: usize = 230;
 /// Quanto a tela espera pelas versões da nuvem.
@@ -61,10 +62,13 @@ fn ler_rodada(pasta: &str) -> Option<(u64, u64)> {
 }
 
 /// Vistos pela primeira vez juntos, a data empata e vale a ordem das rodadas; o de
-/// antes delas, sem ordem conhecida, fica como o mais recente.
+/// antes delas, sem ordem conhecida, fica como o mais recente. Nenhum item é visto
+/// antes da rodada que o guardou: se o índice diz isso, vale a data dela.
 fn ordem(item: &TrashItem) -> (u64, (u64, u64)) {
-    let rodada = rodada(&item.id).unwrap_or((u64::MAX, u64::MAX));
-    (item.deleted_at, rodada)
+    match rodada(&item.id) {
+        Some(rodada) => (item.deleted_at.max(rodada.0), rodada),
+        None => (item.deleted_at, (u64::MAX, u64::MAX)),
+    }
 }
 
 /// Os itens da pasta `id` que passam do limite.
@@ -78,7 +82,7 @@ fn excedentes(itens: &[TrashItem], id: &str, agora: u64) -> Vec<String> {
     }
     let mut saem = Vec::new();
     for mut versoes in por_caminho.into_values() {
-        if versoes.len() <= LIMITE_DAS_GRANDES {
+        if versoes.len() <= SEMPRE {
             continue;
         }
         // Com o relógio para trás, a que acabou de chegar pareceria a mais velha.
@@ -89,11 +93,16 @@ fn excedentes(itens: &[TrashItem], id: &str, agora: u64) -> Vec<String> {
             continue;
         }
         versoes.sort_by_key(|item| std::cmp::Reverse(ordem(item)));
-        let mut grandes = 0;
-        for (n, item) in versoes.into_iter().enumerate() {
-            let grande = item.size > GRANDE;
-            grandes += usize::from(grande);
-            if n >= LIMITE || (grande && grandes > LIMITE_DAS_GRANDES) {
+        let (mut ficam, mut soma) = (0, 0u64);
+        for item in versoes {
+            // Visto agora pela primeira vez: a data dele ainda é a desta varredura.
+            let fica = item.deleted_at >= agora
+                || ficam < SEMPRE
+                || (ficam < LIMITE && soma.saturating_add(item.size) <= ESPACO);
+            if fica {
+                ficam += 1;
+                soma = soma.saturating_add(item.size);
+            } else {
                 saem.push(item.id.clone());
             }
         }
@@ -144,10 +153,11 @@ async fn aplicar_limite(
 pub(super) async fn varrer(
     state: &AppState,
     _guarda: &MutexGuard<'_, ()>,
+    agora: u64,
 ) -> AppResult<Vec<TrashItem>> {
     let dir = state.dir.clone();
-    let mut itens = em_segundo_plano(move || Ok(purgar_lixeira_vencida(&dir))).await?;
-    let sairam = aplicar_limite(state, &itens, now_ms()).await?;
+    let mut itens = em_segundo_plano(move || Ok(purgar_lixeira_vencida(&dir, agora))).await?;
+    let sairam = aplicar_limite(state, &itens, agora).await?;
     itens.retain(|item| !sairam.contains(&item.id));
     itens.sort_by_key(|item| std::cmp::Reverse(ordem(item)));
     Ok(itens)
@@ -157,7 +167,7 @@ pub(super) async fn varrer(
 /// alguma coisa: a data de cada versão é a de quando ela é vista aqui.
 pub(crate) async fn limpar_lixeira_local(state: &AppState) {
     let guarda = state.lixeira_trava.lock().await;
-    if let Err(erro) = varrer(state, &guarda).await {
+    if let Err(erro) = varrer(state, &guarda, now_ms()).await {
         eprintln!("lixeira local: a limpeza falhou: {erro}");
     }
 }
@@ -200,7 +210,7 @@ pub(super) async fn no_computador(
     caminho: &str,
 ) -> AppResult<Vec<Versao>> {
     let guarda = state.lixeira_trava.lock().await;
-    let mut itens = varrer(state, &guarda).await?;
+    let mut itens = varrer(state, &guarda, now_ms()).await?;
     let procurado = format!("{id}/{caminho}");
     itens.retain(|item| item.relative_path == procurado && item.profile_id.as_deref() == Some(id));
     let versao = |item: TrashItem| Versao {

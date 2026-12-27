@@ -1075,7 +1075,7 @@ async fn esvaziar_nao_alcanca_o_que_uma_rodada_guardou_depois() {
     };
     assert_eq!(nomes(&c), ["dois/nova.txt", "p/a.txt"]);
     // O app caiu antes de apagar: a limpeza da próxima abertura termina.
-    super::files::purgar_lixeira_vencida(&c.state.dir);
+    super::files::purgar_lixeira_vencida(&c.state.dir, super::now_ms());
     assert_eq!(c.na_lixeira(), [b"v1".to_vec()]);
     let raiz = c.state.dir.join("lixeira");
     let sobrou = walk(&raiz).len();

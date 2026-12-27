@@ -136,8 +136,8 @@ const EN: Record<string, string> = {
   "{n} versões guardadas": "{n} versions kept",
   "{n} versões guardadas de {arquivo}": "{n} versions kept of {arquivo}",
   "Restaurar {arquivo}, guardada em {quando}": "Restore {arquivo}, kept on {quando}",
-  "O que o BrisaSync guardou nos últimos 30 dias ao sincronizar: neste computador, até 20 por arquivo (3 se passar de 100 MB); na nuvem, uma por dia. Versões feitas fora do BrisaSync não aparecem.":
-    "What BrisaSync kept over the last 30 days while syncing: on this computer, up to 20 per file (3 if it is over 100 MB); in the cloud, one per day. Versions made outside BrisaSync do not appear.",
+  "O que o BrisaSync guardou nos últimos 30 dias ao sincronizar. Neste computador, até 20 por arquivo: as 3 mais recentes sempre, e as outras enquanto couberem em 500 MB. Na nuvem, uma por dia. Versões feitas fora do BrisaSync não aparecem.":
+    "What BrisaSync kept over the last 30 days while syncing. On this computer, up to 20 per file: always the latest 3, and the others while they fit in 500 MB. In the cloud, one per day. Versions made outside BrisaSync do not appear.",
   "O que este backup guardou nos últimos 30 dias ao trocar o arquivo. Versões feitas fora do BrisaSync não aparecem.":
     "What this backup kept over the last 30 days when replacing the file. Versions made outside BrisaSync do not appear.",
   "Não foi possível ver as versões guardadas neste computador.": "Couldn't read the versions kept on this computer.",
@@ -152,8 +152,8 @@ const EN: Record<string, string> = {
     "No versions kept. When a sync replaces or deletes this file, the old version appears here.",
   "A cópia fica ao lado do arquivo, com a data no nome. O arquivo atual não muda.":
     "The copy is placed next to the file, with the date in its name. The current file does not change.",
-  "Arquivos sobrescritos ou apagados neste computador ficam guardados por 30 dias: até 20 versões de cada um (3 se passar de 100 MB) nas pastas de dois sentidos.":
-    "Files overwritten or deleted on this computer are kept for 30 days: up to 20 versions of each (3 if it is over 100 MB) in two-way folders.",
+  "Arquivos sobrescritos ou apagados neste computador ficam guardados por 30 dias. Nas pastas de dois sentidos, são até 20 versões de cada um: as 3 mais recentes sempre, e as outras enquanto couberem em 500 MB.":
+    "Files overwritten or deleted on this computer are kept for 30 days. In two-way folders, that is up to 20 versions of each: always the latest 3, and the others while they fit in 500 MB.",
   "Lixeira na nuvem": "Cloud trash",
   "Na nuvem, o que a sincronização apaga ou substitui fica 30 dias na pasta .brisasync-lixeira de cada conta e ocupa espaço da sua cota.":
     "In the cloud, whatever syncing deletes or replaces stays 30 days in each account's .brisasync-lixeira folder and takes up space in your quota.",

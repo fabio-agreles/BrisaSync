@@ -2127,6 +2127,35 @@ async fn atualizar_indice<R: Send + 'static>(
     .await
 }
 
+/// Quanto o relógio pode ter mudado para `acertar_relogio_atrasado` corrigir.
+const ACERTO_DO_RELOGIO_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// Um item visto agora, com versões do mesmo arquivo datadas de depois: o relógio
+/// está atrasado, ou estava adiantado. Ele chegou por último, e fica com a data
+/// seguinte à da mais nova delas, para não parecer a mais velha quando o relógio
+/// for corrigido. Uma diferença de mais de um dia estragaria a data: fica como está.
+fn acertar_relogio_atrasado(
+    items: &mut [TrashItem],
+    indice: &mut HashMap<String, EntradaDaLixeira>,
+    agora: u64,
+) {
+    let faixa = agora + 1..=agora + ACERTO_DO_RELOGIO_MS;
+    let mut mais_nova: HashMap<String, u64> = HashMap::new();
+    for item in items.iter().filter(|item| faixa.contains(&item.deleted_at)) {
+        let data = mais_nova.entry(item.relative_path.clone()).or_default();
+        *data = item.deleted_at.max(*data);
+    }
+    for item in items.iter_mut().filter(|item| item.deleted_at == agora) {
+        let Some(data) = mais_nova.get(&item.relative_path) else {
+            continue;
+        };
+        item.deleted_at = data + 1;
+        if let Some(EntradaDaLixeira::Marcada { em, .. }) = indice.get_mut(&item.id) {
+            *em = item.deleted_at;
+        }
+    }
+}
+
 /// Varre a lixeira local de `dir_do_app`: apaga o que passou de `TRASH_TTL_MS`,
 /// registra no índice a data de exclusão do que é novo, tira do índice o que
 /// não está mais no disco e devolve os itens que ficaram, do mais recente ao
@@ -2150,6 +2179,7 @@ pub(super) fn varrer_lixeira(dir_do_app: &Path, agora: u64) -> Vec<TrashItem> {
         &mut indice,
         &mut items,
     );
+    acertar_relogio_atrasado(&mut items, &mut indice, agora);
     // Tira do índice o que não está mais no disco (purgado, restaurado ou
     // apagado por fora), para o arquivo não crescer sem limite.
     indice.retain(|rel, _| std::fs::symlink_metadata(root.join(rel)).is_ok_and(|m| m.is_file()));
@@ -2164,17 +2194,17 @@ pub(super) fn varrer_lixeira(dir_do_app: &Path, agora: u64) -> Vec<TrashItem> {
 /// Síncrona (E/S de disco): chame dentro de `spawn_blocking`. **O chamador
 /// precisa segurar `state.lixeira_trava`** durante a chamada (ver
 /// `versoes::limpar_lixeira_local`); a função não trava sozinha.
-pub(super) fn purgar_lixeira_vencida(dir_do_app: &Path) -> Vec<TrashItem> {
+pub(super) fn purgar_lixeira_vencida(dir_do_app: &Path, agora: u64) -> Vec<TrashItem> {
     if let Err(erro) = apagar_o_que_saiu(&dir_do_app.join("lixeira")) {
         eprintln!("lixeira local: sobrou o que já tinha sido esvaziado: {erro}");
     }
-    varrer_lixeira(dir_do_app, now_ms())
+    varrer_lixeira(dir_do_app, agora)
 }
 
 #[tauri::command]
 pub async fn list_trash(state: State<'_, AppState>) -> AppResult<Vec<TrashItem>> {
     let guarda = state.lixeira_trava.lock().await;
-    super::versoes::varrer(&state, &guarda).await
+    super::versoes::varrer(&state, &guarda, now_ms()).await
 }
 
 /// Move o item `id` da lixeira `lixeira` para `destino`, sem sobrescrever nada.
@@ -3782,7 +3812,7 @@ mod tests {
         ]);
         crate::state::write_json(&indice_lixeira(&state), &indice).expect("gravar");
 
-        purgar_lixeira_vencida(&state.dir);
+        purgar_lixeira_vencida(&state.dir, now_ms());
 
         assert!(!lixeira.join("velho.txt").exists());
         assert!(lixeira.join("novo.txt").is_file());

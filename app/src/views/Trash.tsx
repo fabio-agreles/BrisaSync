@@ -150,7 +150,7 @@ export function Trash({
           <div>
             <h3 style={{ margin: 0, fontSize: "var(--fs-lg)" }}>{t("Lixeira e versões anteriores")}</h3>
             <p style={{ margin: "4px 0 0", fontSize: "var(--fs-md)", color: "var(--muted)" }}>
-              {t("Arquivos sobrescritos ou apagados neste computador ficam guardados por 30 dias: até 20 versões de cada um (3 se passar de 100 MB) nas pastas de dois sentidos.")}
+              {t("Arquivos sobrescritos ou apagados neste computador ficam guardados por 30 dias. Nas pastas de dois sentidos, são até 20 versões de cada um: as 3 mais recentes sempre, e as outras enquanto couberem em 500 MB.")}
             </p>
           </div>
           {trash.length > 0 ? (

@@ -135,7 +135,7 @@ export function VersoesModal({
         <p className="versoes-nota">
           {eDoisSentidos(pasta)
             ? t(
-                "O que o BrisaSync guardou nos últimos 30 dias ao sincronizar: neste computador, até 20 por arquivo (3 se passar de 100 MB); na nuvem, uma por dia. Versões feitas fora do BrisaSync não aparecem.",
+                "O que o BrisaSync guardou nos últimos 30 dias ao sincronizar. Neste computador, até 20 por arquivo: as 3 mais recentes sempre, e as outras enquanto couberem em 500 MB. Na nuvem, uma por dia. Versões feitas fora do BrisaSync não aparecem.",
               )
             : t(
                 "O que este backup guardou nos últimos 30 dias ao trocar o arquivo. Versões feitas fora do BrisaSync não aparecem.",

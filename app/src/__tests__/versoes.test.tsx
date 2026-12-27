@@ -179,7 +179,7 @@ describe("VersoesModal", () => {
     // Só se sabe o dia: a hora não é inventada.
     expect(linhas[2]).toMatch(/21\/12\/2026.*1,0 KB.*Na nuvem/);
     expect(linhas[2]).not.toMatch(/\d\d:\d\d/);
-    expect(screen.getByText(/até 20 por arquivo/)).toHaveTextContent(/3 se passar de 100 MB/);
+    expect(screen.getByText(/até 20 por arquivo/)).toHaveTextContent(/as 3 mais recentes sempre, e as outras enquanto couberem em 500 MB/);
     expect(screen.getByText(/feitas fora do BrisaSync não aparecem/)).toBeInTheDocument();
   });
 

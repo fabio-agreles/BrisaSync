@@ -386,11 +386,13 @@ Cada pasta é um par `conta:caminho ←→ pasta local`. O app usa `sync/bisync`
   `profiles.json`; as de backup, em `profiles-backup.json`, que as versões até a
   1.2.1 não leem (elas as tratariam como dois sentidos).
 - Lixeira local (substituídos e apagados no computador, 30 dias):
-  `<pasta de dados>/lixeira/<id da pasta>`; versões descartadas em conflitos em
-  `<pasta de dados>/lixeira/conflitos/`.
-- Pastas de backup: cada rodada tem a sua pasta na lixeira
-  (`.brisasync-rodada-…`; na nuvem, dentro da do dia). Uma rodada interrompida
-  deixa a marca `devolucoes/<id da pasta>.json` até o que ela tirou do destino
+  `<pasta de dados>/lixeira/<id da pasta>/.brisasync-rodada-…`, uma pasta por
+  rodada; versões descartadas em conflitos em `<pasta de dados>/lixeira/conflitos/`.
+  Nas pastas de dois sentidos ficam até 20 versões de cada arquivo: as 3 mais
+  recentes sempre, e as outras enquanto a soma das que ficam couber em 500 MB. Nos
+  backups não há esse limite.
+- Pastas de backup na nuvem: a pasta da rodada fica dentro da do dia. Uma rodada
+  interrompida deixa a marca `devolucoes/<id da pasta>.json` até o que ela tirou do destino
   voltar da lixeira.
 - `backups/<id da pasta>.json`: os arquivos que um backup não conseguiu copiar e
   a espera de cada um. `motor.json`: o motor em uso, para a abertura seguinte
