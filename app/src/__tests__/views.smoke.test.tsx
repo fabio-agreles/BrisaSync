@@ -613,7 +613,7 @@ describe("Conflitos: lixeira e textos", () => {
     const antigo = new Date(2026, 10, 28, 22, 52).getTime();
     vi.spyOn(api, "listTrash").mockResolvedValue([
       { ...item, deletedAt: Date.now() - 20 * 86_400_000 },
-      { ...item, id: "t9", name: "velho2.txt", deletedAt: antigo },
+      { ...item, id: "t9", name: "velho2.txt", relativePath: "p/velho2.txt", deletedAt: antigo },
     ] as never);
     render(<Trash notify={vi.fn()} onCountChange={vi.fn()} />);
     await screen.findByText("velho2.txt");

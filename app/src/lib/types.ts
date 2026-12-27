@@ -339,6 +339,17 @@ export type TrashItem = {
   profileId: string | null;
 };
 
+/** Uma versão antiga de um arquivo, guardada numa das lixeiras do app. */
+export type Versao = {
+  id: string;
+  /** Quando ela deu lugar a outra, ou foi apagada (ms). */
+  quando: number;
+  /** Só se sabe o dia. */
+  soDia: boolean;
+  tamanho: number;
+  onde: "computador" | "nuvem";
+};
+
 export type AccountUsage = {
   account: string;
   label: string;

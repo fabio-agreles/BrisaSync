@@ -1383,6 +1383,104 @@ a {
   color: var(--text);
 }
 
+/* ---------- lixeira e versões anteriores ---------- */
+
+.lixeira-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: var(--radius-brand);
+  background: var(--surface-2);
+}
+
+.lixeira-outra {
+  margin-left: 22px;
+}
+
+.lixeira-nome {
+  overflow: hidden;
+  font-size: var(--fs-md);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lixeira-dados {
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+
+.lixeira-item .lixeira-mais {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 2px 0 0 -6px;
+  font-size: var(--fs-sm);
+}
+
+.lixeira-acoes {
+  display: flex;
+  flex-shrink: 0;
+  gap: 6px;
+}
+
+.versoes {
+  display: grid;
+  gap: 12px;
+}
+
+.versoes p {
+  margin: 0;
+}
+
+.versoes-arquivo {
+  font-size: var(--fs-md);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.versoes-nota {
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+
+.versoes-lista {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.versoes-lista li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: var(--radius-brand);
+  background: var(--surface-2);
+  font-size: var(--fs-md);
+}
+
+.versoes-lista li > div {
+  display: grid;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.versoes-lista li span {
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+
+.versoes-lista .btn[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: default;
+}
+
 /* ---------- cópia entre nuvens ---------- */
 
 /* Só recebe foco por código, ao fechar o painel. */

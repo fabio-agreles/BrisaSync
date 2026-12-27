@@ -1,12 +1,22 @@
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Icon } from "../components/Icons";
 import { Modal } from "../components/Modal";
+import { VersoesModal } from "../components/VersoesModal";
 import { api, errorCode, errorMessage, isDesktop } from "../lib/bridge";
 import { formatBytes, fullDateTime, relativeTime } from "../lib/format";
 import { useT } from "../lib/i18n";
 import type { Account, Profile, TrashItem } from "../lib/types";
+import { modoDaPasta } from "../lib/modoDaPasta";
+import { agruparPorCaminho } from "../lib/versoes";
 import { LixeiraDaNuvem } from "./LixeiraDaNuvem";
+
+/// Passados 7 dias o tempo relativo já é uma data: não repete.
+function dataDe({ deletedAt }: TrashItem): string {
+  return Date.now() - deletedAt < 7 * 86_400_000
+    ? `${relativeTime(deletedAt)} (${fullDateTime(deletedAt)})`
+    : fullDateTime(deletedAt);
+}
 
 export function Trash({
   notify,
@@ -38,6 +48,11 @@ export function Trash({
   // Itens com seletor de pasta ou restauração em curso: um segundo clique não abre outro diálogo.
   const [restaurando, setRestaurando] = useState<Set<string>>(() => new Set());
 
+  const grupos = useMemo(() => agruparPorCaminho(trash), [trash]);
+  // Arquivos (pelo caminho) com as outras versões à mostra.
+  const [abertos, setAbertos] = useState<Set<string>>(() => new Set());
+  const [versoesDe, setVersoesDe] = useState<{ pasta: Profile; caminho: string } | null>(null);
+
   const loadTrash = useCallback(async () => {
     try {
       const lista = await api.listTrash();
@@ -63,6 +78,21 @@ export function Trash({
     },
     [profiles],
   );
+
+  /// A pasta e o caminho dentro dela, se ela ainda está no app.
+  const noApp = (item: TrashItem) => {
+    const pasta = profiles.find((p) => p.id === item.profileId);
+    return pasta && modoDaPasta(pasta)
+      ? { pasta, caminho: item.relativePath.slice(pasta.id.length + 1) }
+      : null;
+  };
+
+  const alternar = (caminho: string) =>
+    setAbertos((atual) => {
+      const novo = new Set(atual);
+      if (!novo.delete(caminho)) novo.add(caminho);
+      return novo;
+    });
 
   const restoreItem = useCallback(
     async (item: TrashItem) => {
@@ -120,7 +150,7 @@ export function Trash({
           <div>
             <h3 style={{ margin: 0, fontSize: "var(--fs-lg)" }}>{t("Lixeira e versões anteriores")}</h3>
             <p style={{ margin: "4px 0 0", fontSize: "var(--fs-md)", color: "var(--muted)" }}>
-              {t("Arquivos sobrescritos ou apagados neste computador ficam guardados por 30 dias.")}
+              {t("Arquivos sobrescritos ou apagados neste computador ficam guardados por 30 dias: até 20 versões de cada um (3 se passar de 100 MB) nas pastas de dois sentidos.")}
             </p>
           </div>
           {trash.length > 0 ? (
@@ -154,55 +184,94 @@ export function Trash({
           )
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            {trash.map((item) => (
-              <div
-                key={item.id}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 12,
-                  padding: "8px 10px",
-                  borderRadius: "var(--radius-brand)",
-                  background: "var(--surface-2, rgba(0,0,0,0.03))",
-                }}
-              >
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontSize: "var(--fs-md)", fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {item.name}
+            {grupos.map(([item, ...outras]) => {
+              const aberto = abertos.has(item.relativePath);
+              const doApp = noApp(item);
+              return (
+                <Fragment key={item.relativePath}>
+                  <div className="lixeira-item">
+                    <div style={{ minWidth: 0 }}>
+                      <div className="lixeira-nome">{item.name}</div>
+                      <div className="lixeira-dados" title={item.relativePath}>
+                        {[formatBytes(item.size), origemDe(item), dataDe(item)]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </div>
+                      {outras.length > 0 ? (
+                        <button
+                          className="link-btn lixeira-mais"
+                          aria-expanded={aberto}
+                          aria-label={t("{n} versões guardadas de {arquivo}", {
+                            n: outras.length + 1,
+                            arquivo: item.name,
+                          })}
+                          onClick={() => alternar(item.relativePath)}
+                        >
+                          <Icon name={aberto ? "chevron-down" : "chevron-right"} size={13} />
+                          {t("{n} versões guardadas", { n: outras.length + 1 })}
+                        </button>
+                      ) : null}
+                    </div>
+                    <div className="lixeira-acoes">
+                      {doApp ? (
+                        <button
+                          className="btn sm ghost"
+                          onClick={() => setVersoesDe(doApp)}
+                          aria-label={t("Versões anteriores de {nome}", { nome: item.name })}
+                        >
+                          <Icon name="clock" size={13} />
+                          {t("Versões anteriores")}
+                        </button>
+                      ) : null}
+                      <button
+                        className="btn sm ghost"
+                        onClick={() => void restoreItem(item)}
+                        disabled={restaurando.has(item.id)}
+                        aria-label={t("Restaurar {arquivo}", { arquivo: item.name })}
+                      >
+                        <Icon name="download" size={13} />
+                        {t("Restaurar")}
+                      </button>
+                    </div>
                   </div>
-                  <div
-                    style={{ fontSize: "var(--fs-sm)", color: "var(--muted)" }}
-                    title={item.relativePath}
-                  >
-                    {[
-                      formatBytes(item.size),
-                      origemDe(item),
-                      // Passados 7 dias o tempo relativo já é uma data: não repete.
-                      Date.now() - item.deletedAt < 7 * 86_400_000
-                        ? `${relativeTime(item.deletedAt)} (${fullDateTime(item.deletedAt)})`
-                        : fullDateTime(item.deletedAt),
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </div>
-                </div>
-                <button
-                  className="btn sm ghost"
-                  onClick={() => void restoreItem(item)}
-                  disabled={restaurando.has(item.id)}
-                  aria-label={t("Restaurar {arquivo}", { arquivo: item.name })}
-                >
-                  <Icon name="download" size={13} />
-                  {t("Restaurar")}
-                </button>
-              </div>
-            ))}
+                  {aberto
+                    ? outras.map((outra) => (
+                        <div key={outra.id} className="lixeira-item lixeira-outra">
+                          <div className="lixeira-dados">
+                            {[formatBytes(outra.size), dataDe(outra)].join(" · ")}
+                          </div>
+                          <button
+                            className="btn sm ghost"
+                            onClick={() => void restoreItem(outra)}
+                            disabled={restaurando.has(outra.id)}
+                            aria-label={t("Restaurar {arquivo}, guardada em {quando}", {
+                              arquivo: outra.name,
+                              quando: fullDateTime(outra.deletedAt),
+                            })}
+                          >
+                            <Icon name="download" size={13} />
+                            {t("Restaurar")}
+                          </button>
+                        </div>
+                      ))
+                    : null}
+                </Fragment>
+              );
+            })}
           </div>
         )}
       </section>
 
       <LixeiraDaNuvem accounts={accounts} notify={notify} onEsvaziada={onCloudTrashEmptied} />
+
+      {versoesDe ? (
+        <VersoesModal
+          pasta={versoesDe.pasta}
+          caminho={versoesDe.caminho}
+          notify={notify}
+          onClose={() => setVersoesDe(null)}
+        />
+      ) : null}
 
       {confirmarEsvaziar ? (
         <Modal

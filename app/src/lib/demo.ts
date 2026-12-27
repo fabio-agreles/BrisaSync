@@ -17,6 +17,7 @@ import type {
   Settings,
   Snapshot,
   Transfer,
+  Versao,
 } from "./types";
 import { eBackup, modoDaPasta } from "./modoDaPasta";
 import { nomeDoDia } from "./volume";
@@ -691,15 +692,31 @@ class DemoBackend {
     {
       id: "t1",
       name: "Relatório final (antigo).docx",
-      relativePath: "Documentos/Relatórios/Relatório final.docx",
+      relativePath: "demo-3/Relatórios/Relatório final (antigo).docx",
       size: 2.4 * MB,
       deletedAt: now() - 3 * 60 * 60_000,
       profileId: "demo-3",
     },
     {
+      id: "t3",
+      name: "Relatório final (antigo).docx",
+      relativePath: "demo-3/Relatórios/Relatório final (antigo).docx",
+      size: 2.3 * MB,
+      deletedAt: now() - 26 * 60 * 60_000,
+      profileId: "demo-3",
+    },
+    {
+      id: "t4",
+      name: "Relatório final (antigo).docx",
+      relativePath: "demo-3/Relatórios/Relatório final (antigo).docx",
+      size: 1.9 * MB,
+      deletedAt: now() - 12 * 24 * 60 * 60_000,
+      profileId: "demo-3",
+    },
+    {
       id: "t2",
       name: "IMG_0412.jpg",
-      relativePath: "Fotos/viagem/IMG_0412.jpg",
+      relativePath: "demo-2/viagem/IMG_0412.jpg",
       size: 6.1 * MB,
       deletedAt: now() - 9 * 24 * 60 * 60_000,
       profileId: "demo-2",
@@ -718,6 +735,41 @@ class DemoBackend {
 
   async emptyTrash(): Promise<void> {
     this.trash = [];
+  }
+
+  async listVersions(profileId: string, caminho: string): Promise<Versao[]> {
+    await delay(120);
+    return this.trash
+      .filter((item) => item.relativePath === `${profileId}/${caminho}`)
+      .map((item) => ({
+        id: `computador:${item.id}`,
+        quando: item.deletedAt,
+        soDia: false,
+        tamanho: item.size,
+        onde: "computador" as const,
+      }));
+  }
+
+  // A conta do OneDrive da demonstração não responde: mostra o aviso da tela.
+  async listCloudVersions(profileId: string, caminho: string): Promise<Versao[]> {
+    await delay(700);
+    const conta = this.profiles.find((item) => item.id === profileId)?.account;
+    if (conta === "trabalho") throw new Error("dial tcp: i/o timeout");
+    const dia = 24 * 60 * 60_000;
+    return [2, 5].map((dias) => ({
+      id: `nuvem:${profileId}/${dias}/${caminho}`,
+      quando: Math.floor(now() / dia - dias) * dia + dia / 2,
+      soDia: true,
+      tamanho: (3 - dias / 5) * MB,
+      onde: "nuvem" as const,
+    }));
+  }
+
+  async restoreVersion(id: string): Promise<string> {
+    await delay(500);
+    return id.startsWith("nuvem:")
+      ? "pessoal:Fotos/viagem/IMG_0412 (versão de 22-12-2026).jpg"
+      : "~/BrisaSync/Trabalho/Relatórios/Relatório final (versão de 22-12-2026 10h10).docx";
   }
 
   // Lixeira na nuvem do modo demonstração: só a primeira conta tem algo.

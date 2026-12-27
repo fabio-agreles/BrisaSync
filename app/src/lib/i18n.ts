@@ -131,8 +131,29 @@ const EN: Record<string, string> = {
   "Restaurado para {caminho}": "Restored to {caminho}",
   "Lixeira esvaziada.": "Trash emptied.",
   "Lixeira e versões anteriores": "Trash and previous versions",
-  "Arquivos sobrescritos ou apagados neste computador ficam guardados por 30 dias.":
-    "Files overwritten or deleted on this computer are kept for 30 days.",
+  "Versões anteriores": "Previous versions",
+  "Versões anteriores de {nome}": "Previous versions of {nome}",
+  "{n} versões guardadas": "{n} versions kept",
+  "{n} versões guardadas de {arquivo}": "{n} versions kept of {arquivo}",
+  "Restaurar {arquivo}, guardada em {quando}": "Restore {arquivo}, kept on {quando}",
+  "O que o BrisaSync guardou nos últimos 30 dias ao sincronizar: neste computador, até 20 por arquivo (3 se passar de 100 MB); na nuvem, uma por dia. Versões feitas fora do BrisaSync não aparecem.":
+    "What BrisaSync kept over the last 30 days while syncing: on this computer, up to 20 per file (3 if it is over 100 MB); in the cloud, one per day. Versions made outside BrisaSync do not appear.",
+  "O que este backup guardou nos últimos 30 dias ao trocar o arquivo. Versões feitas fora do BrisaSync não aparecem.":
+    "What this backup kept over the last 30 days when replacing the file. Versions made outside BrisaSync do not appear.",
+  "Não foi possível ver as versões guardadas neste computador.": "Couldn't read the versions kept on this computer.",
+  "Não foi possível ver as versões guardadas na nuvem.": "Couldn't read the versions kept in the cloud.",
+  "Na nuvem ({conta})": "In the cloud ({conta})",
+  "Restaurar como cópia": "Restore as a copy",
+  "Restaurar como cópia a versão de {quando}": "Restore as a copy the version from {quando}",
+  "Restaurando…": "Restoring…",
+  "Cópia criada: {caminho}": "Copy created: {caminho}",
+  "Procurando na nuvem…": "Looking in the cloud…",
+  "Nenhuma versão guardada. Quando uma sincronização trocar ou apagar este arquivo, a versão antiga aparece aqui.":
+    "No versions kept. When a sync replaces or deletes this file, the old version appears here.",
+  "A cópia fica ao lado do arquivo, com a data no nome. O arquivo atual não muda.":
+    "The copy is placed next to the file, with the date in its name. The current file does not change.",
+  "Arquivos sobrescritos ou apagados neste computador ficam guardados por 30 dias: até 20 versões de cada um (3 se passar de 100 MB) nas pastas de dois sentidos.":
+    "Files overwritten or deleted on this computer are kept for 30 days: up to 20 versions of each (3 if it is over 100 MB) in two-way folders.",
   "Lixeira na nuvem": "Cloud trash",
   "Na nuvem, o que a sincronização apaga ou substitui fica 30 dias na pasta .brisasync-lixeira de cada conta e ocupa espaço da sua cota.":
     "In the cloud, whatever syncing deletes or replaces stays 30 days in each account's .brisasync-lixeira folder and takes up space in your quota.",

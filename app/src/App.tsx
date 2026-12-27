@@ -709,6 +709,7 @@ export default function App() {
               onOpenAccounts={() => setView("dashboard")}
               copiando={entreNuvens.andando}
               onCopiaIniciada={() => void entreNuvens.reler()}
+              profiles={profiles}
               notify={notify}
             />
           ) : null}

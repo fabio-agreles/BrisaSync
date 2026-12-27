@@ -3,11 +3,13 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ask, open } from "@tauri-apps/plugin-dialog";
 import { CopiarParaNuvemModal } from "../components/CopiarParaNuvemModal";
 import { Icon } from "../components/Icons";
+import { VersoesModal } from "../components/VersoesModal";
 import { causaDoErro } from "../lib/erros";
 import { api, errorCode, errorMessage, isDesktop } from "../lib/bridge";
 import { formatBytes, joinPath, parentPath } from "../lib/format";
 import { locale, useT } from "../lib/i18n";
-import type { Account, FolderSize, RemoteEntry } from "../lib/types";
+import type { Account, FolderSize, Profile, RemoteEntry } from "../lib/types";
+import { arquivoNaPasta } from "../lib/versoes";
 
 const MSG_PASTA_SINCRONIZANDO_PT =
   "Essa pasta está sincronizando agora. Tente de novo quando a rodada terminar.";
@@ -22,6 +24,7 @@ export function Files({
   onOpenAccounts,
   copiando = false,
   onCopiaIniciada,
+  profiles = [],
   notify,
 }: {
   accounts: Account[];
@@ -36,6 +39,8 @@ export function Files({
   /// Já há uma cópia entre nuvens em curso: só uma por vez.
   copiando?: boolean;
   onCopiaIniciada?: () => void;
+  /// Pastas do app: os arquivos delas têm versões anteriores.
+  profiles?: Profile[];
   notify: (message: string, kind?: "info" | "ok" | "error") => void;
 }) {
   const t = useT();
@@ -80,6 +85,8 @@ export function Files({
   const [dragging, setDragging] = useState(false);
   /// O item a copiar para outra nuvem, com a conta da listagem em que ele apareceu.
   const [aCopiar, setACopiar] = useState<{ conta: string; item: RemoteEntry } | null>(null);
+  /// O arquivo com as versões anteriores abertas.
+  const [versoesDe, setVersoesDe] = useState<{ pasta: Profile; caminho: string } | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
 
   const load = useCallback(async () => {
@@ -423,6 +430,10 @@ export function Files({
     }
   }, [atual, notify, selected, setBusy, t]);
 
+  /// A pasta do app que cobre o arquivo: só o que ela troca ou apaga fica guardado.
+  const noApp = (entry: RemoteEntry) =>
+    entry.isDir || !atual ? null : arquivoNaPasta(profiles, accounts, atual.account, entry.path);
+
   const segments = path.split("/").filter(Boolean);
 
   if (accounts.length === 0) {
@@ -727,6 +738,19 @@ export function Files({
                           />
                         </button>
                       ) : null}
+                      {noApp(entry) ? (
+                        <button
+                          className="tiny-btn"
+                          title={t("Versões anteriores")}
+                          aria-label={t("Versões anteriores de {nome}", { nome: entry.name })}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setVersoesDe(noApp(entry));
+                          }}
+                        >
+                          <Icon name="clock" size={14} />
+                        </button>
+                      ) : null}
                       {accounts.length > 1 && atual ? (
                         <button
                           className="tiny-btn"
@@ -813,6 +837,16 @@ export function Files({
           item={aCopiar.item}
           onClose={() => setACopiar(null)}
           onComecou={() => onCopiaIniciada?.()}
+        />
+      ) : null}
+
+      {versoesDe ? (
+        <VersoesModal
+          pasta={versoesDe.pasta}
+          caminho={versoesDe.caminho}
+          notify={notify}
+          onClose={() => setVersoesDe(null)}
+          aoRestaurar={() => void recarregarSeAberta()}
         />
       ) : null}
 

@@ -22,6 +22,7 @@ import type {
   Settings,
   Snapshot,
   UpdateInfo,
+  Versao,
 } from "./types";
 import { demoBackend } from "./demo";
 import { t } from "./i18n";
@@ -87,6 +88,12 @@ export type Backend = {
   listTrash(): Promise<import("./types").TrashItem[]>;
   restoreTrashItem(id: string, destinationDir: string): Promise<string>;
   emptyTrash(): Promise<void>;
+  /** Versões de `caminho` (dentro da pasta) na lixeira deste computador. */
+  listVersions(profileId: string, caminho: string): Promise<Versao[]>;
+  /** As da lixeira na nuvem: consulta a conta, e pode falhar ou demorar. */
+  listCloudVersions(profileId: string, caminho: string): Promise<Versao[]>;
+  /** Copia a versão para um arquivo novo ao lado do original e devolve o caminho. */
+  restoreVersion(id: string): Promise<string>;
   /** Quanto a `.brisasync-lixeira` (lixeira na nuvem) ocupa na conta. */
   cloudTrashUsage(account: string): Promise<FolderSize>;
   /** Para as medidas da lixeira na nuvem em curso (a tela saiu). */
@@ -184,6 +191,9 @@ const desktop: Backend = {
   listTrash: () => invoke("list_trash"),
   restoreTrashItem: (id, destinationDir) => invoke("restore_trash_item", { id, destinationDir }),
   emptyTrash: () => invoke("empty_trash"),
+  listVersions: (profileId, caminho) => invoke("list_versions", { profileId, caminho }),
+  listCloudVersions: (profileId, caminho) => invoke("list_cloud_versions", { profileId, caminho }),
+  restoreVersion: (id) => invoke("restore_version", { id }),
   cloudTrashUsage: (account) => invoke("cloud_trash_usage", { account }),
   cancelCloudTrashUsage: () => invoke("cancel_cloud_trash_usage"),
   cloudTrashEmptying: () => invoke("cloud_trash_emptying"),
@@ -249,6 +259,9 @@ const demo: Backend = {
   listTrash: () => demoBackend.listTrash(),
   restoreTrashItem: (id, destinationDir) => demoBackend.restoreTrashItem(id, destinationDir),
   emptyTrash: () => demoBackend.emptyTrash(),
+  listVersions: (profileId, caminho) => demoBackend.listVersions(profileId, caminho),
+  listCloudVersions: (profileId, caminho) => demoBackend.listCloudVersions(profileId, caminho),
+  restoreVersion: (id) => demoBackend.restoreVersion(id),
   cloudTrashUsage: (account) => demoBackend.cloudTrashUsage(account),
   cancelCloudTrashUsage: async () => {},
   cloudTrashEmptying: () => demoBackend.cloudTrashEmptying(),
