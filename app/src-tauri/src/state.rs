@@ -179,6 +179,9 @@ pub struct AppState {
     /// rodadas: ficam fora de `jobs`, e a própria prévia para a tarefa dela no
     /// rclone (`commands::previa`).
     previas: std::sync::Mutex<Previas>,
+    /// Quando a parada de cada tarefa `(id, geração)` foi pedida, e se já se avisou
+    /// que ela não se confirma (ver `commands::soltar_motor_preso`).
+    paradas_desde: std::sync::Mutex<HashMap<(u64, u64), (std::time::Instant, bool)>>,
 }
 
 #[derive(Default)]
@@ -583,6 +586,7 @@ impl AppState {
             entre_nuvens: crate::commands::EntreNuvens::default(),
             na_fila: std::sync::Mutex::new(HashSet::new()),
             previas: std::sync::Mutex::default(),
+            paradas_desde: std::sync::Mutex::default(),
         }
     }
 
@@ -984,8 +988,46 @@ impl AppState {
         if let Some(record) = self.jobs.lock().await.get_mut(&job_id) {
             if record.geracao == geracao {
                 record.parada_pedida = true;
+                self.paradas_desde()
+                    .entry((job_id, geracao))
+                    .or_insert_with(|| (std::time::Instant::now(), false));
             }
         }
+    }
+
+    fn paradas_desde(
+        &self,
+    ) -> std::sync::MutexGuard<'_, HashMap<(u64, u64), (std::time::Instant, bool)>> {
+        self.paradas_desde.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Das tarefas `ativas`, as que passaram do `prazo` sem confirmar a parada pedida.
+    /// Esquece as que já terminaram.
+    pub fn paradas_vencidas(
+        &self,
+        ativas: &[(u64, u64)],
+        prazo: std::time::Duration,
+    ) -> Vec<(u64, u64)> {
+        let mut desde = self.paradas_desde();
+        desde.retain(|tarefa, _| ativas.contains(tarefa));
+        let vencidas = desde
+            .iter()
+            .filter(|(_, (quando, _))| quando.elapsed() >= prazo);
+        let mut vencidas: Vec<(u64, u64)> = vencidas.map(|(tarefa, _)| *tarefa).collect();
+        vencidas.sort_unstable();
+        vencidas
+    }
+
+    /// `true` = alguma delas ainda não tinha aviso.
+    pub fn avisar_da_parada_vencida(&self, tarefas: &[(u64, u64)]) -> bool {
+        let mut desde = self.paradas_desde();
+        let mut nova = false;
+        for tarefa in tarefas {
+            if let Some((_, avisada)) = desde.get_mut(tarefa) {
+                nova |= !std::mem::replace(avisada, true);
+            }
+        }
+        nova
     }
 
     /// Tarefas com parada pedida e ainda não confirmada.

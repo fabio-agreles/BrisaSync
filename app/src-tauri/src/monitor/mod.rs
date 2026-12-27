@@ -547,7 +547,8 @@ async fn insistir_nas_paradas(app: &AppHandle, state: &AppState) {
     }
     let total = ids.len();
     let falhas = crate::commands::parar_tarefas_em(state, ids, Duration::ZERO).await;
-    if falhas < total {
+    let soltou = falhas > 0 && crate::commands::soltar_motor_preso(state).await;
+    if falhas < total || soltou {
         let _ = app.emit("sync://changed", ());
         let _ = app.emit("sync://snapshot", snapshot(state).await);
     }

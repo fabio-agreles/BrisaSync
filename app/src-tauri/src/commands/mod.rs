@@ -432,6 +432,8 @@ mod teste_medida;
 
 #[cfg(test)]
 mod teste_modo;
+#[cfg(all(test, unix))]
+mod teste_motor_preso;
 
 #[cfg(test)]
 mod teste_portabilidade;

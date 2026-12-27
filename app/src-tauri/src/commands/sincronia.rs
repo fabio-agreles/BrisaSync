@@ -905,6 +905,75 @@ pub(crate) async fn avisar_parada_pendente(state: &AppState, falhas: usize, past
         .await;
 }
 
+/// Quanto uma parada pedida pode ficar sem confirmação antes de o motor ser reiniciado.
+pub(crate) const PRAZO_DO_MOTOR_PRESO: Duration =
+    Duration::from_secs(if cfg!(test) { 2 } else { 60 });
+
+/// Reinicia o motor quando uma tarefa que o app mandou parar não confirma a parada em
+/// `PRAZO_DO_MOTOR_PRESO`: num disco de rede que parou de responder ela não termina
+/// nunca, e a fila inteira a esperaria. As listas guardadas e a marca do backup cobrem
+/// a interrupção. Uma tarefa sem parada pedida nunca passa por aqui.
+///
+/// Com outra tarefa ou transferência em curso, que o reinício cortaria, avisa uma vez
+/// e espera por ela. Uma prévia não precisa entrar na conta: ela só simula com a vez e
+/// sem tarefa pendente, então agora no máximo espera por esta.
+///
+/// `true` = mudou algo para a tela.
+pub(crate) async fn soltar_motor_preso(state: &AppState) -> bool {
+    // Sob a admissão, nenhuma rodada ou transferência começa entre a conferência e o
+    // reinício. Ocupada, fica para o próximo tique.
+    let Ok(admissao) = state.admissao.try_lock() else {
+        return false;
+    };
+    let ativas = state.tarefas_ativas().await;
+    let presas = state.paradas_vencidas(&ativas, PRAZO_DO_MOTOR_PRESO);
+    if presas.is_empty() {
+        return false;
+    }
+    let pasta = match state.registro_do_job(presas[0].0, presas[0].1).await {
+        Some(record) => record.profile_id,
+        None => return false,
+    };
+    let ha_outra = presas.len() < ativas.len()
+        || state.transferencias.load(Ordering::SeqCst) > 0
+        || state.conexao.try_lock().is_err();
+    if ha_outra {
+        drop(admissao);
+        if !state.avisar_da_parada_vencida(&presas) {
+            return false;
+        }
+        state
+            .push_activity(
+                "error",
+                crate::idioma::texto("Parada não confirmada", "Stop not confirmed"),
+                crate::idioma::texto(
+                    "Uma tarefa não parou quando foi pedido, talvez por um disco de rede que não responde. O motor será reiniciado quando o que ainda está em andamento terminar.",
+                    "A job did not stop when asked, maybe because of a network disk that is not responding. The engine will restart when what is still in progress finishes.",
+                ),
+                Some(&pasta),
+            )
+            .await;
+        return true;
+    }
+    state.rclone.stop_na_geracao(state.rclone.geracao()).await;
+    for (job_id, geracao) in presas {
+        concluir_parada(state, job_id, geracao, None).await;
+    }
+    drop(admissao);
+    state
+        .push_activity(
+            "info",
+            crate::idioma::texto("Motor reiniciado", "Engine restarted"),
+            crate::idioma::texto(
+                "Uma tarefa não parou quando foi pedido, talvez por um disco de rede que não responde. O motor foi reiniciado para as outras pastas poderem seguir.",
+                "A job did not stop when asked, maybe because of a network disk that is not responding. The engine was restarted so the other folders can go on.",
+            ),
+            Some(&pasta),
+        )
+        .await;
+    true
+}
+
 /// Código do erro de uma rodada recusada ou abandonada porque o app está pausado.
 pub(crate) const PAUSADA: &str = "pausada";
 

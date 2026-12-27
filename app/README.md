@@ -475,6 +475,12 @@ Cada pasta é um par `conta:caminho ←→ pasta local`. O app usa `sync/bisync`
   backup, guarda a cópia quebrada como `.corrompido` e avisa na atividade — em vez
   de abrir “vazio” e apagar o resto na gravação seguinte.
 - O daemon é filho do app e é encerrado na saída; perfis e jobs são descartados.
+- Uma pasta por vez: enquanto uma sincroniza, as outras esperam na fila. Se a dela
+  fica num disco de rede que parou de responder, a rodada pode não terminar nunca.
+  Pausar resolve: se o motor não confirmar a parada em cerca de 1 minuto, o app o
+  reinicia (depois de qualquer envio ou cópia em curso). O app não avisa sozinho que
+  uma rodada não avança, porque não dá para saber: ao comparar um arquivo enorme, os
+  números do rclone também ficam parados (medido com 40 GB, no 1.75.2).
 - Fechar a janela **não** encerra o app: ele continua na bandeja. Use **Sair** nos
   ajustes ou o menu da bandeja.
 - O bisync altera arquivos nos dois lados por definição. Use uma pasta descartável

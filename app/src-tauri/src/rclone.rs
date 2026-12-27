@@ -806,11 +806,18 @@ impl Rclone {
             }
         }
         let _ = daemon.child.start_kill();
-        if daemon.child.wait().await.is_ok() {
+        // Preso num disco que não responde, nem morto ele sai logo, e a trava do motor
+        // pararia o app. Sem a saída, o registro fica, e o próximo motor o trata como o
+        // de uma execução anterior (`motor_orfao`): os backups esperam ele sumir.
+        let saida = tokio::time::timeout(PRAZO_DEPOIS_DO_KILL, daemon.child.wait()).await;
+        if saida.is_ok_and(|saida| saida.is_ok()) {
             self.anotar_saida();
         }
     }
 }
+
+/// Quanto `parar_daemon` espera o processo sumir depois de matá-lo.
+const PRAZO_DEPOIS_DO_KILL: Duration = Duration::from_secs(5);
 
 /// Variáveis de ambiente do rclone que tiram o log do stderr ou o calam.
 const VARIAVEIS_QUE_DESVIAM_O_LOG: [&str; 4] = [
