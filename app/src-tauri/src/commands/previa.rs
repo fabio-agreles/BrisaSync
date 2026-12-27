@@ -295,6 +295,7 @@ fn ler_log(log: &str, remote: &str, local: &str) -> Previa {
     let mut copias: HashMap<String, Option<u64>> = HashMap::new();
     let mut exclusoes: HashMap<String, Option<u64>> = HashMap::new();
     let mut dos_dois_lados: HashSet<String> = HashSet::new();
+    let mut em_conflito: HashSet<String> = HashSet::new();
     for bruta in log.lines() {
         let linha = texto::sem_cores(bruta);
         let Some(mensagem) = texto::mensagem_da_linha(&linha) else {
@@ -321,11 +322,41 @@ fn ler_log(log: &str, remote: &str, local: &str) -> Previa {
             // mudaram para o mesmo conteúdo dos dois lados têm o aviso acima,
             // mas o rclone os reconhece como iguais.
             if dos_dois_lados.remove(nome) {
+                em_conflito.insert(nome.to_string());
                 previa.conflitos.somar(nome.to_string(), None);
             }
         }
     }
+    let mut mudancas: Vec<(String, &'static str)> = Vec::new();
     texto::cada_mudanca_simulada(log, remote, local, |nome, acao| {
+        mudancas.push((nome, acao));
+    });
+    let enviados: HashSet<String> = mudancas
+        .iter()
+        .filter(|(_, acao)| *acao == "sent")
+        .map(|(nome, _)| nome.clone())
+        .collect();
+    // Um conflito novo toma o lugar das cópias do anterior ainda por resolver, e o que
+    // mudou nelas também entra na fila. Aqui fica só o que a rodada faz de fato
+    // (conferido no disco): a cópia nas duas direções sobe, e a que se apagou volta,
+    // menos a da nuvem apagada neste computador.
+    let engano = |nome: &str, acao: &str| {
+        let copia_de = |fim: &str| {
+            let base = nome.strip_suffix(fim);
+            base.is_some_and(|base| em_conflito.contains(base))
+        };
+        let (da_nuvem, daqui) = (copia_de("..path1"), copia_de("..path2"));
+        match acao {
+            "sent" => false,
+            "received" => daqui || (da_nuvem && enviados.contains(nome)),
+            "deletedRemote" => da_nuvem || daqui,
+            _ => daqui,
+        }
+    };
+    for (nome, acao) in mudancas {
+        if engano(&nome, acao) {
+            continue;
+        }
         let (grupo, tamanhos) = match acao {
             "sent" => (&mut previa.enviar, &copias),
             "received" => (&mut previa.baixar, &copias),
@@ -335,7 +366,7 @@ fn ler_log(log: &str, remote: &str, local: &str) -> Previa {
         };
         let bytes = tamanhos.get(&nome).copied().flatten();
         grupo.somar(nome, bytes);
-    });
+    }
     previa
 }
 

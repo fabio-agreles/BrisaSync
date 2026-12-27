@@ -280,29 +280,36 @@ fn pelo_disco(
     ressincroniza: bool,
 ) -> [Nomes; 5] {
     let (nuvem, local) = (relativos(&p.nuvem), relativos(&p.local));
-    let novo = |nome: &String| !nuvem_antes.contains_key(nome) && !local_antes.contains_key(nome);
+    // O arquivo dos dois lados deu lugar às duas versões. As cópias podem já existir,
+    // de um conflito anterior.
     let conflitos: Nomes = nuvem
         .keys()
-        .filter(|nome| novo(nome))
         .filter_map(|nome| nome.strip_suffix("..path1"))
+        .filter(|nome| nuvem_antes.contains_key(*nome) && local_antes.contains_key(*nome))
+        .filter(|nome| !nuvem.contains_key(*nome) && !local.contains_key(*nome))
         .map(str::to_string)
         .collect();
     // A versão de cada lado só troca de nome ali; quem viaja é a do outro.
-    let chegou = |antes: &BTreeMap<String, (Vec<u8>, _)>, depois: &BTreeMap<_, _>, daqui: &str| {
-        depois
-            .iter()
-            .filter(|(nome, _)| !(novo(nome) && nome.ends_with(daqui)))
-            .filter(
-                |(nome, agora): &(&String, &(Vec<u8>, std::time::SystemTime))| {
-                    antes.get(*nome).is_none_or(|era| {
-                        // Na ressincronização, só a data não conta como cópia.
-                        era.0 != agora.0 || (!ressincroniza && era.1 != agora.1)
-                    })
-                },
-            )
-            .map(|(nome, _)| nome.clone())
-            .collect::<Nomes>()
-    };
+    let chegou =
+        |antes: &BTreeMap<String, (Vec<u8>, _)>, depois: &BTreeMap<String, _>, daqui: &str| {
+            depois
+                .iter()
+                .filter(|(nome, agora): &(&String, &(Vec<u8>, _))| {
+                    let base = nome.strip_suffix(daqui);
+                    // A não ser que a do outro lado, mexida lá, tenha tomado o lugar dela.
+                    !base.is_some_and(|base| conflitos.contains(base) && antes[base].0 == agora.0)
+                })
+                .filter(
+                    |(nome, agora): &(&String, &(Vec<u8>, std::time::SystemTime))| {
+                        antes.get(*nome).is_none_or(|era| {
+                            // Na ressincronização, só a data não conta como cópia.
+                            era.0 != agora.0 || (!ressincroniza && era.1 != agora.1)
+                        })
+                    },
+                )
+                .map(|(nome, _)| nome.clone())
+                .collect::<Nomes>()
+        };
     let sumiu = |antes: &BTreeMap<String, _>, depois: &BTreeMap<String, _>| {
         antes
             .keys()
@@ -424,6 +431,83 @@ async fn previa_igual_ao_disco_em_vinte_cenarios_por_semente() {
         "pouco exercitado: {houve:?}"
     );
     p.encerrar().await;
+}
+
+/// Conflito de novo num arquivo cujas cópias do anterior ainda não foram
+/// resolvidas, com elas também mexidas: a prévia conta o que a rodada faz. Fora
+/// daqui: a mesma cópia mudada dos dois lados, que vira um conflito do conflito, e a
+/// da nuvem apagada no computador, que leva a versão nova junto para a lixeira.
+#[tokio::test]
+async fn previa_de_conflito_repetido_conta_como_o_disco() {
+    let Some(p) =
+        PastaDaFila::preparar_na_conta("previarepetido", 30, conta_com_nome_proprio).await
+    else {
+        return;
+    };
+    p.state.settings.lock().await.max_exclusoes = 0;
+    let mut sorte = Sorte(20_261_226);
+    let mut errados = Vec::new();
+    let mut abortadas = 0;
+    for cenario in 0..40 {
+        let ressincroniza = cenario % 8 == 7;
+        let mut feitos = Vec::new();
+        for doc in ["doc.txt", "outro"] {
+            if sorte.ate(4) > 0 {
+                feitos.push(format!("{doc} dos dois lados"));
+                escrever(&p.nuvem, doc, &"n".repeat(1 + sorte.ate(50)));
+                escrever(&p.local, doc, &"c".repeat(60 + sorte.ate(50)));
+            }
+            for fim in ["..path1", "..path2"] {
+                let na_nuvem = sorte.ate(2) == 0;
+                let (lado, onde) = if na_nuvem {
+                    (&p.nuvem, "nuvem")
+                } else {
+                    (&p.local, "aqui")
+                };
+                let copia = format!("{doc}{fim}");
+                let caminho = lado.join(&copia);
+                {
+                    match sorte.ate(4) {
+                        0 => {
+                            feitos.push(format!("{copia} mudou: {onde}"));
+                            fs::write(caminho, "m".repeat(120 + sorte.ate(50))).unwrap();
+                        }
+                        1 if caminho.exists() && (na_nuvem || fim == "..path2") => {
+                            feitos.push(format!("{copia} apagado: {onde}"));
+                            fs::remove_file(caminho).unwrap();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        p.state.profiles.lock().await[0].resync_needed = ressincroniza;
+        let previa = prever(&p.state, "p").await.expect("prévia");
+        let disco = [relativos(&p.nuvem), relativos(&p.local)];
+        if !rodada_do_app(&p.state, "p", false).await.is_empty() {
+            // O rclone não acha a cópia antiga que ia apagar e aborta: a seguinte
+            // acerta. Não há o que comparar.
+            p.state.profiles.lock().await[0].resync_needed = true;
+            assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+            abortadas += 1;
+            continue;
+        }
+        let feito = pelo_disco(&disco, &p, ressincroniza);
+        let grupos = grupos(&previa, &p.nuvem);
+        if grupos != feito {
+            errados.push(format!(
+                "{cenario} {feitos:?}\n  prévia {grupos:?}\n  disco  {feito:?}"
+            ));
+        }
+    }
+    p.encerrar().await;
+    assert!(abortadas < 10, "{abortadas}");
+    assert!(
+        errados.is_empty(),
+        "{}\n{}",
+        errados.len(),
+        errados.join("\n")
+    );
 }
 
 /// Nomes que o rclone escreve entre aspas: prévia, atividade e o eco da pasta
