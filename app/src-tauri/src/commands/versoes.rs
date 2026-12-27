@@ -381,7 +381,8 @@ fn erro_sem_a_versao() -> AppError {
     ))
 }
 
-/// `nome (versão de 22-12-2026 10h10).ext`, na hora do computador.
+/// `nome (guardada em 22-12-2026 10h10).ext`, na hora do computador. É quando a
+/// versão deu lugar a outra; o conteúdo é de antes.
 fn nome_da_versao(nome: &str, quando: u64, so_dia: bool) -> String {
     let segundos = (quando / 1000) as i64;
     let ((ano, mes, dia), minuto) = match relogio_local(segundos).filter(|_| !so_dia) {
@@ -390,8 +391,8 @@ fn nome_da_versao(nome: &str, quando: u64, so_dia: bool) -> String {
     };
     let hora = minuto.map_or(String::new(), |m| format!(" {:02}h{:02}", m / 60, m % 60));
     let versao = crate::idioma::escolhe(
-        format!(" (versão de {dia:02}-{mes:02}-{ano}{hora})"),
-        format!(" (version from {ano}-{mes:02}-{dia:02}{hora})"),
+        format!(" (guardada em {dia:02}-{mes:02}-{ano}{hora})"),
+        format!(" (kept on {ano}-{mes:02}-{dia:02}{hora})"),
     );
     // Um trecho enorme depois do ponto não é extensão, e `nome.` não tem.
     let (base, extensao) = match nome.rfind('.') {
@@ -670,18 +671,18 @@ mod tests {
     #[test]
     fn nome_da_versao_mantem_a_extensao() {
         let so_dia = |nome: &str| nome_da_versao(nome, QUANDO, true);
-        assert_eq!(so_dia("nota.txt"), "nota (versão de 22-12-2026).txt");
-        assert_eq!(so_dia("a.tar.gz"), "a.tar (versão de 22-12-2026).gz");
-        assert_eq!(so_dia("LEIAME"), "LEIAME (versão de 22-12-2026)");
-        assert_eq!(so_dia(".env"), ".env (versão de 22-12-2026)");
+        assert_eq!(so_dia("nota.txt"), "nota (guardada em 22-12-2026).txt");
+        assert_eq!(so_dia("a.tar.gz"), "a.tar (guardada em 22-12-2026).gz");
+        assert_eq!(so_dia("LEIAME"), "LEIAME (guardada em 22-12-2026)");
+        assert_eq!(so_dia(".env"), ".env (guardada em 22-12-2026)");
         // O Windows recusa nome que termina em ponto ou espaço.
-        assert_eq!(so_dia("fim."), "fim. (versão de 22-12-2026)");
+        assert_eq!(so_dia("fim."), "fim. (guardada em 22-12-2026)");
         // A hora é a do computador.
         let ((ano, mes, dia), minuto) = relogio_local((QUANDO / 1000) as i64).unwrap();
         let (hora, minuto) = (minuto / 60, minuto % 60);
         assert_eq!(
             nome_da_versao("é - 🌊 {1}.txt", QUANDO, false),
-            format!("é - 🌊 {{1}} (versão de {dia:02}-{mes:02}-{ano} {hora:02}h{minuto:02}).txt")
+            format!("é - 🌊 {{1}} (guardada em {dia:02}-{mes:02}-{ano} {hora:02}h{minuto:02}).txt")
         );
     }
 

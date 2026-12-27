@@ -144,7 +144,10 @@ const EN: Record<string, string> = {
   "Não foi possível ver as versões guardadas na nuvem.": "Couldn't read the versions kept in the cloud.",
   "Na nuvem ({conta})": "In the cloud ({conta})",
   "Restaurar como cópia": "Restore as a copy",
-  "Restaurar como cópia a versão de {quando}": "Restore as a copy the version from {quando}",
+  "Restaurar como cópia a versão guardada em {quando}": "Restore as a copy the version kept on {quando}",
+  "Guardada em {quando}": "Kept on {quando}",
+  "A data é o dia em que a versão deu lugar a outra ou foi apagada: o conteúdo é de antes.":
+    "The date is the day the version was replaced or deleted: its content is from before that.",
   "Restaurando…": "Restoring…",
   "Cópia criada: {caminho}": "Copy created: {caminho}",
   "Procurando na nuvem…": "Looking in the cloud…",

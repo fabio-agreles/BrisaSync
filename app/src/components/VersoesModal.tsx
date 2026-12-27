@@ -151,11 +151,17 @@ export function VersoesModal({
           : null}
 
         {versoes.length > 0 ? (
+          <p className="versoes-nota">
+            {t("A data é o dia em que a versão deu lugar a outra ou foi apagada: o conteúdo é de antes.")}
+          </p>
+        ) : null}
+
+        {versoes.length > 0 ? (
           <ul className="versoes-lista">
             {versoes.map((versao) => (
               <li key={versao.id}>
                 <div>
-                  <strong>{quando(versao)}</strong>
+                  <strong>{t("Guardada em {quando}", { quando: quando(versao) })}</strong>
                   <span>
                     {formatBytes(versao.tamanho)} ·{" "}
                     {versao.onde === "computador"
@@ -167,7 +173,7 @@ export function VersoesModal({
                   className="btn sm ghost"
                   // Com `disabled`, o foco se perderia no meio da lista.
                   aria-disabled={restaurando !== null}
-                  aria-label={t("Restaurar como cópia a versão de {quando}", { quando: quando(versao) })}
+                  aria-label={t("Restaurar como cópia a versão guardada em {quando}", { quando: quando(versao) })}
                   onClick={() => void restaurar(versao)}
                 >
                   <Icon

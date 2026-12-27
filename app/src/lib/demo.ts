@@ -768,8 +768,8 @@ class DemoBackend {
   async restoreVersion(id: string): Promise<string> {
     await delay(500);
     return id.startsWith("nuvem:")
-      ? "pessoal:Fotos/viagem/IMG_0412 (versão de 22-12-2026).jpg"
-      : "~/BrisaSync/Trabalho/Relatórios/Relatório final (versão de 22-12-2026 10h10).docx";
+      ? "pessoal:Fotos/viagem/IMG_0412 (guardada em 22-12-2026).jpg"
+      : "~/BrisaSync/Trabalho/Relatórios/Relatório final (guardada em 22-12-2026 10h10).docx";
   }
 
   // Lixeira na nuvem do modo demonstração: só a primeira conta tem algo.

@@ -181,12 +181,13 @@ describe("VersoesModal", () => {
     abrir();
     await waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(3));
     const linhas = screen.getAllByRole("listitem").map((li) => li.textContent);
-    expect(linhas[0]).toMatch(/22\/12\/2026.*10:11.*2,0 KB.*Na nuvem/);
+    expect(linhas[0]).toMatch(/^Guardada em 22\/12\/2026.*10:11.*2,0 KB.*Na nuvem/);
     expect(linhas[1]).toMatch(/22\/12\/2026.*10:10.*2,0 KB.*Neste computador/);
     // Só se sabe o dia: a hora não é inventada.
-    expect(linhas[2]).toMatch(/21\/12\/2026.*1,0 KB.*Na nuvem/);
+    expect(linhas[2]).toMatch(/^Guardada em 21\/12\/2026.*1,0 KB.*Na nuvem/);
     expect(linhas[2]).not.toMatch(/\d\d:\d\d/);
     expect(screen.getByText(/até 20 por arquivo/)).toHaveTextContent(/as 3 mais recentes sempre, e as outras enquanto couberem em 500 MB/);
+    expect(screen.getByText(/dia em que a versão deu lugar a outra/)).toBeInTheDocument();
     expect(screen.getByText(/feitas fora do BrisaSync não aparecem/)).toBeInTheDocument();
   });
 
@@ -253,16 +254,16 @@ describe("VersoesModal", () => {
       .mockRejectedValue(new Error("a pasta está vazia"));
     const aoRestaurar = vi.fn();
     const notify = abrir(undefined, { aoRestaurar });
-    const botoes = await screen.findAllByRole("button", { name: /^Restaurar como cópia a versão de / });
+    const botoes = await screen.findAllByRole("button", { name: /^Restaurar como cópia a versão guardada em / });
     fireEvent.click(botoes[0]);
     fireEvent.click(botoes[0]);
     fireEvent.click(botoes[1]);
     expect(restaurar).toHaveBeenCalledTimes(1);
     expect(restaurar).toHaveBeenCalledWith("computador:1");
-    terminar("/home/ana/p/sub/a (versão de 22-12-2026 10h10).txt");
+    terminar("/home/ana/p/sub/a (guardada em 22-12-2026 10h10).txt");
     await waitFor(() =>
       expect(notify).toHaveBeenCalledWith(
-        "Cópia criada: /home/ana/p/sub/a (versão de 22-12-2026 10h10).txt",
+        "Cópia criada: /home/ana/p/sub/a (guardada em 22-12-2026 10h10).txt",
         "ok",
       ),
     );

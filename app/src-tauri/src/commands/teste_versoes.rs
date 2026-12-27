@@ -408,7 +408,10 @@ async fn versoes_dos_dois_lados_voltam_como_copia() {
         Some(p.local.canonicalize().unwrap().join("sub").as_path())
     );
     let base = nome_de(&primeira);
-    assert!(base.starts_with("é - [nota] {1} *🌊 (versão de "), "{base}");
+    assert!(
+        base.starts_with("é - [nota] {1} *🌊 (guardada em "),
+        "{base}"
+    );
     assert_eq!(nome_de(&segunda), base.replace(").txt", ") 2.txt"));
     assert_eq!(
         fs::read_to_string(p.local.join(nome)).unwrap(),
@@ -549,7 +552,7 @@ async fn so_restaura_o_que_esta_na_lixeira_da_pasta() {
     versoes::restaurar(&p.state, "nuvem:p/2026-12-22/a0.txt")
         .await
         .unwrap();
-    let la = p.nuvem.join("a0 (versão de 22-12-2026).txt");
+    let la = p.nuvem.join("a0 (guardada em 22-12-2026).txt");
     assert_eq!(fs::read_to_string(la).unwrap(), "x");
     p.encerrar().await;
 }
