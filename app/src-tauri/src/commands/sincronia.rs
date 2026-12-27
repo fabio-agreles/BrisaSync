@@ -1414,12 +1414,34 @@ pub(super) async fn enquanto_o_pedido_vale<T>(
     pedido: Pedido,
     trabalho: impl std::future::Future<Output = T>,
 ) -> AppResult<T> {
-    let mut trabalho = std::pin::pin!(trabalho);
-    loop {
-        conferir_espera(state, id, pedido).await?;
-        if let Ok(pronto) = tokio::time::timeout(PASSO_DA_FILA, trabalho.as_mut()).await {
-            return Ok(pronto);
+    enquanto_vale(|| conferir_espera(state, id, pedido), trabalho).await
+}
+
+/// Espera `trabalho` enquanto `conferir`, chamada antes e a cada `PASSO_DA_FILA`,
+/// não der erro.
+///
+/// Os dois andam juntos: com o trabalho parado durante a conferência, ele podia ser o
+/// próximo da fila de uma trava que ela também pede, e nenhum dos dois andaria mais.
+pub(super) async fn enquanto_vale<T, F>(
+    conferir: impl Fn() -> F,
+    trabalho: impl std::future::Future<Output = T>,
+) -> AppResult<T>
+where
+    F: std::future::Future<Output = AppResult<()>>,
+{
+    conferir().await?;
+    let deixou_de_valer = async {
+        loop {
+            tokio::time::sleep(PASSO_DA_FILA).await;
+            if let Err(erro) = conferir().await {
+                return erro;
+            }
         }
+    };
+    tokio::select! {
+        biased;
+        pronto = trabalho => Ok(pronto),
+        erro = deixou_de_valer => Err(erro),
     }
 }
 
@@ -5333,6 +5355,47 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(erro.code.as_deref(), Some(super::PASTA_ALTERADA));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A espera do pedido e o preparo pedem as mesmas travas. Com o preparo na fila de
+    /// uma delas, a espera não pode deixar de consultá-lo: nenhum dos dois andaria, e
+    /// a trava não voltaria para ninguém.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn trava_disputada_no_preparo_nao_congela() {
+        use std::time::Duration;
+        let (state, dir) = estado_de_teste("trava-disputada");
+        state.profiles.lock().await.push(perfil_de_teste("p"));
+        let state = std::sync::Arc::new(state);
+        let pedido = super::Pedido {
+            force_resync: false,
+            confirmar_exclusoes: false,
+            manual: true,
+            segue_o_automatico: false,
+            espera_condicoes: false,
+            previa: false,
+        };
+        let (comecou, espera) = tokio::sync::oneshot::channel::<()>();
+        let (pegou, pega) = tokio::sync::oneshot::channel::<()>();
+        let dono = state.clone();
+        tokio::spawn(async move {
+            let _ = espera.await;
+            let _presa = dono.profiles.lock().await;
+            let _ = pegou.send(());
+            tokio::time::sleep(super::PASSO_DA_FILA * 2).await;
+        });
+        let do_preparo = state.clone();
+        let preparo = tokio::spawn(async move {
+            super::enquanto_o_pedido_vale(&do_preparo, "p", pedido, async {
+                let _ = comecou.send(());
+                let _ = pega.await;
+                do_preparo.profiles.lock().await.len()
+            })
+            .await
+        });
+        let fim = tokio::time::timeout(Duration::from_secs(5), preparo).await;
+        assert_eq!(fim.expect("congelou").unwrap().unwrap(), 1);
+        assert!(state.profiles.try_lock().is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

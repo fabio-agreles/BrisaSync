@@ -2747,3 +2747,35 @@ async fn ao_acaso_nada_se_perde_e_a_origem_nunca_muda() {
         c.encerrar().await;
     }
 }
+
+/// Adicionar uma pasta, importar ou remover uma conta segura a trava das pastas por
+/// mais tempo que o passo da fila: um backup que se prepara nessa hora só espera.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn preparo_do_backup_anda_com_a_trava_das_pastas_disputada() {
+    let Some(cena) = Cena::nova("trava", &Modo::ParaNuvem).await else {
+        return;
+    };
+    escrever_em(cena.origem(), "a.txt", b"a", 100);
+    let cena = std::sync::Arc::new(cena);
+    let dona = cena.clone();
+    let outra = tokio::spawn(async move {
+        loop {
+            let presa = dona.state.profiles.lock().await;
+            tokio::time::sleep(PASSO_DA_FILA * 3 / 2).await;
+            drop(presa);
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    });
+    let minha = cena.clone();
+    let rodada = tokio::spawn(async move { start_profile(&minha.state, "p", false).await });
+    let fim = tokio::time::timeout(Duration::from_secs(40), rodada).await;
+    outra.abort();
+    let _ = outra.await;
+    fim.expect("congelou").unwrap().unwrap();
+    cena.concluir().await;
+    assert_eq!(arvore(cena.destino()).len(), 1);
+    let Ok(cena) = std::sync::Arc::try_unwrap(cena) else {
+        panic!("a cena ainda está em uso");
+    };
+    cena.encerrar().await;
+}
