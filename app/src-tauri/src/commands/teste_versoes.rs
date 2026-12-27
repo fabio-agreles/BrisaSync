@@ -624,3 +624,103 @@ async fn lugar_ocupado_na_nuvem_nao_e_trocado() {
     );
     p.encerrar().await;
 }
+
+/// O que o motor deixou pela metade ao morrer não é versão nem item; um arquivo da
+/// pessoa com nome parecido, sim.
+#[cfg(unix)]
+#[tokio::test]
+async fn sobra_do_motor_morto_nao_aparece() {
+    let Some(p) = PastaDaFila::preparar("versoesparcial", 1).await else {
+        return;
+    };
+    let Some(_disco) = super::teste_volume::OutroDisco::para_a_lixeira(&p.state) else {
+        return p.encerrar().await;
+    };
+    let nome = "sub/é - grande.bin";
+    escrever(&p.nuvem, nome, &"v".repeat(8 * MB as usize));
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    escrever(&p.nuvem, nome, "nova");
+    p.state.settings.lock().await.bandwidth_up = "1M".into();
+    p.state.settings.lock().await.bandwidth_down = "1M".into();
+    super::start_profile_with(&p.state, "p", false, false, true)
+        .await
+        .unwrap();
+    let parcial = |c: &PathBuf| c.extension().is_some_and(|e| e == "partial");
+    let mut sobras = Vec::new();
+    for _ in 0..400 {
+        sobras = walk(&lixeira(&p.state).join("p"));
+        sobras.retain(parcial);
+        if !sobras.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let pid = p.state.rclone.pid().await.unwrap().to_string();
+    let morto = std::process::Command::new("kill")
+        .args(["-9", &pid])
+        .status();
+    assert!(morto.unwrap().success());
+    assert_eq!(sobras.len(), 1);
+    assert!(varrer(&p.state).await.is_empty());
+    assert!(sobras[0].is_file(), "só não aparece");
+
+    // Da pessoa: de antes da rodada, ou com um nome que o motor não dá.
+    let rodada = sobras[0].ancestors().nth(2).unwrap().to_path_buf();
+    let ontem = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400);
+    escrever(&rodada, "filme.1a2b3c4d.partial", "x");
+    let dela = fs::File::options()
+        .write(true)
+        .open(rodada.join("filme.1a2b3c4d.partial"));
+    dela.unwrap().set_modified(ontem).unwrap();
+    for nome in [
+        "b.partial",
+        "b.1A2B3C4D.partial",
+        "b.1a2b3c4.partial",
+        ".1a2b3c4d.partial",
+    ] {
+        escrever(&rodada, nome, "x");
+    }
+    escrever(&lixeira(&p.state).join("p"), "c.1a2b3c4d.partial", "x");
+    assert_eq!(varrer(&p.state).await.len(), 6);
+
+    // Sai como o resto: ao esvaziar ou em 30 dias.
+    let depois = super::now_ms() + 31 * 86_400_000;
+    varrer_lixeira(&p.state.dir, depois);
+    assert!(!sobras[0].exists());
+    p.encerrar().await;
+}
+
+/// Um link sem destino no lugar da cópia: nada passa por ele, e vale o número seguinte.
+#[cfg(unix)]
+#[tokio::test]
+async fn link_quebrado_no_lugar_da_copia() {
+    let Some(p) = PastaDaFila::preparar("versoeslink", 1).await else {
+        return;
+    };
+    guardar(&p.state, "p", 1_700_000_000_000, "a0.txt", 3);
+    let versao = no_computador(&p.state, "p", "a0.txt").await.remove(0);
+    let primeira = PathBuf::from(versoes::restaurar(&p.state, &versao.id).await.unwrap());
+    fs::remove_file(&primeira).unwrap();
+    let fora = p.raiz.join("fora.txt");
+    std::os::unix::fs::symlink(&fora, &primeira).unwrap();
+    let segunda = versoes::restaurar(&p.state, &versao.id).await.unwrap();
+    assert!(segunda.ends_with(" 2.txt"), "{segunda}");
+    assert!(!fora.exists());
+    p.encerrar().await;
+}
+
+/// Na nuvem há um arquivo no lugar da pasta: a mensagem diz isso, e nada fica para trás.
+#[tokio::test]
+async fn arquivo_no_lugar_da_pasta_na_nuvem() {
+    let Some(p) = PastaDaFila::preparar("versoeslugar", 1).await else {
+        return;
+    };
+    let la = p.raiz.join("base/.brisasync-lixeira");
+    escrever(&la, "p/2026-12-22/a0.txt/dentro/x.txt", "x");
+    let versao = "nuvem:p/2026-12-22/a0.txt/dentro/x.txt";
+    let erro = versoes::restaurar(&p.state, versao).await.unwrap_err();
+    assert!(erro.message.contains("no lugar da pasta"), "{erro}");
+    assert!(erro.message.contains("nuvem/a0.txt"), "{erro}");
+    assert_eq!(walk(&la).len(), 1);
+    p.encerrar().await;
+}

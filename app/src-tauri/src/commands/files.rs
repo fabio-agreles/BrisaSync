@@ -1890,12 +1890,17 @@ fn variant_name(base: &str, label: &str) -> String {
     }
 }
 
+/// Há algo no caminho, mesmo um link que não leva a lugar nenhum?
+fn ocupado(caminho: &Path) -> bool {
+    std::fs::symlink_metadata(caminho).is_ok()
+}
+
 /// Devolve um caminho livre em `folder`. Esgotadas as 99 tentativas, recusa:
 /// devolver o último candidato (ocupado) faria o chamador sobrescrever um
 /// arquivo existente.
 fn unique_path(folder: &Path, name: &str) -> AppResult<PathBuf> {
     let candidate = folder.join(name);
-    if !candidate.exists() {
+    if !ocupado(&candidate) {
         return Ok(candidate);
     }
     let path = Path::new(name);
@@ -1909,7 +1914,7 @@ fn unique_path(folder: &Path, name: &str) -> AppResult<PathBuf> {
         .unwrap_or_default();
     for index in 2..100 {
         let candidate = folder.join(format!("{stem} {index}{extension}"));
-        if !candidate.exists() {
+        if !ocupado(&candidate) {
             return Ok(candidate);
         }
     }
@@ -2016,6 +2021,24 @@ fn parada_ha_tempo(pasta: &std::fs::DirEntry) -> bool {
         .is_some_and(|tempo| tempo >= Duration::from_secs(60))
 }
 
+/// O item `id` é o pedaço de uma versão que o motor morreu copiando para a lixeira
+/// noutro disco (`nome.1a2b3c4d.partial`)? A versão inteira continua no lugar dela.
+/// Ele nasce durante a rodada; um arquivo da pessoa com um nome assim chega com a data
+/// que tinha antes dela, e aparece. Não aparecer não muda quando ele sai da lixeira.
+fn e_sobra_do_motor(id: &str, modificado: u64) -> bool {
+    let nome = id.rsplit('/').next().unwrap_or_default();
+    let sem_fim = nome.strip_suffix(".partial");
+    let codigo = sem_fim.and_then(|nome| nome.rsplit_once('.'));
+    let do_motor = codigo.is_some_and(|(nome, codigo)| {
+        !nome.is_empty()
+            && codigo.len() == 8
+            && codigo
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    });
+    do_motor && super::versoes::rodada(id).is_some_and(|(ms, _)| modificado >= ms)
+}
+
 fn collect_trash_items(
     root: &Path,
     dir: &Path,
@@ -2077,6 +2100,9 @@ fn collect_trash_items(
         if deleted_at < cutoff_ms {
             let _ = std::fs::remove_file(&path);
             indice.remove(&rel_str);
+            continue;
+        }
+        if e_sobra_do_motor(&rel_str, marca_do_arquivo(&meta).1) {
             continue;
         }
         let profile_id = rel

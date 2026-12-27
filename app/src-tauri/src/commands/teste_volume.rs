@@ -322,12 +322,12 @@ async fn gravacao_que_falha_nao_atrapalha_a_rodada_e_a_saida_grava() {
 /// Põe a lixeira local num outro sistema de arquivos, como quando a pasta está num
 /// disco e os dados do app em outro. Sair de escopo a apaga.
 #[cfg(unix)]
-struct OutroDisco(std::path::PathBuf);
+pub(super) struct OutroDisco(std::path::PathBuf);
 
 #[cfg(unix)]
 impl OutroDisco {
     /// `None` = não há outro disco nesta máquina: o teste é pulado.
-    fn para_a_lixeira(state: &AppState) -> Option<Self> {
+    pub(super) fn para_a_lixeira(state: &AppState) -> Option<Self> {
         use std::os::unix::fs::MetadataExt;
         let memoria = Path::new("/dev/shm");
         let disco = |caminho: &Path| fs::metadata(caminho).ok().map(|m| m.dev());

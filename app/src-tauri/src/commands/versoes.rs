@@ -52,7 +52,7 @@ const NUVEM: &str = "nuvem:";
 
 /// A rodada que guardou o item, pelo nome da pasta dela: `(ms, contador)`. `None` =
 /// de antes de haver uma pasta por rodada.
-fn rodada(id: &str) -> Option<(u64, u64)> {
+pub(super) fn rodada(id: &str) -> Option<(u64, u64)> {
     ler_rodada(id.split('/').nth(1)?)
 }
 
@@ -421,6 +421,13 @@ async fn conferir_a_pasta(pasta: &Profile) -> AppResult<()> {
     Ok(())
 }
 
+fn erro_lugar_da_pasta(pasta: &str) -> AppError {
+    AppError::new(crate::idioma::escolhe(
+        format!("no lugar da pasta {pasta} há outra coisa. Nada foi restaurado"),
+        format!("something else is in the place of the folder {pasta}. Nothing was restored"),
+    ))
+}
+
 /// `relativa` dentro de `raiz`, criando o que falta. Um link no caminho levaria
 /// para fora dela.
 fn pasta_dentro_de(raiz: &Path, relativa: &str) -> AppResult<PathBuf> {
@@ -430,16 +437,7 @@ fn pasta_dentro_de(raiz: &Path, relativa: &str) -> AppResult<PathBuf> {
         match std::fs::symlink_metadata(&atual) {
             Ok(meta) if meta.is_dir() => {}
             Ok(_) => {
-                return Err(AppError::new(crate::idioma::escolhe(
-                    format!(
-                        "no lugar da pasta {} há outra coisa. Nada foi restaurado",
-                        atual.display()
-                    ),
-                    format!(
-                        "something else is in the place of the folder {}. Nothing was restored",
-                        atual.display()
-                    ),
-                )))
+                return Err(erro_lugar_da_pasta(&atual.display().to_string()));
             }
             Err(erro) if erro.kind() == std::io::ErrorKind::NotFound => {
                 std::fs::create_dir(&atual)?;
@@ -506,6 +504,19 @@ async fn restaurar_na_nuvem(
         )));
     }
     let (relativa, nome) = separar(lido.caminho);
+    // Antes de copiar: com um arquivo no lugar de uma pasta, cada nuvem dá um erro.
+    let pasta_la = juntar(raiz, relativa);
+    for (fim, _) in pasta_la.match_indices('/').chain([(pasta_la.len(), "")]) {
+        let acima = &pasta_la[..fim];
+        if fim <= raiz.len() {
+            continue;
+        }
+        match tipo_na_nuvem(state, &conta_fs, acima).await? {
+            Some(true) => {}
+            Some(false) => return Err(erro_lugar_da_pasta(&format!("{conta}:{acima}"))),
+            None => break,
+        }
+    }
     let nome = nome_da_versao(nome, lido.quando, lido.so_dia);
     // Como a cópia entre nuvens: primeiro para a pasta provisória do app, que a
     // limpeza de 30 dias recolhe, e só depois para o lugar, sem trocar nada.
