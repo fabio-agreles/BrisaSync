@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { VersoesModal } from "../components/VersoesModal";
 import { api } from "../lib/bridge";
 import type { Account, Modo, Profile, TrashItem, Versao } from "../lib/types";
-import { agruparPorCaminho, arquivoNaPasta } from "../lib/versoes";
+import { agruparPorCaminho, arquivoNaPasta, formasDoCaminho } from "../lib/versoes";
 import { Files } from "../views/Files";
 import { Trash } from "../views/Trash";
 
@@ -63,6 +63,13 @@ describe("arquivoNaPasta", () => {
   });
 });
 
+it("procura o nome com o acento junto e com ele separado", () => {
+  expect(formasDoCaminho("a.txt")).toEqual(["a.txt"]);
+  const [junto, separado] = ["Relat\u00f3rio.txt", "Relato\u0301rio.txt"];
+  expect(formasDoCaminho(junto)).toEqual([junto, separado]);
+  expect(formasDoCaminho(separado)).toEqual([separado, junto]);
+});
+
 const item = (id: string, relativePath: string, deletedAt: number, profileId: string | null = "p") =>
   ({ id, name: relativePath.split("/").pop(), relativePath, size: 1024, deletedAt, profileId }) as TrashItem;
 
@@ -116,7 +123,7 @@ describe("Trash: várias versões do mesmo arquivo", () => {
       "Versões anteriores de b.txt",
     ]);
     fireEvent.click(botoes[0]);
-    await waitFor(() => expect(locais).toHaveBeenCalledWith("p", "sub/a.txt"));
+    await waitFor(() => expect(locais).toHaveBeenCalledWith("p", ["sub/a.txt"]));
     expect(screen.getByRole("dialog", { name: "Versões anteriores" })).toBeInTheDocument();
   });
 });
@@ -144,7 +151,7 @@ describe("Files: versões anteriores", () => {
       const botoes = await screen.findAllByRole("button", { name: /^Versões anteriores de/ });
       expect(botoes).toHaveLength(1);
       fireEvent.click(botoes[0]);
-      await waitFor(() => expect(locais).toHaveBeenLastCalledWith("p", "a.txt"));
+      await waitFor(() => expect(locais).toHaveBeenLastCalledWith("p", ["a.txt"]));
       cleanup();
     }
   });

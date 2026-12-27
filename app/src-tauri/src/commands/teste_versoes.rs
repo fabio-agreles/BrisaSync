@@ -324,11 +324,15 @@ async fn limpeza_de_30_dias_e_pastas_vazias() {
 // ----------------------------------------------------------- listar e restaurar ---
 
 async fn no_computador(state: &AppState, id: &str, caminho: &str) -> Vec<Versao> {
-    versoes::no_computador(state, id, caminho).await.unwrap()
+    versoes::no_computador(state, id, &[caminho.into()])
+        .await
+        .unwrap()
 }
 
 async fn na_nuvem(state: &AppState, id: &str, caminho: &str) -> Vec<Versao> {
-    versoes::na_nuvem(state, id, caminho).await.unwrap()
+    versoes::na_nuvem(state, id, &[caminho.into()])
+        .await
+        .unwrap()
 }
 
 /// O que há em `dir` além de `antes`: `(caminho, conteúdo)`.
@@ -482,14 +486,16 @@ async fn nuvem_que_falha_nao_esconde_as_do_computador() {
     };
     guardar(&p.state, "p", 1_700_000_000_000, "a0.txt", 1);
     p.state.profiles.lock().await[0].account = "conta-que-nao-existe".into();
-    assert!(versoes::na_nuvem(&p.state, "p", "a0.txt").await.is_err());
+    assert!(versoes::na_nuvem(&p.state, "p", &["a0.txt".into()])
+        .await
+        .is_err());
     assert_eq!(no_computador(&p.state, "p", "a0.txt").await.len(), 1);
     for ruim in ["", "../p/a0.txt", "sub/../a0.txt", "a//b"] {
         assert!(
             no_computador(&p.state, "p", ruim).await.is_empty(),
             "{ruim}"
         );
-        assert!(versoes::na_nuvem(&p.state, "p", ruim)
+        assert!(versoes::na_nuvem(&p.state, "p", &[ruim.into()])
             .await
             .unwrap()
             .is_empty());
@@ -722,5 +728,42 @@ async fn arquivo_no_lugar_da_pasta_na_nuvem() {
     assert!(erro.message.contains("no lugar da pasta"), "{erro}");
     assert!(erro.message.contains("nuvem/a0.txt"), "{erro}");
     assert_eq!(walk(&la).len(), 1);
+    p.encerrar().await;
+}
+
+/// O mesmo nome escrito de outro jeito num dos lados: acento junto ou separado, e o
+/// símbolo que o motor mostra no lugar de um caractere.
+#[cfg(unix)]
+#[tokio::test]
+async fn nome_escrito_de_outro_jeito() {
+    let Some(p) = PastaDaFila::preparar("versoesacento", 1).await else {
+        return;
+    };
+    let (junto, separado) = ("Relat\u{f3}rio.txt", "Relato\u{301}rio.txt");
+    let ms = 1_700_000_000_000;
+    let la = p.raiz.join("base/.brisasync-lixeira/p/2026-12-22");
+    guardar(&p.state, "p", ms, separado, 1);
+    escrever(&la, junto, "x");
+    guardar(&p.state, "p", ms, "tab\tx.txt", 1);
+    escrever(&la, "tab\tx.txt", "x");
+    escrever(&la, "parecido.txt", "x");
+    let quantas = |formas: &[&str]| {
+        let formas: Vec<String> = formas.iter().map(|forma| forma.to_string()).collect();
+        let state = &p.state;
+        async move {
+            let aqui = versoes::no_computador(state, "p", &formas).await.unwrap();
+            let la = versoes::na_nuvem(state, "p", &formas).await.unwrap();
+            (aqui.len(), la.len())
+        }
+    };
+    assert_eq!(quantas(&[junto]).await, (0, 1));
+    assert_eq!(quantas(&[junto, separado]).await, (1, 1));
+    // Dois arquivos de verdade, um de cada jeito: os dois aparecem.
+    guardar(&p.state, "p", ms, junto, 1);
+    assert_eq!(quantas(&[junto, separado]).await, (2, 1));
+    // Pela aba Arquivos vem como o motor mostra; pela Lixeira, como está no disco.
+    assert_eq!(quantas(&["tab\u{2409}x.txt"]).await, (1, 1));
+    assert_eq!(quantas(&["tab\tx.txt"]).await, (1, 1));
+    assert_eq!(quantas(&["tab x.txt"]).await, (0, 0));
     p.encerrar().await;
 }

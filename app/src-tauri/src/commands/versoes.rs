@@ -12,6 +12,7 @@ use super::files::{
     esquecer_itens, purgar_lixeira_vencida, separar_itens, sincronizar_depois_do_envio,
     tipo_na_nuvem, LIXEIRA_DA_NUVEM,
 };
+use super::links::{mesmo_nome, padrao_do_nome};
 use super::sincronia::{
     contar_itens_locais_ate, dia_da_lixeira, erro_pasta_local_sem_resposta, escapar_glob,
     pasta_local_disponivel, PRAZO_DA_RECONFERENCIA,
@@ -194,7 +195,13 @@ pub struct Versao {
     pub onde: Onde,
 }
 
-/// Um caminho relativo comum: sem `..`, sem partes vazias e sem começar na raiz.
+/// Um caminho relativo da nuvem, sem `..` nem partes vazias. Nela, `a:b` é um nome.
+fn caminho_na_nuvem(caminho: &str) -> bool {
+    let mut partes = caminho.split('/');
+    partes.all(|parte| !matches!(parte, "" | "." | ".."))
+}
+
+/// Um caminho relativo comum no disco: sem `..`, sem partes vazias e sem começar na raiz.
 fn caminho_simples(caminho: &str) -> bool {
     caminho.split('/').all(|parte| {
         let mut partes = Path::new(parte).components();
@@ -202,17 +209,34 @@ fn caminho_simples(caminho: &str) -> bool {
     })
 }
 
-/// As versões de `caminho` (dentro da pasta `id`) na lixeira do computador, da mais
-/// recente para a mais antiga.
+/// `guardado` é o arquivo procurado, num dos jeitos de `formas`? A tela manda o nome
+/// com o acento junto e separado. O caminho pode ter vindo do disco (Lixeira) ou do
+/// motor (aba Arquivos), que troca alguns caracteres por símbolos.
+fn procurado(formas: &[String], guardado: &str, onde: Onde) -> bool {
+    formas.iter().any(|forma| {
+        forma == guardado
+            || match onde {
+                Onde::Computador => mesmo_nome(guardado, forma),
+                Onde::Nuvem => mesmo_nome(forma, guardado),
+            }
+    })
+}
+
+/// As versões de um arquivo da pasta `id` na lixeira do computador, da mais recente
+/// para a mais antiga. `formas` = o caminho dele dentro da pasta (ver `procurado`).
 pub(super) async fn no_computador(
     state: &AppState,
     id: &str,
-    caminho: &str,
+    formas: &[String],
 ) -> AppResult<Vec<Versao>> {
     let guarda = state.lixeira_trava.lock().await;
     let mut itens = varrer(state, &guarda, now_ms()).await?;
-    let procurado = format!("{id}/{caminho}");
-    itens.retain(|item| item.relative_path == procurado && item.profile_id.as_deref() == Some(id));
+    itens.retain(|item| {
+        let caminho = item.relative_path.strip_prefix(id);
+        caminho
+            .and_then(|caminho| caminho.strip_prefix('/'))
+            .is_some_and(|caminho| procurado(formas, caminho, Onde::Computador))
+    });
     let versao = |item: TrashItem| Versao {
         id: format!("{COMPUTADOR}{}", item.id),
         quando: item.deleted_at,
@@ -256,29 +280,37 @@ async fn pasta(state: &AppState, id: &str) -> Option<Profile> {
     pastas.iter().find(|pasta| pasta.id == id).cloned()
 }
 
-/// As versões de `caminho` na lixeira da nuvem da pasta `id`. Só lê, com uma
+/// O mesmo na lixeira da nuvem. Só lê, com uma
 /// listagem e pouco tempo.
-pub(super) async fn na_nuvem(state: &AppState, id: &str, caminho: &str) -> AppResult<Vec<Versao>> {
+pub(super) async fn na_nuvem(
+    state: &AppState,
+    id: &str,
+    formas: &[String],
+) -> AppResult<Vec<Versao>> {
     let Some(pasta) = pasta(state, id).await else {
         return Ok(Vec::new());
     };
     // Um backup da nuvem no computador nunca troca nada na nuvem.
-    if pasta.modo == Modo::DaNuvem || !caminho_simples(caminho) {
+    let validas = !formas.is_empty() && formas.iter().all(|forma| caminho_na_nuvem(forma));
+    if pasta.modo == Modo::DaNuvem || !validas {
         return Ok(Vec::new());
     }
     state.rclone.ensure().await?;
     let provedor = provedor_da_conta(state, &pasta.account).await;
     let conta = fs_da_lixeira(&pasta.account, provedor.as_deref().unwrap_or_default());
-    let nome = escapar_glob(caminho);
+    let mut regras = Vec::new();
+    for forma in formas {
+        for nome in [escapar_glob(forma), padrao_do_nome(forma)] {
+            regras.push(format!("+ /*/{nome}"));
+            regras.push(format!("+ /*/{RODADA}*/{nome}"));
+        }
+    }
+    regras.push("- *".to_string());
     let params = json!({
         "fs": format!("{conta}{LIXEIRA_DA_NUVEM}/{id}"),
         "remote": "",
         "opt": { "recurse": true, "filesOnly": true, "noModTime": true, "noMimeType": true },
-        "_filter": { "FilterRule": [
-            format!("+ /*/{nome}"),
-            format!("+ /*/{RODADA}*/{nome}"),
-            "- *",
-        ] },
+        "_filter": { "FilterRule": regras },
     });
     let resposta = match state
         .rclone
@@ -293,7 +325,9 @@ pub(super) async fn na_nuvem(state: &AppState, id: &str, caminho: &str) -> AppRe
     let mut versoes: Vec<Versao> = Vec::new();
     for item in resposta["list"].as_array().into_iter().flatten() {
         let guardado = item["Path"].as_str().unwrap_or_default();
-        let Some(lido) = ler_item_da_nuvem(guardado).filter(|lido| lido.caminho == caminho) else {
+        let Some(lido) =
+            ler_item_da_nuvem(guardado).filter(|lido| procurado(formas, lido.caminho, Onde::Nuvem))
+        else {
             continue;
         };
         versoes.push(Versao {
@@ -321,7 +355,11 @@ pub(super) async fn restaurar(state: &AppState, id: &str) -> AppResult<String> {
         _ => return Err(erro_sem_a_versao()),
     };
     let (pasta_id, guardado) = item.split_once('/').ok_or_else(erro_sem_a_versao)?;
-    if !caminho_simples(item) {
+    let valido = match onde {
+        Onde::Computador => caminho_simples(item),
+        Onde::Nuvem => caminho_na_nuvem(item),
+    };
+    if !valido {
         return Err(erro_sem_a_versao());
     }
     let pasta = pasta(state, pasta_id).await.ok_or_else(|| {
@@ -581,9 +619,9 @@ pub(super) async fn mover_sem_substituir(
 pub async fn list_versions(
     state: State<'_, AppState>,
     profile_id: String,
-    caminho: String,
+    formas: Vec<String>,
 ) -> AppResult<Vec<Versao>> {
-    no_computador(&state, &profile_id, &caminho).await
+    no_computador(&state, &profile_id, &formas).await
 }
 
 /// Separado de `list_versions`: as do computador aparecem sem esperar a nuvem, e uma
@@ -592,9 +630,9 @@ pub async fn list_versions(
 pub async fn list_cloud_versions(
     state: State<'_, AppState>,
     profile_id: String,
-    caminho: String,
+    formas: Vec<String>,
 ) -> AppResult<Vec<Versao>> {
-    na_nuvem(&state, &profile_id, &caminho).await
+    na_nuvem(&state, &profile_id, &formas).await
 }
 
 #[tauri::command]

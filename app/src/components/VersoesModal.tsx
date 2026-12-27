@@ -7,6 +7,7 @@ import { formatBytes, fullDateTime } from "../lib/format";
 import { locale, useT } from "../lib/i18n";
 import { eDoisSentidos } from "../lib/modoDaPasta";
 import type { Profile, Versao } from "../lib/types";
+import { formasDoCaminho } from "../lib/versoes";
 
 /** `null` = ainda lendo. */
 type Lado = { versoes: Versao[] | null; erro: string | null };
@@ -57,9 +58,9 @@ export function VersoesModal({
   const { id, account } = pasta;
   // Um backup da nuvem no computador não troca nada na nuvem.
   const olhaNuvem = pasta.modo !== "daNuvem";
-  const lerAqui = useCallback(() => api.listVersions(id, caminho), [id, caminho]);
+  const lerAqui = useCallback(() => api.listVersions(id, formasDoCaminho(caminho)), [id, caminho]);
   const lerNuvem = useCallback(
-    () => (olhaNuvem ? api.listCloudVersions(id, caminho) : Promise.resolve([])),
+    () => (olhaNuvem ? api.listCloudVersions(id, formasDoCaminho(caminho)) : Promise.resolve([])),
     [id, caminho, olhaNuvem],
   );
   const [aqui, relerAqui] = useLado(lerAqui);

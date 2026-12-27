@@ -54,24 +54,70 @@ fn exato(c: char) -> String {
 /// Os jeitos de o rclone mostrar `c`, de um nome do disco: ele mesmo, o símbolo
 /// que o representa e o símbolo com a marca `‛`, que diz que o símbolo já era do
 /// nome. Medido no Linux; nos outros, pelo que cada sistema não aceita.
-fn formas(c: char, sistema: Sistema) -> String {
-    let simbolo = |u: u32| char::from_u32(u).map(exato).unwrap_or_default();
-    let marca = simbolo(0x201b);
+fn jeitos(c: char, sistema: Sistema) -> Vec<String> {
+    const MARCA: char = '\u{201b}';
+    let simbolo = |u: u32| char::from_u32(u).map(String::from).unwrap_or_default();
+    let marcado = || format!("{MARCA}{c}");
     // No Windows o símbolo no disco é o caractere proibido, que o rclone mostra.
-    let largo = |ascii: u32| format!("(?:{}|{marca}?{})", simbolo(ascii), exato(c));
+    let largo = |ascii: u32| vec![simbolo(ascii), c.into(), marcado()];
     match (c, sistema) {
-        ('\u{201b}', Sistema::Windows) => format!("{marca}{{0,2}}"),
-        ('\u{201b}', _) => format!("{marca}{{1,2}}"),
-        ('\u{1}'..='\u{1f}', _) => format!("(?:{}|{})", exato(c), simbolo(c as u32 + 0x2400)),
-        ('\u{7f}', _) => format!("(?:{}|{})", exato(c), simbolo(0x2421)),
+        (MARCA, Sistema::Windows) => vec![String::new(), c.into(), marcado()],
+        (MARCA, _) => vec![c.into(), marcado()],
+        ('\u{1}'..='\u{1f}', _) => vec![c.into(), simbolo(c as u32 + 0x2400)],
+        ('\u{7f}', _) => vec![c.into(), simbolo(0x2421)],
         ('\u{2400}'..='\u{241f}', Sistema::Windows) => largo(c as u32 - 0x2400),
-        ('\u{2401}'..='\u{241f}' | '\u{2421}', _) => format!("{marca}{}", exato(c)),
+        ('\u{2401}'..='\u{241f}' | '\u{2421}', _) => vec![marcado()],
         ('\u{2420}', Sistema::Windows) => largo(0x20),
         ('＜' | '＞' | '＂' | '：' | '？' | '＊' | '｜' | '＼' | '．', Sistema::Windows) => {
             largo(c as u32 - 0xfee0)
         }
-        _ => exato(c),
+        _ => vec![c.into()],
     }
+}
+
+/// Os `jeitos` de `c` como expressão regular.
+fn formas(c: char, sistema: Sistema) -> String {
+    let jeitos = jeitos(c, sistema);
+    let exatos: Vec<String> = jeitos
+        .iter()
+        .map(|jeito| jeito.chars().map(exato).collect())
+        .collect();
+    match exatos.as_slice() {
+        [unico] => unico.clone(),
+        varios => format!("(?:{})", varios.join("|")),
+    }
+}
+
+/// `mostrado` pelo rclone é o caminho `do_disco`, talvez escrito de outro jeito?
+pub(super) fn mesmo_nome(do_disco: &str, mostrado: &str) -> bool {
+    mesmo_nome_em(do_disco, mostrado, ESTE)
+}
+
+fn mesmo_nome_em(do_disco: &str, mostrado: &str, sistema: Sistema) -> bool {
+    // O que ainda falta de `mostrado`, por cada jeito que serviu até aqui.
+    let mut restos = vec![mostrado];
+    for c in do_disco.chars() {
+        let jeitos = jeitos(c, sistema);
+        let mut novos: Vec<&str> = Vec::new();
+        for resto in restos {
+            for novo in jeitos
+                .iter()
+                .filter_map(|jeito| resto.strip_prefix(jeito.as_str()))
+            {
+                if !novos.contains(&novo) {
+                    novos.push(novo);
+                }
+            }
+        }
+        restos = novos;
+    }
+    restos.contains(&"")
+}
+
+/// Um trecho de regra que casa o caminho `do_disco` em todos os jeitos dele.
+pub(super) fn padrao_do_nome(do_disco: &str) -> String {
+    let nome: String = do_disco.chars().map(|c| formas(c, ESTE)).collect();
+    format!("{{{{{nome}}}}}")
 }
 
 /// Uma regra de exclusão para exatamente o que `nome` (uma expressão regular)
@@ -432,6 +478,16 @@ mod tests {
             }
             for vizinho in vizinhos {
                 assert!(!casa(&regra, vizinho), "{regra} casa {vizinho:?}");
+            }
+            // Sem a regra, a mesma resposta.
+            for forma in formas {
+                assert!(mesmo_nome_em(nome, forma, sistema), "{nome:?} {forma:?}");
+            }
+            for vizinho in vizinhos {
+                assert!(
+                    !mesmo_nome_em(nome, vizinho, sistema),
+                    "{nome:?} {vizinho:?}"
+                );
             }
         }
     }

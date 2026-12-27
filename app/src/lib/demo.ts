@@ -737,7 +737,7 @@ class DemoBackend {
     this.trash = [];
   }
 
-  async listVersions(profileId: string, caminho: string): Promise<Versao[]> {
+  async listVersions(profileId: string, [caminho]: string[]): Promise<Versao[]> {
     await delay(120);
     return this.trash
       .filter((item) => item.relativePath === `${profileId}/${caminho}`)
@@ -751,7 +751,7 @@ class DemoBackend {
   }
 
   // A conta do OneDrive da demonstração não responde: mostra o aviso da tela.
-  async listCloudVersions(profileId: string, caminho: string): Promise<Versao[]> {
+  async listCloudVersions(profileId: string, [caminho]: string[]): Promise<Versao[]> {
     await delay(700);
     const conta = this.profiles.find((item) => item.id === profileId)?.account;
     if (conta === "trabalho") throw new Error("dial tcp: i/o timeout");

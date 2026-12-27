@@ -25,6 +25,12 @@ export function arquivoNaPasta(
   return null;
 }
 
+/// O caminho como veio, com o acento junto da letra e com ele separado (arquivo vindo
+/// de um Mac): a nuvem e o disco podem guardar o mesmo nome de jeitos diferentes.
+export function formasDoCaminho(caminho: string): string[] {
+  return [...new Set([caminho, caminho.normalize("NFC"), caminho.normalize("NFD")])];
+}
+
 /// Os itens da lixeira por arquivo, cada grupo da versão mais recente para a mais
 /// antiga, e os grupos pela mais recente deles. Nenhum item fica de fora.
 export function agruparPorCaminho(itens: TrashItem[]): TrashItem[][] {
