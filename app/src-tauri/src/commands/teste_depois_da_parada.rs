@@ -284,6 +284,29 @@ async fn duas_paradas_seguidas_nao_duplicam_nem_apagam() {
     p.encerrar().await;
 }
 
+/// Começa uma rodada e tira a nuvem do lugar entre a última conferência do app e o
+/// pedido ao rclone. A rodada passa duas vezes pela admissão: no começo e, com as
+/// listas já copiadas, para fazer o pedido. O teste a segura até ver a cópia nova;
+/// se a pegou cedo demais, solta e tenta de novo.
+async fn comecar_sem_a_nuvem(p: &PastaDaFila, fora: &Path) {
+    let registro = || fs::read(guarda(p).join("registro.json")).unwrap_or_default();
+    let antes = registro();
+    let tirar = async {
+        for _ in 0..1000 {
+            let admissao = p.state.admissao.lock().await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if registro() != antes {
+                fs::rename(&p.nuvem, fora).unwrap();
+                return;
+            }
+            drop(admissao);
+            tokio::task::yield_now().await;
+        }
+        panic!("a rodada não chegou ao pedido");
+    };
+    tokio::join!(comecar(&p.state), tirar);
+}
+
 /// Queda, e a rodada seguinte falha: ela gasta a cópia, e a lista em uso continua
 /// a antiga.
 #[tokio::test]
@@ -297,35 +320,19 @@ async fn restaurado_depois_de_uma_rodada_que_falhou_nao_e_apagado() {
     comecar(&p.state).await;
     terminar_sem_ler(&p).await;
     reabrir(&mut p).await;
-    let mut falhou = false;
-    for _ in 0..10 {
-        let fora = p.raiz.join("base/fora");
-        // A nuvem some com a rodada já começada.
-        comecar(&p.state).await;
-        fs::rename(&p.nuvem, &fora).unwrap();
-        terminar_sem_ler(&p).await;
-        let (job, record) = p.state.pending_jobs().await.remove(0);
-        let resultado = crate::monitor::ler_tarefa(&p.state, job, record.geracao)
-            .await
-            .unwrap();
-        p.state.mark_job_done(job, record.geracao).await;
-        let _ = fs::remove_dir_all(&p.nuvem);
-        fs::rename(&fora, &p.nuvem).unwrap();
-        if !resultado.success {
-            falhou = true;
-            break;
-        }
-        // Terminou antes de a nuvem sumir: volta ao começo.
-        p.encerrar().await;
-        p = nova("depoisrede", 1000).await.unwrap();
-        for n in 0..300 {
-            fs::remove_file(p.nuvem.join(format!("a{n}.txt"))).unwrap();
-        }
-        comecar(&p.state).await;
-        terminar_sem_ler(&p).await;
-        reabrir(&mut p).await;
-    }
-    assert!(falhou && !tem_copia(&p));
+    // A nuvem some com a rodada já decidida, e o rclone não a acha.
+    let fora = p.raiz.join("base/fora");
+    comecar_sem_a_nuvem(&p, &fora).await;
+    terminar_sem_ler(&p).await;
+    let (job, record) = p.state.pending_jobs().await.remove(0);
+    let resultado = crate::monitor::ler_tarefa(&p.state, job, record.geracao)
+        .await
+        .unwrap();
+    p.state.mark_job_done(job, record.geracao).await;
+    let _ = fs::remove_dir_all(&p.nuvem);
+    fs::rename(&fora, &p.nuvem).unwrap();
+    assert!(!resultado.success, "a rodada precisava falhar");
+    assert!(!tem_copia(&p));
     let restaurados = restaurar_tudo(&p).await;
     assert_eq!(restaurados.len(), 300);
     assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
