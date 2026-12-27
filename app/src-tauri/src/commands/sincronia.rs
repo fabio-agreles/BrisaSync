@@ -3173,6 +3173,8 @@ pub(crate) async fn podar_lixeira_da_nuvem(state: &AppState, account: &str, prof
         if !deve_podar_lixeira_da_nuvem(ultimas.get(profile_id).copied(), agora) {
             return;
         }
+        // As vencidas não dizem mais nada (e a pasta delas pode nem existir).
+        ultimas.retain(|_, ultima| !deve_podar_lixeira_da_nuvem(Some(*ultima), agora));
         // Marca antes de tentar: uma falha também espera o dia seguinte.
         ultimas.insert(profile_id.to_string(), agora);
     }

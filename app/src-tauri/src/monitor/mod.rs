@@ -741,14 +741,19 @@ const MAX_LEITURAS_FALHAS: u32 = 5;
 static AVISOS_DE_DAEMON_LENTO: std::sync::Mutex<Option<HashSet<(u64, u64)>>> =
     std::sync::Mutex::new(None);
 
+const AVISOS_LEMBRADOS: usize = 64;
+
 /// `true` só na primeira vez que a tarefa `(geracao, id)` é vista.
 fn primeiro_aviso_de_daemon_lento(geracao: u64, job_id: u64) -> bool {
     AVISOS_DE_DAEMON_LENTO
         .lock()
         .map(|mut avisados| {
-            avisados
-                .get_or_insert_with(HashSet::new)
-                .insert((geracao, job_id))
+            let avisados = avisados.get_or_insert_with(HashSet::new);
+            // No pior caso, um aviso se repete.
+            if avisados.len() >= AVISOS_LEMBRADOS {
+                avisados.clear();
+            }
+            avisados.insert((geracao, job_id))
         })
         .unwrap_or(false)
 }
