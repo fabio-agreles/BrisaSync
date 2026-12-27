@@ -171,6 +171,7 @@ pub fn run() {
             commands::stop_all,
             commands::sync_status,
             commands::list_remote,
+            commands::list_local_subfolders,
             commands::folder_size,
             commands::upload_file,
             commands::copy_between_clouds,

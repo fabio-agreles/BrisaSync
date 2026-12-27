@@ -71,6 +71,8 @@ export type Backend = {
   setAutostart(enabled: boolean): Promise<boolean>;
   autostartEnabled(): Promise<boolean>;
   listRemote(account: string, path: string): Promise<RemoteEntry[]>;
+  /** Subpastas da pasta do computador, um nível: `path` é relativo a ela. */
+  listLocalSubfolders(id: string, path: string): Promise<RemoteEntry[]>;
   folderSize(account: string, path: string): Promise<FolderSize>;
   uploadFile(account: string, remoteDir: string, localPath: string, overwrite?: boolean): Promise<string>;
   downloadFile(account: string, remotePath: string, localDir: string): Promise<string>;
@@ -172,6 +174,7 @@ const desktop: Backend = {
   setAutostart: (enabled) => invoke("set_autostart", { enabled }),
   autostartEnabled: () => invoke("autostart_enabled"),
   listRemote: (account, path) => invoke("list_remote", { account, path }),
+  listLocalSubfolders: (id, path) => invoke("list_local_subfolders", { id, path }),
   folderSize: (account, path) => invoke("folder_size", { account, path }),
   uploadFile: (account, remoteDir, localPath, overwrite) =>
     invoke("upload_file", { account, remoteDir, localPath, overwrite: overwrite ?? false }),
@@ -247,6 +250,7 @@ const demo: Backend = {
   setAutostart: (enabled) => demoBackend.setAutostart(enabled),
   autostartEnabled: () => demoBackend.autostartEnabled(),
   listRemote: (account, path) => demoBackend.listRemote(account, path),
+  listLocalSubfolders: (_id, path) => demoBackend.listLocalSubfolders(path),
   folderSize: (account, path) => demoBackend.folderSize(account, path),
   uploadFile: (account, remoteDir, localPath, overwrite) =>
     demoBackend.uploadFile(account, remoteDir, localPath, overwrite),

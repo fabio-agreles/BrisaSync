@@ -16,6 +16,7 @@ mod previa;
 mod provisorio;
 mod sinal;
 mod sincronia;
+mod subpastas;
 mod system;
 mod versoes;
 
@@ -32,6 +33,7 @@ pub use perfis::*;
 pub use portabilidade::*;
 pub use previa::*;
 pub use sincronia::*;
+pub use subpastas::*;
 pub use system::*;
 pub use versoes::*;
 
@@ -440,6 +442,9 @@ mod teste_portabilidade;
 
 #[cfg(test)]
 mod teste_previa;
+
+#[cfg(test)]
+mod teste_subpastas;
 
 #[cfg(test)]
 mod teste_versoes;

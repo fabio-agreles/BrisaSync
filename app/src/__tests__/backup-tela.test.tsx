@@ -261,7 +261,7 @@ describe("a pasta de backup na lista", () => {
   });
 
   it("escolher subpastas mostra o modo, sem controle, e fala em backup", async () => {
-    vi.spyOn(api, "listRemote").mockResolvedValue([]);
+    vi.spyOn(api, "listLocalSubfolders").mockResolvedValue([]);
     montar(backup);
     fireEvent.click(botao(/Mais ações de Fotos/));
     fireEvent.click(screen.getByRole("menuitem", { name: "Escolher subpastas" }));
@@ -269,7 +269,7 @@ describe("a pasta de backup na lista", () => {
     expect(within(janela).getByText("Backup na nuvem")).toBeVisible();
     expect(within(janela).queryByRole("radio")).toBeNull();
     expect(janela).toHaveTextContent("não devem entrar no backup");
-    await waitFor(() => expect(api.listRemote).toHaveBeenCalled());
+    await waitFor(() => expect(api.listLocalSubfolders).toHaveBeenCalledWith("b1", ""));
   });
 
   it("a Visão geral mostra o modo do backup", () => {

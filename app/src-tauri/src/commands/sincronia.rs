@@ -2587,8 +2587,10 @@ pub(super) async fn regras_de_filtro_com(
     }
     filters.extend(ignorar.iter().map(|rule| format!("- {rule}")));
     for folder in &profile.excluded_folders {
-        let clean = folder.trim().trim_matches('/');
-        if !clean.is_empty() {
+        // Só as barras: um nome pode começar ou terminar com espaço, e sem ele a regra
+        // não alcançaria a pasta.
+        let clean = folder.trim_matches('/');
+        if !clean.trim().is_empty() {
             filters.push(format!("- /{}/**", escapar_glob(clean)));
         }
     }

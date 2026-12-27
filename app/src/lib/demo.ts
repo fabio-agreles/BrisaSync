@@ -636,6 +636,19 @@ class DemoBackend {
     return listing.map((entry) => ({ ...entry }));
   }
 
+  /// O computador da demonstração tem as mesmas subpastas em toda pasta de backup.
+  async listLocalSubfolders(path: string): Promise<RemoteEntry[]> {
+    await delay(180);
+    const nomes: Record<string, string[]> = { "": ["2025", "2026", "Vídeos"], "2026": ["Viagem"] };
+    return (nomes[path] ?? []).map((name) => ({
+      name,
+      path: path ? `${path}/${name}` : name,
+      size: 0,
+      isDir: true,
+      modified: null,
+    }));
+  }
+
   private conflicts: Conflict[] = [
     {
       id: "demo::Relatório final.docx",

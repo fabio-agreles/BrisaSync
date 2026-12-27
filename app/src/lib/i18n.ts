@@ -564,8 +564,7 @@ const EN: Record<string, string> = {
   "Abrir pasta local": "Open local folder",
   "Desativar": "Disable",
   "Ativar": "Enable",
-  "Desativar pasta": "Disable folder",
-  "Ativar pasta": "Enable folder",
+  "Pasta {pasta} ativa": "Folder {pasta} on",
   "Nas pastas de dois sentidos, as mudanças de um lado vão para o outro. Ao alterar caminhos, a próxima sincronização refaz a comparação completa.":
     "In two-way folders, changes on one side go to the other. When you change paths, the next sync redoes the full comparison.",
   "Remover pasta?": "Remove folder?",
@@ -602,7 +601,6 @@ const EN: Record<string, string> = {
   "A pasta local": "The local folder",
   "não será apagada nem enviada. Apenas o par de sincronização sai do BrisaSync.":
     "will not be deleted or uploaded. Only the sync pair is removed from BrisaSync.",
-  "Sincronização seletiva": "Selective sync",
   "Escolher subpastas": "Choose subfolders",
   "Mais ações de {pasta}": "More actions for {pasta}",
   "{n} subpasta ignorada": "{n} subfolder excluded",
@@ -1403,10 +1401,8 @@ const EN: Record<string, string> = {
     "Nothing is deleted, neither on the computer nor in the cloud. BrisaSync just stops backing up this folder.",
   "Seleção salva. Vale a partir do próximo backup.":
     "Selection saved. It applies from the next backup.",
-  "Subpastas do backup": "Backup subfolders",
   "Desmarque as subpastas que não devem entrar no backup.":
     "Uncheck the subfolders that should not be backed up.",
-  "A lista mostra as que já estão na nuvem.": "The list shows the ones already in the cloud.",
   "Pasta adicionada. Fazendo o primeiro backup…": "Folder added. Making the first backup…",
   "Backup iniciado.": "Backup started.",
   "Prévia feita às {hora}. Nenhum arquivo foi alterado. O que mudar até o backup pode mudar esta lista.":

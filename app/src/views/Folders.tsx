@@ -3,7 +3,7 @@ import { Icon } from "../components/Icons";
 import { ModoDaPasta } from "../components/ModoDaPasta";
 import { MenuAcoes, type ItemDoMenu } from "../components/MenuAcoes";
 import { Modal } from "../components/Modal";
-import { api, errorMessage } from "../lib/bridge";
+import { api, errorCode, errorMessage } from "../lib/bridge";
 import { joinPath, relativeTime } from "../lib/format";
 import {
   barrada,
@@ -15,7 +15,7 @@ import {
   estadoDaPasta,
 } from "../lib/estadoDaPasta";
 import { explicacaoDaEspera, seloDaEspera, esperaDaNovaTentativa } from "../lib/condicoes";
-import { causaDaPasta } from "../lib/erros";
+import { causaDaPasta, causaDoErro } from "../lib/erros";
 import { useT } from "../lib/i18n";
 import { eBackup, eDoisSentidos, modoDaPasta } from "../lib/modoDaPasta";
 import type { Account, Espera, Profile, RemoteEntry } from "../lib/types";
@@ -413,7 +413,7 @@ export function Folders({
                   aria-checked={profile.enabled}
                   disabled={saindo}
                   title={profile.enabled ? t("Desativar") : t("Ativar")}
-                  aria-label={profile.enabled ? t("Desativar pasta") : t("Ativar pasta")}
+                  aria-label={t("Pasta {pasta} ativa", { pasta: profile.remotePath || profile.account })}
                   onClick={() => void onUpdate({ id: profile.id, enabled: !profile.enabled })}
                 />
                 {saindo ? null : (
@@ -691,6 +691,7 @@ function SelectiveSyncModal({
   onSave: (excludedFolders: string[]) => void | Promise<void>;
 }) {
   const t = useT();
+  const doComputador = profile.modo === "paraNuvem";
   const [subPath, setSubPath] = useState("");
   const [dirs, setDirs] = useState<RemoteEntry[]>([]);
   const [loading, setLoading] = useState(false);
@@ -703,9 +704,11 @@ function SelectiveSyncModal({
     let active = true;
     setLoading(true);
     setError(null);
-    const fullPath = joinPath(profile.remotePath, subPath);
-    void api
-      .listRemote(profile.account, fullPath)
+    // Num backup do computador, o que ainda não foi copiado só existe aqui.
+    const listagem = doComputador
+      ? api.listLocalSubfolders(profile.id, subPath)
+      : api.listRemote(profile.account, joinPath(profile.remotePath, subPath));
+    void listagem
       .then((entries) => {
         if (!active) return;
         setDirs(entries.filter((entry) => entry.isDir));
@@ -713,7 +716,9 @@ function SelectiveSyncModal({
       .catch((cause) => {
         if (!active) return;
         setDirs([]);
-        setError(errorMessage(cause));
+        const texto = errorMessage(cause);
+        const causa = causaDoErro(texto, errorCode(cause));
+        setError(causa ? `${t(causa.titulo)}. ${t(causa.acao)}` : texto);
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -721,7 +726,8 @@ function SelectiveSyncModal({
     return () => {
       active = false;
     };
-  }, [profile.account, profile.remotePath, subPath]);
+    // `t` muda só com o idioma, que não refaz a lista.
+  }, [doComputador, profile.id, profile.account, profile.remotePath, subPath]);
 
   const backup = eBackup(profile);
   const segments = subPath.split("/").filter(Boolean);
@@ -749,7 +755,7 @@ function SelectiveSyncModal({
 
   return (
     <Modal
-      title={backup ? t("Subpastas do backup") : t("Sincronização seletiva")}
+      title={t("Escolher subpastas")}
       onClose={onClose}
       footer={
         <>
@@ -770,9 +776,6 @@ function SelectiveSyncModal({
         {backup
           ? t("Desmarque as subpastas que não devem entrar no backup.")
           : t("Desmarque as subpastas que não devem ser baixadas para este computador.")}
-        {profile.modo === "paraNuvem"
-          ? ` ${t("A lista mostra as que já estão na nuvem.")}`
-          : null}
       </p>
 
       <div className="breadcrumb" style={{ marginBottom: 10 }}>
@@ -800,13 +803,14 @@ function SelectiveSyncModal({
       </div>
 
       {error ? (
-        <div className="banner danger" style={{ marginBottom: 10 }}>
+        <div className="banner danger" role="alert">
           <Icon name="alert" size={15} />
           <span>{error}</span>
         </div>
       ) : null}
 
       <div
+        hidden={error !== null}
         style={{
           border: "1px solid var(--border)",
           borderRadius: "var(--radius-banner)",
@@ -821,7 +825,7 @@ function SelectiveSyncModal({
         ) : dirs.length === 0 ? (
           <div className="empty" style={{ padding: "24px 12px" }}>
             <p className="muted" style={{ fontSize: "var(--fs-md)" }}>
-              {t("Nenhuma subpasta encontrada aqui.")}
+              {error ? null : t("Nenhuma subpasta encontrada aqui.")}
             </p>
           </div>
         ) : (
