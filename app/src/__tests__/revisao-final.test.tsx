@@ -60,6 +60,103 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe("erro ao adicionar pasta", () => {
+  const abrir = (onCreate = vi.fn(async () => {})) =>
+    render(<AddFolderModal accounts={contas} onClose={() => {}} onCreate={onCreate} notify={() => {}} />);
+
+  it("fica fora da parte que rola, é anunciado, e o foco vai ao campo que falta", () => {
+    abrir();
+    fireEvent.click(botao("Adicionar"));
+    const aviso = screen.getByRole("alert");
+    expect(aviso).toHaveTextContent("Escolha a pasta local.");
+    expect(aviso.closest(".modal-body")).toBeNull();
+    expect(aviso.closest('[role="dialog"]')).not.toBeNull();
+    expect(screen.getByLabelText("Pasta local")).toHaveFocus();
+  });
+
+  it("o erro do motor aparece no mesmo lugar", async () => {
+    abrir(vi.fn(async () => Promise.reject(new Error("esta pasta local já está em outra"))));
+    fireEvent.change(screen.getByLabelText("Pasta local"), { target: { value: "/tmp/x" } });
+    fireEvent.click(botao("Adicionar"));
+    const aviso = await screen.findByRole("alert");
+    expect(aviso).toHaveTextContent("já está em outra");
+    expect(aviso.closest(".modal-body")).toBeNull();
+  });
+
+  it("só o backup do computador não promete criar a pasta", () => {
+    abrir();
+    expect(screen.getByText("A pasta é criada se não existir.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: /Backup do computador/ }));
+    expect(screen.queryByText("A pasta é criada se não existir.")).toBeNull();
+    fireEvent.click(screen.getByRole("radio", { name: /Backup da nuvem/ }));
+    expect(screen.getByText("A pasta é criada se não existir.")).toBeInTheDocument();
+  });
+});
+
+describe("foco devolvido", () => {
+  it("ao fechar Adicionar pasta, que abre com o foco numa opção", () => {
+    function Tela() {
+      const [aberta, setAberta] = useState(false);
+      return (
+        <>
+          <button onClick={() => setAberta(true)}>Abrir</button>
+          {aberta ? (
+            <AddFolderModal
+              accounts={contas}
+              onClose={() => setAberta(false)}
+              onCreate={async () => {}}
+              notify={() => {}}
+            />
+          ) : null}
+        </>
+      );
+    }
+    render(<Tela />);
+    act(() => botao("Abrir").focus());
+    fireEvent.click(botao("Abrir"));
+    expect(screen.getByRole("radio", { name: /Dois sentidos/ })).toHaveFocus();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(botao("Abrir")).toHaveFocus();
+  });
+
+  it("ao fechar Importar configurações", async () => {
+    render(<Portabilidade notify={() => {}} />);
+    act(() => botao("Importar").focus());
+    fireEvent.click(botao("Importar"));
+    // Um botão desligado perderia o foco no navegador.
+    expect(botao("Importar")).toBeEnabled();
+    await screen.findByRole("dialog");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(botao("Importar")).toHaveFocus();
+  });
+});
+
+describe("linha de pasta em Arquivos", () => {
+  it.each(["Enter", " "])("a tecla %j num botão da linha não abre a pasta", async (key) => {
+    vi.spyOn(api, "listRemote").mockResolvedValue([
+      { name: "Projetos", path: "Projetos", size: 0, isDir: true, modified: null },
+    ]);
+    const onPath = vi.fn();
+    render(
+      <Files
+        accounts={contas}
+        account="pessoal"
+        path=""
+        onAccount={() => {}}
+        onPath={onPath}
+        onAddAccount={() => {}}
+        notify={() => {}}
+      />,
+    );
+    const copiar = await screen.findByRole("button", { name: "Copiar Projetos para outra nuvem" });
+    // `false` = alguém chamou `preventDefault`, e o navegador não clicaria no botão.
+    expect(fireEvent.keyDown(copiar, { key })).toBe(true);
+    expect(onPath).not.toHaveBeenCalled();
+    fireEvent.keyDown(copiar.closest("tr")!, { key });
+    expect(onPath).toHaveBeenCalledWith("Projetos");
+  });
+});
+
 describe("escolher subpastas", () => {
   const abrir = () => {
     fireEvent.click(botao("Mais ações de Fotos"));

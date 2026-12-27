@@ -7,17 +7,23 @@ export function Modal({
   title,
   onClose,
   children,
+  erro = null,
   footer,
   wide = false,
 }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
+  /** O que impediu a ação: fica acima dos botões, fora da parte que rola. */
+  erro?: string | null;
   footer?: ReactNode;
   wide?: boolean;
 }) {
   const t = useT();
   const caixa = useRef<HTMLDivElement>(null);
+  // Lido já na montagem: um campo com `autoFocus` pega o foco antes dos efeitos.
+  const anterior = useRef(document.activeElement);
+  const focoInicial = useRef<Element | null>(null);
   const fechar = useRef(onClose);
   fechar.current = onClose;
 
@@ -56,16 +62,21 @@ export function Modal({
   // Ao abrir, o foco entra no diálogo (o primeiro campo, ou o próprio
   // diálogo); ao fechar, volta para o botão que o abriu.
   useEffect(() => {
-    const anterior = document.activeElement as HTMLElement | null;
     const alvo = caixa.current;
-    if (alvo && !alvo.contains(document.activeElement)) {
-      const campo = alvo.querySelector<HTMLElement>(
-        "input:not([disabled]), select:not([disabled]), textarea:not([disabled])",
-      );
-      (campo ?? alvo).focus();
+    if (alvo?.contains(document.activeElement)) {
+      focoInicial.current = document.activeElement;
+    } else if (alvo) {
+      // No modo estrito o efeito roda duas vezes: a segunda repete o foco da primeira.
+      const campo =
+        focoInicial.current ??
+        alvo.querySelector(
+          "input:not([disabled]), select:not([disabled]), textarea:not([disabled])",
+        );
+      ((campo ?? alvo) as HTMLElement).focus();
     }
+    const voltarPara = anterior.current;
     return () => {
-      if (anterior && document.contains(anterior)) anterior.focus();
+      if (voltarPara instanceof HTMLElement && document.contains(voltarPara)) voltarPara.focus();
     };
   }, []);
 
@@ -96,6 +107,12 @@ export function Modal({
           </button>
         </div>
         <div className="modal-body">{children}</div>
+        {erro ? (
+          <div className="banner danger modal-erro" role="alert">
+            <Icon name="alert" size={16} />
+            <span>{erro}</span>
+          </div>
+        ) : null}
         {footer ? <div className="modal-foot">{footer}</div> : null}
       </div>
     </div>,

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { Icon } from "./Icons";
 import { Modal } from "./Modal";
@@ -36,6 +36,7 @@ export function AddFolderModal({
   const [modo, setModo] = useState<Modo>("doisSentidos");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const campoLocal = useRef<HTMLInputElement>(null);
 
   const pickFolder = async () => {
     if (!isDesktop) {
@@ -61,6 +62,7 @@ export function AddFolderModal({
     }
     if (!localPath.trim()) {
       setError(t("Escolha a pasta local."));
+      campoLocal.current?.focus();
       return;
     }
     setBusy(true);
@@ -85,6 +87,7 @@ export function AddFolderModal({
   return (
     <Modal
       title={t("Adicionar pasta")}
+      erro={error}
       onClose={busy ? () => undefined : onClose}
       footer={
         <>
@@ -138,6 +141,7 @@ export function AddFolderModal({
         <div style={{ display: "flex", gap: 8 }}>
           <input
             id="folder-local"
+            ref={campoLocal}
             className="input"
             value={localPath}
             onChange={(event) => setLocalPath(event.target.value)}
@@ -149,19 +153,15 @@ export function AddFolderModal({
             {t("Escolher")}
           </button>
         </div>
-        <span className="hint">{t("A pasta é criada se não existir.")}</span>
+        {/* No backup do computador, uma pasta que não existe é um caminho errado. */}
+        {modo === "paraNuvem" ? null : (
+          <span className="hint">{t("A pasta é criada se não existir.")}</span>
+        )}
       </div>
 
       <p className="muted" style={{ fontSize: "var(--fs-sm)" }}>
         {t("“Adicionar e ver antes” mostra o que seria copiado, sem mexer em nenhum arquivo.")}
       </p>
-
-      {error ? (
-        <div className="banner danger">
-          <Icon name="alert" size={16} />
-          {error}
-        </div>
-      ) : null}
     </Modal>
   );
 }

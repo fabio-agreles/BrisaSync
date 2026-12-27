@@ -78,6 +78,7 @@ export function Portabilidade({
   const [aberto, setAberto] = useState<{ origem: string; resumo: ResumoDaImportacao } | null>(null);
 
   const comErro = async (acao: () => Promise<void>) => {
+    if (ocupado) return;
     setOcupado(true);
     try {
       await acao();
@@ -123,7 +124,7 @@ export function Portabilidade({
             </div>
           </div>
           <div className="row-control">
-            <button className="btn sm ghost" onClick={() => void exportar()} disabled={ocupado}>
+            <button className="btn sm ghost" onClick={() => void exportar()} aria-disabled={ocupado}>
               <Icon name="upload" size={14} />
               {t("Exportar")}
             </button>
@@ -139,7 +140,8 @@ export function Portabilidade({
             </div>
           </div>
           <div className="row-control">
-            <button className="btn sm ghost" onClick={() => void escolher()} disabled={ocupado}>
+            {/* Com `disabled`, o foco que volta da janela se perderia. */}
+            <button className="btn sm ghost" onClick={() => void escolher()} aria-disabled={ocupado}>
               <Icon name="download" size={14} />
               {t("Importar")}
             </button>
@@ -253,6 +255,7 @@ function ImportarModal({
     <Modal
       wide
       title={t("Importar configurações")}
+      erro={erro}
       onClose={() => {
         if (!importando) onClose();
       }}
@@ -362,13 +365,6 @@ function ImportarModal({
           <p className="row-desc">
             {t("O BrisaSync não conseguiu conferir estas regras. Se precisar, adicione-as em Sincronização.")}
           </p>
-        </div>
-      ) : null}
-
-      {erro !== null ? (
-        <div className="banner danger" role="alert" style={{ marginTop: 10 }}>
-          <Icon name="alert" size={16} />
-          <span>{erro}</span>
         </div>
       ) : null}
     </Modal>

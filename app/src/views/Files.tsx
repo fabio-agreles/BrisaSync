@@ -686,6 +686,8 @@ export function Files({
                   }}
                   tabIndex={entry.isDir ? 0 : -1}
                   onKeyDown={(event) => {
+                    // A tecla num botão da linha é do botão.
+                    if (event.target !== event.currentTarget) return;
                     if (entry.isDir && (event.key === "Enter" || event.key === " ")) {
                       event.preventDefault();
                       onPath(entry.path);

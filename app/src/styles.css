@@ -2698,6 +2698,11 @@ a {
   flex: none;
 }
 
+.modal-erro {
+  flex: none;
+  margin: 0 20px 14px;
+}
+
 .modal-foot {
   display: flex;
   justify-content: flex-end;

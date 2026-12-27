@@ -49,6 +49,7 @@ export function CopiarParaNuvemModal({
   return (
     <Modal
       title={t("Copiar “{nome}” para outra nuvem", { nome: item.name })}
+      erro={error}
       onClose={busy ? () => undefined : onClose}
       footer={
         <>
@@ -114,13 +115,6 @@ export function CopiarParaNuvemModal({
           </p>
         </div>
       </div>
-
-      {error ? (
-        <div className="banner danger" role="alert">
-          <Icon name="alert" size={16} />
-          {error}
-        </div>
-      ) : null}
     </Modal>
   );
 }
