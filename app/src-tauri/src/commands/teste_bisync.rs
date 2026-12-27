@@ -2881,3 +2881,51 @@ async fn sincronizar_pasta_barrada_com_regras_novas_pede_a_escolha() {
     assert!(p.state.pending_jobs().await[0].1.resync);
     p.encerrar().await;
 }
+
+/// O log do motor é um só: uma cópia da aba Arquivos durante a ressincronização de
+/// uma pasta não é atividade dela.
+#[tokio::test]
+async fn copia_da_aba_arquivos_nao_vira_atividade_da_ressincronizacao() {
+    let Some(p) = PastaDaFila::preparar("alheias", 5).await else {
+        return;
+    };
+    for i in 0..1500 {
+        escrever(&p.nuvem, &format!("novos/n{i}.txt"), "novo");
+    }
+    let (de, para) = (p.raiz.join("de"), p.raiz.join("para"));
+    escrever(&de, "Docs/alheio.txt", "de outra pasta");
+    p.state.profiles.lock().await[0].resync_needed = true;
+    super::start_profile_with(&p.state, "p", false, false, true)
+        .await
+        .expect("rodada");
+    let (job, record) = p.state.pending_jobs().await.remove(0);
+    let mut copias = 0;
+    let resultado = loop {
+        let envio = crate::state::Transferencia::comecar(&p.state)
+            .await
+            .unwrap();
+        for _ in 0..20 {
+            let params = json!({
+                "srcFs": de.to_string_lossy(), "srcRemote": "Docs/alheio.txt",
+                "dstFs": para.to_string_lossy(), "dstRemote": format!("Docs/alheio{copias}.txt"),
+            });
+            let prazo = Duration::from_secs(5);
+            let copia = p.state.rclone.call("operations/copyfile", params, prazo);
+            copia.await.expect("cópia");
+            copias += 1;
+        }
+        drop(envio);
+        let lido = crate::monitor::ler_tarefa(&p.state, job, record.geracao).await;
+        if let Some(lido) = lido.filter(|lido| lido.finished) {
+            break lido;
+        }
+    };
+    assert!(resultado.success, "{}", resultado.error);
+    let mut nomes = Vec::new();
+    let (nuvem, local) = &record.alvo;
+    crate::monitor::texto::cada_mudanca(&resultado.log, nuvem, local, |nome, _| nomes.push(nome));
+    let alheias = nomes.iter().filter(|nome| nome.contains("alheio")).count();
+    assert_eq!((alheias, nomes.len()), (0, 1500), "{copias} cópias");
+    p.state.mark_job_done(job, record.geracao).await;
+    p.encerrar().await;
+}

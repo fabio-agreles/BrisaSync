@@ -117,6 +117,8 @@ pub struct AppState {
     /// Envios e downloads da aba Arquivos em andamento (não são tarefas do
     /// bisync, então a parada não os cancela). A atualização espera chegar a 0.
     pub transferencias: AtomicUsize,
+    /// Quando a última delas terminou (epoch ms).
+    fim_da_transferencia: AtomicU64,
     /// O app começou a sair. Nunca volta a `false`: nem a restauração de uma
     /// atualização que falhou pode religar rodadas depois disso.
     pub saindo: AtomicBool,
@@ -568,6 +570,7 @@ impl AppState {
             listas_em: Default::default(),
             concluindo: Default::default(),
             transferencias: AtomicUsize::new(0),
+            fim_da_transferencia: AtomicU64::new(0),
             saindo: AtomicBool::new(false),
             admissao: Mutex::new(()),
             rodadas_perdidas: std::sync::Mutex::new(HashMap::new()),
@@ -931,6 +934,13 @@ impl AppState {
             record.escritas_locais = escritas_locais;
         }
         Conclusao::Aplicar
+    }
+
+    /// Alguma transferência da aba Arquivos ou entre nuvens esteve em curso desde
+    /// `desde` (epoch ms)?
+    pub fn transferiu_desde(&self, desde: u64) -> bool {
+        self.transferencias.load(Ordering::SeqCst) > 0
+            || self.fim_da_transferencia.load(Ordering::SeqCst) >= desde
     }
 
     fn itens_em_restauracao(&self) -> std::sync::MutexGuard<'_, Vec<String>> {
@@ -1671,6 +1681,8 @@ impl<'a> Transferencia<'a> {
 
 impl Drop for Transferencia<'_> {
     fn drop(&mut self) {
+        let agora = crate::models::now_ms();
+        self.0.fim_da_transferencia.store(agora, Ordering::SeqCst);
         self.0.transferencias.fetch_sub(1, Ordering::SeqCst);
     }
 }

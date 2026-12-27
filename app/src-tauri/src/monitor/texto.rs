@@ -258,6 +258,16 @@ fn metade_da_ressincronizacao(line: &str) -> Option<Option<&'static str>> {
     }
 }
 
+/// O log sem as linhas de cópia dos arquivos que `da_pasta` não reconhece.
+pub(super) fn sem_copias_alheias(log: &str, da_pasta: impl Fn(&str) -> bool) -> String {
+    log.split_inclusive('\n')
+        .filter(|crua| {
+            let linha = sem_cores(crua.trim_end_matches(['\r', '\n']));
+            arquivo_copiado(&linha, false).is_none_or(&da_pasta)
+        })
+        .collect()
+}
+
 /// `sub/a.mp3: Copied (new)` → `sub/a.mp3` (relativo à pasta sincronizada).
 fn arquivo_copiado(line: &str, simulacao: bool) -> Option<&str> {
     let mensagem = mensagem_da_linha(line)?;

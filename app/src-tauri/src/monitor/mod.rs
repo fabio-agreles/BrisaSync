@@ -567,6 +567,39 @@ pub(crate) struct Resultado {
     pub(crate) informado: bool,
 }
 
+/// O log do motor é um só, e na ressincronização é a linha de cada cópia que conta o
+/// que a pasta recebeu. Se houve cópia da aba Arquivos ou entre nuvens no meio, só
+/// valem as dos arquivos que estão mesmo na pasta: o que a ressincronização copiou
+/// está. Fica a coincidência de um arquivo alheio com o mesmo caminho relativo, que
+/// a lista mostra como se fosse dela; nas outras rodadas isso não acontece, porque a
+/// linha de fila traz o caminho inteiro.
+async fn tirar_copias_alheias(state: &AppState, tarefa: (u64, u64), status: &mut Value) {
+    if status["finished"].as_bool() != Some(true) {
+        return;
+    }
+    let Some(record) = state.registro_do_job(tarefa.0, tarefa.1).await else {
+        return;
+    };
+    if !record.resync || !state.transferiu_desde(record.started_at) {
+        return;
+    }
+    let Some(log) = status.pointer("/output/output").and_then(Value::as_str) else {
+        return;
+    };
+    let (log, raiz) = (log.to_string(), std::path::PathBuf::from(&record.alvo.1));
+    let limpo = tokio::task::spawn_blocking(move || {
+        texto::sem_copias_alheias(&log, |nome| {
+            // Com um símbolo destes, o nome no disco pode ser outro (`links::jeitos`).
+            nome.contains(|c| matches!(c, '\u{201b}' | '\u{2400}'..='\u{2421}'))
+                || std::fs::symlink_metadata(raiz.join(nome)).is_ok()
+        })
+    });
+    let prazo = Duration::from_secs(20);
+    if let Ok(Ok(limpo)) = tokio::time::timeout(prazo, limpo).await {
+        status["output"]["output"] = Value::String(limpo);
+    }
+}
+
 /// Lê o estado de uma tarefa no rclone. `None` = não deu para ler agora; tenta
 /// de novo no próximo tique (até desistir, ver abaixo).
 pub(crate) async fn ler_tarefa(state: &AppState, job_id: u64, geracao: u64) -> Option<Resultado> {
@@ -583,7 +616,8 @@ pub(crate) async fn ler_tarefa(state: &AppState, job_id: u64, geracao: u64) -> O
         .await;
 
     match fetched {
-        Ok(status) => {
+        Ok(mut status) => {
+            tirar_copias_alheias(state, (job_id, geracao), &mut status).await;
             // Leitura boa: zera o contador de falhas seguidas; senão timeouts
             // espaçados (intercalados com leituras normais) somariam até o
             // limite e encerrariam uma tarefa que ainda está rodando.
