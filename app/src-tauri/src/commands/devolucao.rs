@@ -21,7 +21,10 @@ use std::{
     future::Future,
     io::ErrorKind,
     path::{Path, PathBuf},
-    sync::{atomic::Ordering, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 
@@ -90,6 +93,7 @@ pub(super) fn tirar_marca(dados: &Path, id: &str, lixeira: &str) {
     if let Ok(Some(marca)) = ler_marca(dados, id) {
         if marca.lixeira == lixeira {
             apagar_marca(dados, id);
+            esquecer_lixeira(lixeira);
         }
     }
 }
@@ -165,11 +169,12 @@ struct ADevolver {
     ocupados: Vec<String>,
 }
 
-/// Os arquivos em `raiz`, em caminhos relativos.
-fn arquivos_em(raiz: &Path) -> std::io::Result<Vec<PathBuf>> {
+/// Os arquivos em `raiz`, em caminhos relativos. `andou` = soma um a cada pasta lida.
+fn arquivos_em(raiz: &Path, andou: &AtomicU64) -> std::io::Result<Vec<PathBuf>> {
     let mut arquivos = Vec::new();
     let mut fila = vec![PathBuf::new()];
     while let Some(relativo) = fila.pop() {
+        andou.fetch_add(1, Ordering::Relaxed);
         let entradas = match std::fs::read_dir(raiz.join(&relativo)) {
             Err(erro) if erro.kind() == ErrorKind::NotFound && relativo.as_os_str().is_empty() => {
                 break
@@ -220,14 +225,17 @@ struct Conferencia {
     ausentes: Vec<String>,
 }
 
+/// `andou` = soma um a cada pasta lida e item conferido (ver `links::enquanto_anda`).
 fn conferir_as_listas_no_computador(
     marca: &Marca,
     ocupados: &[String],
+    andou: &AtomicU64,
 ) -> std::io::Result<Conferencia> {
     let pasta = Path::new(&marca.computador);
-    let arquivos = arquivos_em(Path::new(&marca.lixeira))?;
+    let arquivos = arquivos_em(Path::new(&marca.lixeira), andou)?;
     let total = arquivos.len() as u64;
     let ausentes = arquivos.into_iter().filter(|relativo| {
+        andou.fetch_add(1, Ordering::Relaxed);
         let voltou = std::fs::symlink_metadata(pasta.join(relativo)).is_ok_and(|m| m.is_file())
             && !ocupado_no_computador(pasta, relativo);
         !voltou && !ocupados.contains(&com_barras(relativo))
@@ -241,7 +249,7 @@ fn conferir_no_computador(marca: &Marca) -> AppResult<ADevolver> {
     let pasta = Path::new(&marca.computador);
     // Ausente, a cópia criaria a pasta no disco do sistema.
     pasta_local_disponivel(pasta, true)?;
-    let arquivos = arquivos_em(Path::new(&marca.lixeira))?;
+    let arquivos = arquivos_em(Path::new(&marca.lixeira), &AtomicU64::new(0))?;
     let tem = !arquivos.is_empty();
     let mut ocupados = Vec::new();
     for relativo in arquivos {
@@ -441,10 +449,9 @@ where
         let a_devolver = tokio::time::timeout(PRAZO_DA_RECONFERENCIA, no_disco)
             .await
             .map_err(|_| erro_pasta_local_sem_resposta(&marca.computador))???;
-        (
-            a_devolver,
-            links::procurar(&marca.computador, &[]).await?.todos,
-        )
+        let links = links::procurar(&marca.computador, &[]);
+        let links = enquanto_vale(&conferir, links).await??;
+        (a_devolver, links.todos)
     };
     if a_devolver.tem {
         let copiar = |ocupados: &[String], simular: bool| {
@@ -464,8 +471,8 @@ where
         };
         let copia = match copiar(&a_devolver.ocupados, false).await {
             Err(erro) if sobe => {
-                conferir().await?;
-                a_devolver.ocupados = conferir_na_nuvem(state, marca).await?.0;
+                let na_nuvem = conferir_na_nuvem(state, marca);
+                a_devolver.ocupados = enquanto_vale(&conferir, na_nuvem).await??.0;
                 // Rede, espaço, autorização: a marca fica.
                 if a_devolver.ocupados.is_empty() {
                     return Err(erro);
@@ -479,11 +486,16 @@ where
         };
         let ocupados = &a_devolver.ocupados;
         let conferencia = if sobe {
-            conferir_as_listas_na_nuvem(state, marca, ocupados).await?
+            let na_nuvem = conferir_as_listas_na_nuvem(state, marca, ocupados);
+            enquanto_vale(&conferir, na_nuvem).await??
         } else {
             let (da_marca, ocupados) = (marca.clone(), ocupados.clone());
-            fora_do_executor(move || conferir_as_listas_no_computador(&da_marca, &ocupados))
-                .await??
+            let andou = Arc::new(AtomicU64::new(0));
+            let contador = andou.clone();
+            let no_disco = links::enquanto_anda(&marca.computador, &andou, move || {
+                conferir_as_listas_no_computador(&da_marca, &ocupados, &contador)
+            });
+            enquanto_vale(&conferir, no_disco).await???
         };
         let faltam = if conferencia.ausentes.is_empty() {
             Vec::new()
@@ -674,6 +686,21 @@ fn por_em(lixeiras: &Lixeiras, lixeira: &str) -> bool {
         .insert(lixeira.to_string())
 }
 
+/// A devolução dela acabou, ou não vai mais acontecer.
+fn esquecer_lixeira(lixeira: &str) {
+    for lixeiras in [&TENTADAS, &A_ESPERA] {
+        let mut lixeiras = lixeiras.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(lixeiras) = lixeiras.as_mut() {
+            lixeiras.remove(lixeira);
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) fn lembra_da(lixeira: &str) -> bool {
+    esta_em(&TENTADAS, lixeira) || esta_em(&A_ESPERA, lixeira)
+}
+
 /// As devoluções que ainda não foram tentadas.
 fn a_tentar(state: &AppState) -> Vec<(String, Marca)> {
     marcas(&state.dir)
@@ -737,7 +764,11 @@ pub(crate) async fn devolver_em_segundo_plano(state: &AppState) -> bool {
             if !por_em(&A_ESPERA, &marca.lixeira) {
                 continue;
             }
-        } else {
+        } else if ler_marca(&state.dir, &id)
+            .ok()
+            .flatten()
+            .is_some_and(|atual| atual.lixeira == marca.lixeira)
+        {
             por_em(&TENTADAS, &marca.lixeira);
         }
         if pararam() {
@@ -798,6 +829,9 @@ pub(super) async fn devolver_ou_avisar(state: &AppState, id: &str) {
         let marca = ler_marca(&state.dir, id).ok().flatten();
         let destino = marca.as_ref().map(Marca::destino);
         avisar_que_ficou_na_lixeira(state, id, destino, &erro).await;
+        if let Some(marca) = &marca {
+            esquecer_lixeira(&marca.lixeira);
+        }
     }
     apagar_marca(&state.dir, id);
 }

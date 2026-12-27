@@ -517,8 +517,7 @@ where
         tokio::time::sleep(PASSO_DA_FILA).await;
     };
     if fim.is_err() && !parar_simulacao(state, job, geracao).await && !simula {
-        // Solta, uma devolução poderia escrever no meio da rodada seguinte.
-        state.rclone.stop_na_geracao(geracao).await;
+        parar_devolucao_muda(state, id, (job, geracao)).await;
     }
     // Uma simulação conta como se copiasse.
     if !simula {
@@ -534,6 +533,43 @@ where
         return Err(erro_do_motor(bruto));
     }
     Ok(copia)
+}
+
+/// Uma devolução que não confirmou a parada, solta, poderia escrever no meio da rodada
+/// seguinte: reinicia o motor. Com um envio ou uma cópia em curso, que isso cortaria,
+/// ela vira uma tarefa a parar: a fila espera por ela, e o monitor insiste e, se for o
+/// caso, reinicia o motor depois (`soltar_motor_preso`).
+async fn parar_devolucao_muda(state: &AppState, id: &str, (job, geracao): (u64, u64)) {
+    // Sob a admissão, nenhuma transferência começa entre a conferência e o reinício.
+    let _admissao = state.admissao.lock().await;
+    if state
+        .transferencias
+        .load(std::sync::atomic::Ordering::SeqCst)
+        == 0
+    {
+        state.rclone.stop_na_geracao(geracao).await;
+        return;
+    }
+    let registro = JobRecord {
+        profile_id: id.to_string(),
+        profile_name: id.to_string(),
+        started_at: now_ms(),
+        resync: false,
+        done: false,
+        misses: 0,
+        manual: false,
+        filtros: String::new(),
+        escritas_locais: None,
+        parada_pedida: false,
+        geracao,
+        alvo: Default::default(),
+        // Não é uma rodada: nada dela vai para a memória nem para a marca do backup.
+        modo: Modo::DoisSentidos,
+        lixeira: None,
+    };
+    // Sem `registrar_job`, que daria por atendida a rodada adiada da pasta.
+    state.jobs.lock().await.insert(job, registro);
+    state.pedir_parada(job, geracao).await;
 }
 
 // ----------------------------------------------------------------- a rodada ---

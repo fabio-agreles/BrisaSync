@@ -2258,8 +2258,102 @@ async fn parar_alcanca_a_devolucao() {
     assert!(c.state.vez_da_rodada.try_lock().is_ok());
     // Não recomeça sozinha logo em seguida.
     assert!(!super::ha_devolucao_a_tentar(&c.state));
+    let lixeira = ler_marca(&c.state.dir, "p").unwrap().unwrap().lixeira;
+    assert!(super::devolucao::lembra_da(&lixeira));
     c.rodar().await.unwrap();
     assert!(!c.tem_marca());
+    assert!(!super::devolucao::lembra_da(&lixeira));
+    c.encerrar().await;
+}
+
+/// Uma devolução largada com o motor mudo não corta o envio que está em curso: fica
+/// à vista como tarefa a parar, e a fila espera por ela.
+#[cfg(unix)]
+#[tokio::test]
+async fn devolucao_que_nao_para_nao_corta_um_envio() {
+    let Some(c) = Cena::nova("mudadev", &Modo::ParaNuvem).await else {
+        return;
+    };
+    let antes = mudados(&c, 40);
+    c.comecar_devagar().await;
+    stop_profile_jobs(&c.state, "p").await;
+    let pid = c.state.rclone.pid().await.unwrap().to_string();
+    let sinal = |nome: &str| {
+        let feito = std::process::Command::new("kill")
+            .args([nome, &pid])
+            .status();
+        assert!(feito.unwrap().success());
+    };
+    c.state.transferencias.fetch_add(1, Ordering::SeqCst);
+    tokio::join!(devolver_em_segundo_plano(&c.state), async {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        sinal("-STOP");
+        c.state.paused.store(true, Ordering::SeqCst);
+    });
+    assert!(c.state.rclone.is_running().await, "cortou o envio");
+    assert!(c.tem_marca());
+    assert!(c.state.vez_da_rodada.try_lock().is_ok());
+    assert_eq!(c.state.paradas_pendentes().await.len(), 1);
+    sinal("-CONT");
+    c.state.transferencias.fetch_sub(1, Ordering::SeqCst);
+    let tarefas = c.state.tarefas_ativas().await;
+    assert_eq!(parar_tarefas(&c.state, tarefas).await, 0);
+    c.state.paused.store(false, Ordering::SeqCst);
+    assert!(devolver_em_segundo_plano(&c.state).await);
+    conferir_volta(&c, &antes);
+    c.encerrar().await;
+}
+
+/// A conferência na nuvem custa uma listagem por pasta: pausar a larga, em vez de
+/// segurar a fila até o fim dela.
+#[cfg(unix)]
+#[tokio::test]
+async fn pausa_larga_a_conferencia_da_devolucao() {
+    const PASTAS: usize = 1500;
+    let Some(c) = Cena::nova("confdev", &Modo::ParaNuvem).await else {
+        return;
+    };
+    for conteudo in [&b"a"[..], b"bb"] {
+        for i in 0..PASTAS {
+            let idade = 100 - conteudo.len() as u64 * 20;
+            escrever_em(c.origem(), &format!("d{i}/a.txt"), conteudo, idade);
+        }
+        c.rodar().await.unwrap();
+    }
+    // Tudo já está no lugar: só falta conferir.
+    let guardado = walk(&c.lixeira()).remove(0);
+    let da_rodada = guardado.parent().unwrap().parent().unwrap();
+    let da_rodada = da_rodada.strip_prefix(&c.base).unwrap().to_string_lossy();
+    let perfil = c.state.profiles.lock().await[0].clone();
+    let marca = Marca {
+        modo: Modo::ParaNuvem,
+        nuvem: perfil.remote(),
+        computador: perfil.local_path.clone(),
+        lixeira: format!("{}:{da_rodada}", perfil.account),
+        grupo: "x".into(),
+        guardou: true,
+    };
+    gravar_marca(&c.state.dir, "p", &marca).unwrap();
+    let pid = c.state.rclone.pid().await.unwrap().to_string();
+    let pausar = async {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        // Congelado, uma listagem levaria o prazo inteiro dela.
+        let _ = std::process::Command::new("kill")
+            .args(["-STOP", &pid])
+            .status();
+        c.state.paused.store(true, Ordering::SeqCst);
+        std::time::Instant::now()
+    };
+    let (_, pausou_em) = tokio::join!(devolver_em_segundo_plano(&c.state), pausar);
+    let levou = pausou_em.elapsed();
+    let _ = std::process::Command::new("kill")
+        .args(["-CONT", &pid])
+        .status();
+    assert!(
+        levou < Duration::from_secs(20),
+        "segurou a fila por {levou:?}"
+    );
+    assert!(c.state.vez_da_rodada.try_lock().is_ok());
     c.encerrar().await;
 }
 
