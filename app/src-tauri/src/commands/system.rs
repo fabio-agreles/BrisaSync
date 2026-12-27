@@ -100,6 +100,37 @@ fn validar_regras_novas(atual: &Settings, novo: &Settings) -> AppResult<()> {
     Ok(())
 }
 
+/// Uma regra com `{{…}}` é uma expressão regular, que só o rclone sabe conferir:
+/// pergunta a ele, só das que ainda não estavam gravadas. Sem resposta (motor
+/// parado por uma atualização, por exemplo), a regra passa, como antes.
+pub(super) async fn conferir_expressoes(state: &AppState, regras: &[String]) -> AppResult<()> {
+    let gravadas = state.settings.lock().await.ignore_rules.clone();
+    let novas = regras
+        .iter()
+        .filter(|regra| regra.contains("{{") && !gravadas.contains(regra));
+    for regra in novas {
+        if state.em_manutencao.load(Ordering::SeqCst) || state.rclone.ensure().await.is_err() {
+            return Ok(());
+        }
+        // Toda chamada lê o `_filter`, e esta não faz mais nada.
+        let pedido =
+            serde_json::json!({ "_filter": { "FilterRule": [format!("- {}", regra.trim())] } });
+        let resposta = state
+            .rclone
+            .call("rc/noop", pedido, Duration::from_secs(5))
+            .await;
+        let recusada = resposta
+            .is_err_and(|erro| erro.code.as_deref() == Some(crate::rclone::RECUSADO_PELO_RC));
+        if recusada {
+            return Err(AppError::new(crate::idioma::escolhe(
+                format!("regra inválida \"{regra}\": a expressão entre '{{{{' e '}}}}' tem um erro"),
+                format!("invalid rule \"{regra}\": the expression between '{{{{' and '}}}}' has an error"),
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Regras gravadas que o rclone não deve aceitar: com uma delas na lista nenhuma
 /// pasta sincroniza. A tela pede para apagá-las.
 fn regras_recusadas(ajustes: &Settings) -> Vec<String> {
@@ -183,6 +214,7 @@ pub async fn save_settings(
     state: State<'_, AppState>,
     mut settings: Settings,
 ) -> AppResult<Settings> {
+    conferir_expressoes(&state, &settings.ignore_rules).await?;
     let gravado = gravar_ajustes(&state, |atual| {
         mesclar_segredos(&mut settings, atual)?;
         Ok(settings)

@@ -211,3 +211,39 @@ async fn regras_ao_acaso_como_no_rclone() {
     }
     comparar(casos).await;
 }
+
+/// Uma expressão errada pararia todas as pastas: a nova é recusada antes de gravar.
+#[tokio::test]
+async fn expressao_que_o_rclone_recusa_nao_entra() {
+    if !achar_rclone() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "rclone não encontrado no CI"
+        );
+        return;
+    }
+    let raiz = pasta_temporaria("expressao");
+    let state = crate::state::AppState::load(raiz.join("dados"));
+    let conferir = |regra: &str| {
+        let (state, regras) = (&state, vec![regra.to_string()]);
+        async move { super::system::conferir_expressoes(state, &regras).await }
+    };
+    for boa in ["{{ok.*}}", "{{(?i)foto}}/**", "a{{b|c}}.txt", "*.tmp"] {
+        assert!(conferir(boa).await.is_ok(), "{boa}");
+    }
+    for ruim in ["{{a(b}}", "{{[}}", "{{a+*}}"] {
+        assert!(crate::filtro::validar_regra(ruim).is_ok() || ruim == "{{[}}");
+        let erro = conferir(ruim).await.expect_err(ruim);
+        assert!(erro.message.contains(ruim), "{erro}");
+    }
+    // Uma que já estava gravada não impede de mexer no resto.
+    state.settings.lock().await.ignore_rules = vec!["{{a(b}}".into()];
+    assert!(conferir("{{a(b}}").await.is_ok());
+    // O motor parado para a atualização continua parado.
+    state.rclone.stop().await;
+    let em_manutencao = &state.em_manutencao;
+    em_manutencao.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(conferir("{{[}}").await.is_ok());
+    assert!(!state.rclone.is_running().await);
+    let _ = std::fs::remove_dir_all(&raiz);
+}
