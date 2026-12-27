@@ -1,0 +1,213 @@
+//! A leitura das regras de ignorar pelo app, comparada com a do rclone real.
+
+use super::teste_bisync::*;
+use crate::filtro::{validar_regra, Filtro};
+use serde_json::json;
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::time::Duration;
+
+const ARQUIVOS: [&str; 34] = [
+    "z/a",
+    "z/b",
+    "z/!",
+    "a.txt",
+    "ab.txt",
+    "b.txt",
+    "!a.txt",
+    "é",
+    "7",
+    "a7",
+    "x.tmp",
+    "nota 1.txt",
+    "~$nota.docx",
+    "Fotos/a.jpg",
+    "Fotos/b",
+    "Fotos/8",
+    "Fotos/2020/a.jpg",
+    "Fotos/2020/ab",
+    "Fotos/2020/x.tmp",
+    "a/a",
+    "a/c",
+    "a/ab/b",
+    "a/b/a",
+    "b/a",
+    "b/b/b",
+    "b/!",
+    "!/a",
+    "!/b/ab",
+    "ab/a/b",
+    "ab/ab/a.txt",
+    "c/c.txt",
+    "c/!/c",
+    "c/node_modules/x/y.js",
+    "c/build/node_modules",
+];
+
+/// O que o app leva: desce pelas pastas e confere cada arquivo, como as varreduras.
+fn pelo_app(filtro: &Filtro) -> BTreeSet<String> {
+    let entra = |arquivo: &&&str| {
+        let mut pastas = arquivo.match_indices('/').map(|(i, _)| &arquivo[..i]);
+        !pastas.any(|pasta| filtro.exclui_pasta(pasta)) && !filtro.exclui(arquivo, false)
+    };
+    ARQUIVOS
+        .iter()
+        .filter(entra)
+        .map(|a| a.to_string())
+        .collect()
+}
+
+async fn pelo_rclone(
+    rclone: &crate::rclone::Rclone,
+    raiz: &Path,
+    regras: &[String],
+) -> Result<BTreeSet<String>, String> {
+    let params = json!({
+        "fs": raiz.to_string_lossy(),
+        "remote": "",
+        "opt": { "recurse": true, "filesOnly": true, "noModTime": true, "noMimeType": true },
+        "_filter": { "FilterRule": regras },
+    });
+    let resposta = rclone
+        .call("operations/list", params, Duration::from_secs(20))
+        .await
+        .map_err(|erro| erro.message)?;
+    let itens = resposta["list"].as_array().cloned().unwrap_or_default();
+    let nome = |item: &serde_json::Value| item["Path"].as_str().unwrap().to_string();
+    Ok(itens.iter().map(nome).collect())
+}
+
+async fn comparar(casos: Vec<Vec<String>>) {
+    if !achar_rclone() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "rclone não encontrado no CI"
+        );
+        return;
+    }
+    let raiz = pasta_temporaria("filtro");
+    for arquivo in ARQUIVOS {
+        escrever(&raiz, arquivo, "x");
+    }
+    let rclone = crate::rclone::Rclone::new();
+    rclone.ensure().await.expect("motor");
+    let mut errados = Vec::new();
+    for regras in casos {
+        let do_app = pelo_app(&Filtro::novo(&regras));
+        match pelo_rclone(&rclone, &raiz, &regras).await {
+            Ok(certo) if certo == do_app => {}
+            Ok(certo) => errados.push(format!(
+                "{regras:?}: só o app exclui {:?}, só o rclone exclui {:?}",
+                certo.difference(&do_app).collect::<Vec<_>>(),
+                do_app.difference(&certo).collect::<Vec<_>>(),
+            )),
+            Err(erro) => errados.push(format!("{regras:?}: {erro}")),
+        }
+    }
+    rclone.stop().await;
+    let _ = std::fs::remove_dir_all(&raiz);
+    assert!(
+        errados.is_empty(),
+        "{} diferentes\n{}",
+        errados.len(),
+        errados.join("\n")
+    );
+}
+
+#[tokio::test]
+async fn regras_comuns_como_no_rclone() {
+    let regras = [
+        "*.tmp",
+        "node_modules/",
+        "/Fotos/**",
+        "/Fotos/*",
+        "Fotos/",
+        "/a/**",
+        "a/**",
+        "a",
+        "?",
+        "/?",
+        "??",
+        "[!a]",
+        "[!a]*",
+        "[^a]",
+        "[^a]*",
+        "/[^a]*",
+        "[!a]/",
+        "[^a]/",
+        "[^a]/**",
+        "?/**",
+        "?/",
+        "*",
+        "**",
+        "/**",
+        "/*",
+        "*/",
+        "{a,b}",
+        "{a,b}/**",
+        "{*,*/**}",
+        "~$*",
+        "*/a",
+        "**/a",
+        "a*",
+        "*b*",
+        "\\d",
+        "[\\d]",
+        "\\w*",
+        "\\!",
+        "[a-c]",
+        "[^a-c]",
+        "[^/]",
+        "a[/]b",
+        "a[^x]b",
+        "/a/*/**",
+        "*.{txt,jpg}",
+        "\\a",
+        "c/**/x",
+        "/c/!/",
+        "**.txt",
+        "a,b",
+        "(a|b)",
+        "a.txt$",
+        "^a",
+        "a+",
+        ".",
+    ];
+    let mut casos: Vec<Vec<String>> = regras.iter().map(|r| vec![format!("- {r}")]).collect();
+    casos.push(vec!["- ?".into(), "- /Fotos/**".into()]);
+    casos.push(vec!["- [^a]*".into(), "- *.txt".into()]);
+    comparar(casos).await;
+}
+
+#[tokio::test]
+async fn regras_ao_acaso_como_no_rclone() {
+    const PEDACOS: [&str; 26] = [
+        "a", "b", "ab", "!", ".txt", ".", "/", "/", "*", "*", "**", "?", "[ab]", "[!a]", "[^a]",
+        "[^ab]", "[a-c]", "[^!]", "{a,b}", "{a,*}", "{?,b/a}", "\\*", "7", "{[^a],c}", "Fotos",
+        "\\d",
+    ];
+    let mut semente = 20_261_227_u64;
+    let mut ate = |n: usize| {
+        semente = semente
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        (semente >> 33) as usize % n
+    };
+    let mut casos = Vec::new();
+    while casos.len() < 1500 {
+        let regras: Vec<String> = (0..1 + ate(3))
+            .map(|_| {
+                (0..1 + ate(4))
+                    .map(|_| PEDACOS[ate(PEDACOS.len())])
+                    .collect::<String>()
+            })
+            .filter(|regra| validar_regra(regra).is_ok() || regra.contains("[!"))
+            .filter(|regra| !regra.contains("***"))
+            .map(|regra| format!("- {regra}"))
+            .collect();
+        if !regras.is_empty() {
+            casos.push(regras);
+        }
+    }
+    comparar(casos).await;
+}

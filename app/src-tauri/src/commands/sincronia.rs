@@ -2018,8 +2018,9 @@ async fn start_profile_inner(
     }
     // `filtros`, que fica na pasta, segue sem estas regras: um link a mais ou a
     // menos não pede ressincronização.
-    let tirar_links = super::links::tirar_dos_dois_sentidos(state, &profile, &filters, resync);
-    let Some(filters) = enquanto_o_pedido_vale(state, id, pedido, tirar_links).await?? else {
+    let sem_links =
+        super::links::tirar_dos_dois_sentidos(state, &profile, &filters, resync, pedido).await?;
+    let Some(filters) = sem_links else {
         return Ok(None);
     };
 

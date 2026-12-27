@@ -586,8 +586,9 @@ async fn simular(
             &profile,
             &preparada.filters,
             preparada.resync,
+            pedido,
         );
-        match enquanto_o_pedido_vale(state, id, pedido, tirar).await?? {
+        match tirar.await? {
             Some(filters) => filters,
             None => return Ok(None),
         }

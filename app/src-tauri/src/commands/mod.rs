@@ -420,6 +420,8 @@ mod teste_condicoes;
 mod teste_entre_nuvens;
 
 #[cfg(all(test, unix))]
+mod teste_filtro;
+#[cfg(all(test, unix))]
 mod teste_links;
 
 #[cfg(test)]

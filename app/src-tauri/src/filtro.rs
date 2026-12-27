@@ -5,15 +5,19 @@
 //!
 //! * `*` casa qualquer sequência sem `/`; `**` casa qualquer sequência, com `/`;
 //! * `?` casa um caractere que não seja `/`;
-//! * `[abc]`, `[a-z]`, `[!a]`/`[^a]` são classes de caracteres;
+//! * `[abc]`, `[a-z]` são classes de caracteres, e `[^a]` é a negada, que casa até
+//!   a `/`. `[!a]` é "`!` ou `a`": o rclone não a nega;
 //! * `{a,b}` são alternativas (podem conter curingas);
-//! * `\x` torna `x` literal;
+//! * `\x` torna `x` literal, menos nos conjuntos (`\d`, `\w`, `\s` e os negados) e
+//!   nos códigos (`\t`, `\x41`);
 //! * padrão que começa com `/` é ancorado na raiz da sincronização; sem `/`,
 //!   casa a partir de qualquer nível (`(^|/)` no regex do rclone);
-//! * padrão que termina em `/` só casa pastas.
+//! * excluir `nome/` é excluir `nome/**`;
+//! * só as regras com `**` decidem por uma pasta inteira, lida como `nome/`.
 //!
 //! A primeira regra que casa decide; sem nenhuma, o item entra. Linha que não
-//! é `- ` nem `+ ` é ignorada.
+//! é `- ` nem `+ ` é ignorada. A leitura é comparada com a do rclone real em
+//! `commands/teste_filtro.rs`; expressões `{{…}}` ficam de fora.
 
 #[derive(Debug, Clone, PartialEq)]
 enum Peca {
@@ -32,7 +36,8 @@ enum Peca {
 struct Regra {
     exclui: bool,
     ancorada: bool,
-    so_pasta: bool,
+    /// Vale também para pastas; as outras, só para arquivos.
+    decide_pasta: bool,
     pecas: Vec<Peca>,
 }
 
@@ -61,43 +66,23 @@ impl Filtro {
 
     /// O arquivo (ou a pasta, com `pasta = true`) fica fora da rodada?
     pub fn exclui(&self, caminho: &str, pasta: bool) -> bool {
-        let caminho: Vec<char> = caminho.trim_matches('/').chars().collect();
-        for regra in &self.regras {
-            if regra.casa(&caminho, pasta) {
-                return regra.exclui;
-            }
+        if pasta {
+            return self.exclui_pasta(caminho);
         }
-        false
+        let caminho: Vec<char> = caminho.trim_matches('/').chars().collect();
+        let decide = self.regras.iter().find(|regra| regra.casa(&caminho));
+        decide.is_some_and(|regra| regra.exclui)
     }
 
-    /// A pasta inteira fica fora da rodada? Sai quando a primeira regra que a
-    /// alcança é uma regra de pasta (`nome/`) que a casa, ou uma regra que casa
-    /// *tudo* dentro dela (`/nome/**`). Uma regra que só casa parte do conteúdo
-    /// (`/nome/*`, só os arquivos do primeiro nível) não decide pela pasta: aí
-    /// quem chama desce e avalia arquivo por arquivo.
+    /// A pasta inteira fica fora da rodada, sem o rclone entrar nela? Uma regra sem
+    /// `**` (`/nome/*`, `?`) não decide pela pasta: aí quem chama desce e avalia
+    /// arquivo por arquivo. Na dúvida (há uma de incluir antes), também.
     pub fn exclui_pasta(&self, caminho: &str) -> bool {
-        let base = caminho.trim_matches('/');
-        let nome: Vec<char> = base.chars().collect();
-        // Dois nomes de prova que nenhum padrão do usuário cita: um arquivo no
-        // primeiro nível e outro mais fundo.
-        let raso: Vec<char> = format!("{base}/\u{FFFF}").chars().collect();
-        let fundo: Vec<char> = format!("{base}/\u{FFFF}/\u{FFFF}").chars().collect();
-        for regra in &self.regras {
-            if regra.so_pasta {
-                if regra.casa(&nome, true) {
-                    return regra.exclui;
-                }
-                continue;
-            }
-            let (r, f) = (regra.casa(&raso, false), regra.casa(&fundo, false));
-            if r && f {
-                return regra.exclui;
-            }
-            if r || f {
-                return false;
-            }
-        }
-        false
+        let caminho: Vec<char> = format!("{}/", caminho.trim_matches('/')).chars().collect();
+        self.regras
+            .iter()
+            .take_while(|regra| regra.exclui)
+            .any(|regra| regra.decide_pasta && regra.casa(&caminho))
     }
 }
 
@@ -106,21 +91,20 @@ impl Filtro {
 /// o caractere sem par valendo como texto.
 fn compilar(exclui: bool, padrao: &str) -> (Regra, Option<SemPar>) {
     let ancorada = padrao.starts_with('/');
-    let padrao = padrao.strip_prefix('/').unwrap_or(padrao);
-    let so_pasta = padrao.ends_with('/') && !padrao.ends_with("\\/");
-    let padrao = if so_pasta {
-        &padrao[..padrao.len() - 1]
-    } else {
-        padrao
-    };
-    let chars: Vec<char> = padrao.chars().collect();
+    let de_pasta = if padrao.ends_with('/') { "**" } else { "" };
+    let inteiro = format!("{padrao}{de_pasta}");
+    let chars: Vec<char> = inteiro
+        .strip_prefix('/')
+        .unwrap_or(&inteiro)
+        .chars()
+        .collect();
     let mut problema = None;
     let (pecas, _) = analisar(&chars, 0, false, &mut problema);
     (
         Regra {
             exclui,
             ancorada,
-            so_pasta,
+            decide_pasta: inteiro.contains("**"),
             pecas,
         },
         problema,
@@ -308,10 +292,7 @@ enum SemPar {
 }
 
 impl Regra {
-    fn casa(&self, caminho: &[char], pasta: bool) -> bool {
-        if self.so_pasta && !pasta {
-            return false;
-        }
+    fn casa(&self, caminho: &[char]) -> bool {
         if casa_em(&self.pecas, caminho) {
             return true;
         }
@@ -348,9 +329,10 @@ fn analisar(
                 i += 1;
             }
             '\\' => {
-                if let Some(&prox) = p.get(i + 1) {
-                    pecas.push(Peca::Letra(prox));
-                    i += 2;
+                if p.len() > i + 1 {
+                    let (peca, usados) = escapada(&p[i + 1..]);
+                    pecas.push(peca);
+                    i += 1 + usados;
                 } else {
                     pecas.push(Peca::Letra('\\'));
                     i += 1;
@@ -424,10 +406,54 @@ fn analisar(
     (pecas, i)
 }
 
+/// O que vem depois de uma `\`, e quantas letras ocupa: um conjunto, um código ou a
+/// própria letra.
+fn escapada(depois: &[char]) -> (Peca, usize) {
+    let c = depois[0];
+    if let Some(itens) = conjunto(c.to_ascii_lowercase()) {
+        let negada = c.is_ascii_uppercase();
+        return (Peca::Classe { negada, itens }, 1);
+    }
+    let numero = |digitos: &[char], base: u32| {
+        let texto: String = digitos.iter().collect();
+        let valor = u32::from_str_radix(&texto, base).ok()?;
+        char::from_u32(valor).map(Peca::Letra)
+    };
+    let codigo = match c {
+        'a' => Some((Peca::Letra('\u{7}'), 1)),
+        'f' => Some((Peca::Letra('\u{c}'), 1)),
+        'n' => Some((Peca::Letra('\n'), 1)),
+        'r' => Some((Peca::Letra('\r'), 1)),
+        't' => Some((Peca::Letra('\t'), 1)),
+        'v' => Some((Peca::Letra('\u{b}'), 1)),
+        '0'..='7' => {
+            let tamanho = depois.iter().take(3).take_while(|d| d.is_digit(8)).count();
+            numero(&depois[..tamanho], 8).map(|peca| (peca, tamanho))
+        }
+        'x' if depois.get(1) == Some(&'{') => {
+            let fim = depois.iter().position(|d| *d == '}');
+            fim.and_then(|fim| Some((numero(&depois[2..fim], 16)?, fim + 1)))
+        }
+        'x' if depois.len() > 2 => numero(&depois[1..3], 16).map(|peca| (peca, 3)),
+        _ => None,
+    };
+    codigo.unwrap_or((Peca::Letra(c), 1))
+}
+
+/// Os caracteres de `\d`, `\s` e `\w`.
+fn conjunto(letra: char) -> Option<Vec<(char, char)>> {
+    match letra {
+        'd' => Some(vec![('0', '9')]),
+        's' => Some(vec![('\t', '\n'), ('\u{c}', '\r'), (' ', ' ')]),
+        'w' => Some(vec![('0', '9'), ('A', 'Z'), ('_', '_'), ('a', 'z')]),
+        _ => None,
+    }
+}
+
 /// `[…]` começando em `inicio`. `None` se não fecha (vira `[` literal).
 fn classe(p: &[char], inicio: usize) -> Option<(Peca, usize)> {
     let mut i = inicio + 1;
-    let negada = matches!(p.get(i), Some('!') | Some('^'));
+    let negada = p.get(i) == Some(&'^');
     if negada {
         i += 1;
     }
@@ -442,6 +468,11 @@ fn classe(p: &[char], inicio: usize) -> Option<(Peca, usize)> {
         if c == '\\' {
             i += 1;
             c = *p.get(i)?;
+            if let Some(conjunto) = conjunto(c) {
+                itens.extend(conjunto);
+                i += 1;
+                continue;
+            }
         }
         if p.get(i + 1) == Some(&'-') && p.get(i + 2).is_some_and(|f| *f != ']') {
             let mut fim = p[i + 2];
@@ -494,10 +525,9 @@ fn chegadas(pecas: &[Peca], texto: &[char], mut de: Vec<bool>) -> Vec<bool> {
         de = match peca {
             Peca::Letra(letra) => uma(&|c| c == *letra),
             Peca::UmQualquer => uma(&|c| c != '/'),
-            Peca::Classe { negada, itens } => uma(&|c| {
-                let dentro = itens.iter().any(|(a, b)| *a <= c && c <= *b);
-                c != '/' && dentro != *negada
-            }),
+            Peca::Classe { negada, itens } => {
+                uma(&|c| itens.iter().any(|(a, b)| *a <= c && c <= *b) != *negada)
+            }
             Peca::Estrela => varias(&|c| c != '/'),
             Peca::DuasEstrelas => varias(&|_| true),
             Peca::Alternativas(alternativas) => {

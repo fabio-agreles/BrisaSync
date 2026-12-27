@@ -16,7 +16,9 @@
 //!
 //! Um link criado depois da varredura, com a rodada em curso, não é visto.
 
-use super::sincronia::{erro_pasta_local_sem_resposta, fora_do_executor};
+use super::sincronia::{
+    enquanto_o_pedido_vale, erro_pasta_local_sem_resposta, fora_do_executor, Pedido,
+};
 use crate::{
     error::{AppError, AppResult},
     filtro::Filtro,
@@ -468,8 +470,11 @@ pub(super) async fn tirar_dos_dois_sentidos(
     profile: &Profile,
     filters: &[String],
     resync: bool,
+    pedido: Pedido,
 ) -> AppResult<Option<Vec<String>>> {
-    let links = procurar_nos_dois_sentidos(&profile.local_path, filters).await?;
+    // Só a varredura se deixa largar no meio: o resto usa as travas do estado.
+    let varredura = procurar_nos_dois_sentidos(&profile.local_path, filters);
+    let links = enquanto_o_pedido_vale(state, &profile.id, pedido, varredura).await??;
     if !resync && !super::listas::esquecer_links(state, profile, &links.todos).await? {
         return Ok(None);
     }
