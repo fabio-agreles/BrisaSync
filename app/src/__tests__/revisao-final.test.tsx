@@ -2,6 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import App from "../App";
 import { AddFolderModal } from "../components/AddFolderModal";
 import { CopiaEntreNuvens } from "../components/CopiaEntreNuvens";
 import { CopiarParaNuvemModal } from "../components/CopiarParaNuvemModal";
@@ -439,5 +440,27 @@ describe("volume na Visão geral", () => {
     cleanup();
     render(<VolumePorDia historico={[]} />);
     expect(screen.queryByText(/A contagem começa/)).toBeNull();
+  });
+});
+
+describe("chegar a um ajuste pela busca", () => {
+  it("Ctrl+K leva a Ajustes, e o que está em uso em Mais opções já aparece aberto", async () => {
+    window.matchMedia = vi.fn().mockReturnValue({
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+    const base = await demoBackend.getSettings();
+    vi.spyOn(demoBackend, "getSettings").mockResolvedValue({ ...base, pausarNaBateria: 30 });
+    render(<App />);
+    await screen.findByRole("button", { name: /^Ajustes/ });
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    fireEvent.change(await screen.findByRole("combobox"), { target: { value: "ajustes" } });
+    fireEvent.click(await screen.findByRole("option", { name: /Ajustes/ }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Sincronização" }));
+    await waitFor(() =>
+      expect(screen.getByText("Mais opções").closest("details")).toHaveAttribute("open"),
+    );
+    expect(screen.getByRole("combobox", { name: "Esperar a tomada com pouca bateria" })).toHaveValue("30");
   });
 });

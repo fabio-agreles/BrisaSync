@@ -366,8 +366,8 @@ fn conferir_pedido(pedido: &Pedido) -> AppResult<(String, String)> {
         }
         if partes(&lado.caminho).any(|parte| parte.eq_ignore_ascii_case(".brisasync-lixeira")) {
             return Err(AppError::new(crate::idioma::texto(
-                "a lixeira do BrisaSync não pode ser copiada nem receber uma cópia; escolha outra pasta",
-                "the BrisaSync trash can't be copied or receive a copy; choose another folder",
+                "a lixeira na nuvem não pode ser copiada nem receber uma cópia; escolha outra pasta",
+                "the cloud trash can't be copied or receive a copy; choose another folder",
             )));
         }
     }

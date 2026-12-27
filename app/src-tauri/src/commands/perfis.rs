@@ -128,8 +128,8 @@ pub(super) fn recusar_dentro_da_lixeira(remote_path: &str) -> AppResult<()> {
         return Ok(());
     }
     Err(AppError::new(crate::idioma::texto(
-        "esta pasta da nuvem é a lixeira do BrisaSync, que apaga sozinha o que tem mais de 30 dias. Escolha outra.",
-        "this cloud folder is the BrisaSync trash, which deletes anything older than 30 days on its own. Choose another one.",
+        "esta pasta é a lixeira na nuvem do BrisaSync, que apaga sozinha o que tem mais de 30 dias. Escolha outra.",
+        "this folder is the BrisaSync cloud trash, which deletes anything older than 30 days on its own. Choose another one.",
     )))
 }
 
