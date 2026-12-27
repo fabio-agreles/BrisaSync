@@ -3,8 +3,8 @@ import { Icon } from "./Icons";
 import { Modal } from "./Modal";
 import { api, errorMessage } from "../lib/bridge";
 import { causaDoErro } from "../lib/erros";
-import { formatBytes, fullDateTime } from "../lib/format";
-import { locale, useT } from "../lib/i18n";
+import { formatBytes, diasDaVersao, fullDateTime } from "../lib/format";
+import { useT } from "../lib/i18n";
 import { eDoisSentidos } from "../lib/modoDaPasta";
 import type { Profile, Versao } from "../lib/types";
 import { formasDoCaminho } from "../lib/versoes";
@@ -75,16 +75,22 @@ export function VersoesModal({
   const lendo = !aqui.versoes || !nuvem.versoes;
   const vazio = versoes.length === 0 && !lendo && !aqui.erro && !nuvem.erro;
 
-  const quando = (versao: Versao) =>
-    versao.soDia
-      ? new Date(versao.quando).toLocaleDateString(locale(), {
-          day: "2-digit",
-          month: "2-digit",
-          year: "numeric",
-          // A pasta do dia, na nuvem, é a data de Greenwich.
-          timeZone: "UTC",
-        })
-      : fullDateTime(versao.quando);
+  // As duas frases de cada versão: a da lista e a do botão.
+  const frases = (versao: Versao): [string, string] => {
+    const dias = versao.soDia ? diasDaVersao(versao.quando) : [fullDateTime(versao.quando)];
+    if (dias.length > 1) {
+      const [de, ate] = dias;
+      return [
+        t("Guardada entre {de} e {ate}", { de, ate }),
+        t("Restaurar como cópia a versão guardada entre {de} e {ate}", { de, ate }),
+      ];
+    }
+    const quando = dias[0];
+    return [
+      t("Guardada em {quando}", { quando }),
+      t("Restaurar como cópia a versão guardada em {quando}", { quando }),
+    ];
+  };
 
   const restaurar = async (versao: Versao) => {
     if (ocupado.current) return;
@@ -161,7 +167,7 @@ export function VersoesModal({
             {versoes.map((versao) => (
               <li key={versao.id}>
                 <div>
-                  <strong>{t("Guardada em {quando}", { quando: quando(versao) })}</strong>
+                  <strong>{frases(versao)[0]}</strong>
                   <span>
                     {formatBytes(versao.tamanho)} ·{" "}
                     {versao.onde === "computador"
@@ -173,7 +179,7 @@ export function VersoesModal({
                   className="btn sm ghost"
                   // Com `disabled`, o foco se perderia no meio da lista.
                   aria-disabled={restaurando !== null}
-                  aria-label={t("Restaurar como cópia a versão guardada em {quando}", { quando: quando(versao) })}
+                  aria-label={frases(versao)[1]}
                   onClick={() => void restaurar(versao)}
                 >
                   <Icon

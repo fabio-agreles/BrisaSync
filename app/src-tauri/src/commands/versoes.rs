@@ -382,12 +382,17 @@ fn erro_sem_a_versao() -> AppError {
 }
 
 /// `nome (guardada em 22-12-2026 10h10).ext`, na hora do computador. É quando a
-/// versão deu lugar a outra; o conteúdo é de antes.
+/// versão deu lugar a outra; o conteúdo é de antes. Quando só se sabe o dia, é o de
+/// Greenwich, menos se aqui ele ainda não chegou.
 fn nome_da_versao(nome: &str, quando: u64, so_dia: bool) -> String {
     let segundos = (quando / 1000) as i64;
     let ((ano, mes, dia), minuto) = match relogio_local(segundos).filter(|_| !so_dia) {
         Some(((ano, mes, dia), minuto)) => ((ano, mes, dia), Some(minuto)),
-        None => (crate::login_comum::data_civil(segundos / 86_400), None),
+        None => {
+            let dia = crate::login_comum::data_civil(segundos / 86_400);
+            let hoje = relogio_local((now_ms() / 1000) as i64).map(|(hoje, _)| hoje);
+            (hoje.map_or(dia, |hoje| dia_que_ja_chegou(dia, hoje)), None)
+        }
     };
     let hora = minuto.map_or(String::new(), |m| format!(" {:02}h{:02}", m / 60, m % 60));
     let versao = crate::idioma::escolhe(
@@ -408,6 +413,11 @@ fn nome_da_versao(nome: &str, quando: u64, so_dia: bool) -> String {
         cabe -= 1;
     }
     format!("{}{versao}{extensao}", &base[..cabe])
+}
+
+/// O dia de Greenwich de uma versão pode ser o de amanhã aqui.
+fn dia_que_ja_chegou(dia: (i64, u32, u32), hoje: (i64, u32, u32)) -> (i64, u32, u32) {
+    dia.min(hoje)
 }
 
 /// O nome e a pasta (relativa) de um caminho com `/`.
@@ -684,6 +694,14 @@ mod tests {
             nome_da_versao("é - 🌊 {1}.txt", QUANDO, false),
             format!("é - 🌊 {{1}} (guardada em {dia:02}-{mes:02}-{ano} {hora:02}h{minuto:02}).txt")
         );
+    }
+
+    #[test]
+    fn nome_da_versao_nao_traz_um_dia_no_futuro() {
+        let (hoje, amanha) = ((2026, 12, 31), (2027, 1, 1));
+        assert_eq!(dia_que_ja_chegou(amanha, hoje), hoje);
+        assert_eq!(dia_que_ja_chegou(hoje, hoje), hoje);
+        assert_eq!(dia_que_ja_chegou((2026, 12, 22), hoje), (2026, 12, 22));
     }
 
     #[test]

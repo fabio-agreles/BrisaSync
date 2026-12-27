@@ -62,6 +62,23 @@ export function fullDateTime(timestamp: number): string {
   });
 }
 
+/// Os dias, aqui, em que uma versão da nuvem pode ter sido guardada: dela só se sabe
+/// a data de Greenwich (`quando` é o meio-dia dela), que cobre dois dias locais em
+/// quase todo fuso. Um dia que ainda não chegou não conta.
+export function diasDaVersao(quando: number, agora = Date.now(), timeZone?: string): string[] {
+  const meioDia = 12 * 60 * 60 * 1000;
+  const dia = (instante: number) =>
+    new Date(instante).toLocaleDateString(locale(), {
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+      timeZone,
+    });
+  const comeco = quando - meioDia;
+  const fim = Math.max(comeco, Math.min(quando + meioDia - 1, agora));
+  return [...new Set([dia(comeco), dia(fim)])];
+}
+
 export function dayLabel(timestamp: number): string {
   const date = new Date(timestamp);
   const today = new Date();

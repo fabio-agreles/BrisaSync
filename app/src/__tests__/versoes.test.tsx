@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { VersoesModal } from "../components/VersoesModal";
 import { api } from "../lib/bridge";
 import type { Account, Modo, Profile, TrashItem, Versao } from "../lib/types";
+import * as formato from "../lib/format";
+import { diasDaVersao } from "../lib/format";
 import { agruparPorCaminho, arquivoNaPasta, formasDoCaminho } from "../lib/versoes";
 import { Files } from "../views/Files";
 import { Trash } from "../views/Trash";
@@ -184,11 +186,30 @@ describe("VersoesModal", () => {
     expect(linhas[0]).toMatch(/^Guardada em 22\/12\/2026.*10:11.*2,0 KB.*Na nuvem/);
     expect(linhas[1]).toMatch(/22\/12\/2026.*10:10.*2,0 KB.*Neste computador/);
     // Só se sabe o dia: a hora não é inventada.
-    expect(linhas[2]).toMatch(/^Guardada em 21\/12\/2026.*1,0 KB.*Na nuvem/);
+    expect(linhas[2]).toMatch(/^Guardada .*21\/12\/2026.*1,0 KB.*Na nuvem/);
     expect(linhas[2]).not.toMatch(/\d\d:\d\d/);
     expect(screen.getByText(/até 20 por arquivo/)).toHaveTextContent(/as 3 mais recentes sempre, e as outras enquanto couberem em 500 MB/);
     expect(screen.getByText(/dia em que a versão deu lugar a outra/)).toBeInTheDocument();
     expect(screen.getByText(/feitas fora do BrisaSync não aparecem/)).toBeInTheDocument();
+  });
+
+  it("a pasta do dia de Greenwich vira os dias possíveis daqui, nunca um futuro", async () => {
+    const dias = (fuso: string, agora?: number) => diasDaVersao(daNuvem.quando, agora, fuso);
+    const [de, ate] = ["20/12/2026", "21/12/2026"];
+    expect(dias("America/Sao_Paulo", Date.UTC(2026, 11, 30))).toEqual([de, ate]);
+    // 22h de 20/12 em São Paulo: em Greenwich já é 21/12.
+    expect(dias("America/Sao_Paulo", Date.UTC(2026, 11, 21, 1))).toEqual([de]);
+    expect(dias("America/Sao_Paulo", Date.UTC(2026, 11, 21, 5))).toEqual([de, ate]);
+    expect(dias("Asia/Tokyo", Date.UTC(2026, 11, 21, 1))).toEqual([ate]);
+    expect(dias("UTC", Date.UTC(2026, 11, 30))).toEqual([ate]);
+
+    vi.spyOn(formato, "diasDaVersao").mockReturnValue([de, ate]);
+    vi.spyOn(api, "listVersions").mockResolvedValue([]);
+    vi.spyOn(api, "listCloudVersions").mockResolvedValue([daNuvem]);
+    abrir();
+    expect(await screen.findByText(`Guardada entre ${de} e ${ate}`)).toBeVisible();
+    const botao = `Restaurar como cópia a versão guardada entre ${de} e ${ate}`;
+    expect(screen.getByRole("button", { name: botao })).toBeVisible();
   });
 
   it("as do computador aparecem sem esperar a nuvem, e a falha dela só avisa", async () => {
