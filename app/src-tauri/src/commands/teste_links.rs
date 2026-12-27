@@ -1,0 +1,158 @@
+//! Links na pasta do computador de uma sincronização nos dois sentidos, com o
+//! rclone real e pelo caminho do app: nada é gravado através deles, e o que a
+//! nuvem tem com o mesmo nome não some.
+
+use super::teste_bisync::*;
+use std::fs;
+use std::os::unix::fs::symlink;
+
+/// Quantas vezes a atividade tem `titulo`.
+async fn avisos(p: &PastaDaFila, titulo: &str) -> usize {
+    let atividade = p.state.activity.lock().await;
+    atividade.iter().filter(|e| e.title == titulo).count()
+}
+
+fn ler(dir: &std::path::Path, nome: &str) -> String {
+    fs::read_to_string(dir.join(nome)).unwrap_or_else(|e| panic!("{nome}: {e}"))
+}
+
+/// A nuvem ganha uma pasta e um arquivo com o nome de links que já existem.
+#[tokio::test]
+async fn nada_e_gravado_atraves_do_link_nem_some_da_nuvem() {
+    let Some(p) = PastaDaFila::preparar("links", 5).await else {
+        return;
+    };
+    let fora = p.raiz.join("fora");
+    escrever(&fora, "f.txt", "unico da pessoa");
+    escrever(&fora, "alvo.txt", "unico tambem");
+    symlink(&fora, p.local.join("fotos é [1]")).unwrap();
+    symlink(fora.join("alvo.txt"), p.local.join("arq.txt")).unwrap();
+    escrever(&p.nuvem, "fotos é [1]/f.txt", "da nuvem");
+    escrever(&p.nuvem, "fotos é [1]/g.txt", "outro da nuvem");
+    escrever(&p.nuvem, "arq.txt", "da nuvem");
+    escrever(&p.nuvem, "fotos/f.txt", "comum");
+
+    let previa = super::previa::prever(&p.state, "p").await.unwrap();
+    assert_eq!(previa.baixar.nomes, ["fotos/f.txt"]);
+    for rodada in 0..3 {
+        if rodada == 2 {
+            // Também numa ressincronização.
+            p.state.profiles.lock().await[0].resync_needed = true;
+        }
+        assert_eq!(rodada_do_app(&p.state, "p", false).await, "", "{rodada}");
+        assert_eq!(ler(&fora, "f.txt"), "unico da pessoa");
+        assert_eq!(ler(&fora, "alvo.txt"), "unico tambem");
+        assert_eq!(walk(&fora).len(), 2, "gravou através do link");
+        assert_eq!(p.na_nuvem(), 9, "sumiu algo da nuvem");
+        assert_eq!(ler(&p.nuvem, "fotos é [1]/f.txt"), "da nuvem");
+        assert_eq!(ler(&p.local, "fotos/f.txt"), "comum");
+        for link in ["fotos é [1]", "arq.txt"] {
+            let tipo = fs::symlink_metadata(p.local.join(link)).unwrap();
+            assert!(tipo.is_symlink(), "{link} deixou de ser link");
+        }
+        assert_eq!(avisos(&p, "Links fora da sincronização").await, 1);
+    }
+
+    // O link saiu: o que está na nuvem desce, sem apagar nem ressincronizar.
+    let ressincronizacoes = avisos(&p, "Ressincronização iniciada").await;
+    fs::remove_file(p.local.join("fotos é [1]")).unwrap();
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    assert_eq!(ler(&p.local, "fotos é [1]/f.txt"), "da nuvem");
+    assert_eq!(p.na_nuvem(), 9);
+    assert_eq!(
+        avisos(&p, "Ressincronização iniciada").await,
+        ressincronizacoes
+    );
+    p.encerrar().await;
+}
+
+/// A pessoa levou uma pasta já sincronizada para outro disco e pôs um link no
+/// lugar: as listas ainda têm os arquivos dela, mais do que o limite deixa apagar.
+#[tokio::test]
+async fn pasta_trocada_por_link_nao_conta_como_exclusao() {
+    let conta = conta_com_nome_proprio;
+    let Some(p) = PastaDaFila::preparar_na_conta("trocada", 5, conta).await else {
+        return;
+    };
+    p.state.settings.lock().await.max_exclusoes = 0;
+    for i in 0..40 {
+        escrever(&p.local, &format!("fotos/{i}.jpg"), "x");
+    }
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    assert_eq!(p.na_nuvem(), 45);
+    let ressincronizacoes = avisos(&p, "Ressincronização iniciada").await;
+
+    let fora = p.raiz.join("fora");
+    fs::rename(p.local.join("fotos"), &fora).unwrap();
+    symlink(&fora, p.local.join("fotos")).unwrap();
+    fs::remove_file(p.local.join("a0.txt")).unwrap();
+    escrever(&p.local, "novo.txt", "novo");
+    let previa = super::previa::prever(&p.state, "p").await.unwrap();
+    assert_eq!(previa.barrada, None);
+    assert_eq!(previa.apagar_na_nuvem.nomes, ["a0.txt"]);
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    assert_eq!(p.na_nuvem(), 45, "só a0.txt sai, e novo.txt entra");
+    assert_eq!(walk(&fora).len(), 40);
+    assert_eq!(
+        avisos(&p, "Ressincronização iniciada").await,
+        ressincronizacoes
+    );
+    assert_eq!(avisos(&p, "Links fora da sincronização").await, 1);
+
+    // De volta a uma pasta comum, com uma foto a menos: os lados são comparados.
+    fs::remove_file(p.local.join("fotos")).unwrap();
+    fs::rename(&fora, p.local.join("fotos")).unwrap();
+    fs::remove_file(p.local.join("fotos/0.jpg")).unwrap();
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    assert_eq!((walk(&p.local).len(), p.na_nuvem()), (45, 45));
+    p.encerrar().await;
+}
+
+/// Numa conta cujo nome das listas o app não deriva, a troca ainda conta como
+/// exclusão, mas confirmar não apaga nada.
+#[tokio::test]
+async fn confirmar_com_listas_de_nome_desconhecido_nao_apaga() {
+    let Some(p) = PastaDaFila::preparar("trocada-alias", 5).await else {
+        return;
+    };
+    for i in 0..40 {
+        escrever(&p.local, &format!("fotos/{i}.jpg"), "x");
+    }
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    let fora = p.raiz.join("fora");
+    fs::rename(p.local.join("fotos"), &fora).unwrap();
+    symlink(&fora, p.local.join("fotos")).unwrap();
+    let erro = rodada_do_app(&p.state, "p", false).await;
+    assert_eq!(erro, "too many deletes");
+    assert_eq!(rodada_do_app(&p.state, "p", true).await, "");
+    assert_eq!((p.na_nuvem(), walk(&fora).len()), (45, 40));
+    p.encerrar().await;
+}
+
+/// Quem tem links sem nada igual na nuvem não nota diferença nenhuma.
+#[tokio::test]
+async fn link_sem_igual_na_nuvem_nao_muda_nada() {
+    let Some(p) = PastaDaFila::preparar("sem-igual", 5).await else {
+        return;
+    };
+    let (regras, atividade) = (
+        p.state.profiles.lock().await[0].filters_applied.clone(),
+        p.state.activity.lock().await.len(),
+    );
+    escrever(&p.raiz.join("fora"), "f.txt", "x");
+    symlink(p.raiz.join("fora"), p.local.join("atalho")).unwrap();
+    symlink(p.raiz.join("sumiu"), p.local.join("quebrado")).unwrap();
+    for _ in 0..2 {
+        super::start_profile_auto(&p.state, "p").await.unwrap();
+        while !p.state.pending_jobs().await.is_empty() {
+            colher_rodadas(&p.state).await;
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+    let pasta = p.state.profiles.lock().await[0].clone();
+    assert_eq!(pasta.filters_applied, regras);
+    assert!(!pasta.resync_needed);
+    assert_eq!(p.state.activity.lock().await.len(), atividade);
+    assert_eq!(p.na_nuvem(), 5);
+    p.encerrar().await;
+}

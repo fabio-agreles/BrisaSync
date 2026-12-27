@@ -2061,7 +2061,7 @@ async fn limite_vale_com_contagem_salva_ausente_ou_velha() {
 }
 
 /// Conclui, como o monitor, as tarefas já terminadas: `(pasta, moveu, nomes)`.
-async fn colher_rodadas(state: &crate::state::AppState) -> Vec<(String, bool, usize)> {
+pub(super) async fn colher_rodadas(state: &crate::state::AppState) -> Vec<(String, bool, usize)> {
     let mut colhidas = Vec::new();
     for (id, record) in state.pending_jobs().await {
         let Some(resultado) = crate::monitor::ler_tarefa(state, id, record.geracao).await else {

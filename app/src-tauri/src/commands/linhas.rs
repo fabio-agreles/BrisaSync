@@ -76,19 +76,28 @@ impl Lista {
         anteriores
     }
 
-    /// Tira das listas dos dois lados os arquivos de `nomes`. Sempre seguro: sem a
-    /// linha, o arquivo passa a ser novo para a próxima rodada, e nada é apagado.
-    /// `false` = nenhum estava nelas.
-    pub fn tirar(listas: &mut [Self; 2], nomes: &HashSet<String>) -> bool {
+    /// Tira das listas dos dois lados os arquivos que `sai` aponta. Sempre seguro:
+    /// sem a linha, o arquivo passa a ser novo para a próxima rodada, e nada é
+    /// apagado. `false` = nenhum estava nelas.
+    pub fn tirar(listas: &mut [Self; 2], sai: &dyn Fn(&str) -> bool) -> bool {
         let mut tirou = false;
         for lado in listas {
             let antes = lado.linhas.len();
             lado.linhas
-                .retain(|chave, _| !sem_aspas(chave).is_some_and(|nome| nomes.contains(&nome)));
+                .retain(|chave, _| !sem_aspas(chave).is_some_and(|nome| sai(&nome)));
             tirou |= lado.linhas.len() < antes;
         }
         tirou
     }
+}
+
+/// Alguma linha da lista em `bytes` é de um arquivo que `sai` aponta? Sem montar a
+/// lista, que numa pasta enorme demora.
+pub(super) fn tem_algum(bytes: &[u8], sai: &dyn Fn(&str) -> bool) -> bool {
+    String::from_utf8_lossy(bytes).lines().any(|linha| {
+        let nome = linha.find('"').and_then(|i| sem_aspas(&linha[i..]));
+        nome.is_some_and(|nome| sai(&nome))
+    })
 }
 
 /// O app sempre manda guardar o que é apagado: outra exclusão não é da rodada.
@@ -293,9 +302,12 @@ mod tests {
             (r"a\nb\x07", "a\nb\u{7}"),
         ] {
             let mut l = duas(&[(na_lista, "1"), ("outro", "1")]);
-            assert!(!Lista::tirar(&mut l, &conjunto(&["a.txt", "asp"])));
-            assert!(Lista::tirar(&mut l, &conjunto(&[nome])), "{na_lista}");
-            assert!(!Lista::tirar(&mut l, &conjunto(&[nome])));
+            assert!(!Lista::tirar(&mut l, &|n| conjunto(&["a.txt", "asp"]).contains(n)));
+            assert!(
+                Lista::tirar(&mut l, &|n| conjunto(&[nome]).contains(n)),
+                "{na_lista}"
+            );
+            assert!(!Lista::tirar(&mut l, &|n| conjunto(&[nome]).contains(n)));
             assert_eq!(l, duas(&[("outro", "1")]));
         }
     }
@@ -318,7 +330,7 @@ mod tests {
     #[test]
     fn tirar_vale_para_quem_esta_num_lado_so() {
         let mut l = [lista(&[("a", "1"), ("b", "1")]), lista(&[("b", "1")])];
-        assert!(Lista::tirar(&mut l, &conjunto(&["a"])));
+        assert!(Lista::tirar(&mut l, &|n| conjunto(&["a"]).contains(n)));
         assert_eq!(l, duas(&[("b", "1")]));
     }
 

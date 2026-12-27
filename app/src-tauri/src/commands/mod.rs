@@ -415,6 +415,9 @@ mod teste_condicoes;
 #[cfg(test)]
 mod teste_entre_nuvens;
 
+#[cfg(all(test, unix))]
+mod teste_links;
+
 #[cfg(test)]
 mod teste_listas;
 

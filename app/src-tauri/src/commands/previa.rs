@@ -546,13 +546,28 @@ async fn simular(
     if !super::listas::retomar_listas(state, &profile, preparada.resync).await? {
         return Ok(None);
     }
+    let filters = if preparada.faltam.local {
+        preparada.filters.clone()
+    } else {
+        // O disco pode demorar: um cancelamento não espera por ele.
+        let tirar = super::links::tirar_dos_dois_sentidos(
+            state,
+            &profile,
+            &preparada.filters,
+            preparada.resync,
+        );
+        match enquanto_o_pedido_vale(state, id, pedido, tirar).await?? {
+            Some(filters) => filters,
+            None => return Ok(None),
+        }
+    };
     let lados = Lados::montar(state, preparada)?;
     let (_, conflict_resolve) = opcoes_da_rodada(state).await;
     let params = parametros(
         &lados.remoto,
         &lados.local,
         preparada.resync,
-        preparada.filters.clone(),
+        filters,
         &state.dir.join("lixeira").join(id),
         &lados.lixeira_da_nuvem,
         conflict_resolve,

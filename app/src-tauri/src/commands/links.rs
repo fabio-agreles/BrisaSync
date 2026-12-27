@@ -1,4 +1,5 @@
-//! Links dentro da pasta do computador que recebe um backup.
+//! Links dentro de uma pasta do computador em que o rclone grava: a que recebe um
+//! backup e a dos dois sentidos.
 //!
 //! O rclone pula links ao listar o destino: acha que o arquivo não existe e grava
 //! através do link, por cima do que está do outro lado, sem lixeira. O outro lado
@@ -6,13 +7,23 @@
 //! todo link do destino (de pasta, de arquivo, junção do Windows) fica fora da
 //! rodada, com o que há debaixo dele, por regras que vêm antes das demais.
 //!
+//! Nos dois sentidos há mais: como o link não aparece na listagem, a rodada
+//! seguinte lia os arquivos debaixo dele como apagados neste computador e os
+//! apagava da nuvem. E as listas de antes ainda podem tê-los: com a regra, contam
+//! como exclusão no limite (nada é apagado), então saem delas antes da rodada
+//! (`listas::esquecer_links`). Medido no rclone 1.75.2; quando o link sai, o que
+//! está na nuvem é novo e desce.
+//!
 //! Um link criado depois da varredura, com a rodada em curso, não é visto.
 
 use super::sincronia::{erro_pasta_local_sem_resposta, fora_do_executor};
 use crate::{
     error::{AppError, AppResult},
     filtro::Filtro,
+    models::{now_ms, Profile},
+    state::AppState,
 };
+use serde_json::json;
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -127,14 +138,21 @@ fn par(nome: &str) -> [String; 2] {
     [format!("- /{nome}"), format!("- /{nome}/**")]
 }
 
-/// A regra para o caminho `relativo` do disco, em todas as formas dele e em
+/// Quantos links vão numa regra só: uma por link custa ao rclone meio segundo a
+/// mais, a cada mil arquivos, com 500 links (medido).
+const POR_REGRA: usize = 500;
+
+/// A regra para os caminhos `relativos` do disco, em todas as formas deles e em
 /// nenhuma outra.
-fn regras_de(relativo: &str, sistema: Sistema) -> [String; 2] {
+fn regras_de<S: AsRef<str>>(relativos: &[S], sistema: Sistema) -> [String; 2] {
     let mut nomes: Vec<String> = Vec::new();
-    for variante in variantes(relativo) {
-        let nome = variante.chars().map(|c| formas(c, sistema)).collect();
-        if !nomes.contains(&nome) {
-            nomes.push(nome);
+    for relativo in relativos {
+        let inicio = nomes.len();
+        for variante in variantes(relativo.as_ref()) {
+            let nome = variante.chars().map(|c| formas(c, sistema)).collect();
+            if !nomes[inicio..].contains(&nome) {
+                nomes.push(nome);
+            }
         }
     }
     // Onde o disco não diferencia maiúsculas, `Sub` é o mesmo link que `sub`.
@@ -233,8 +251,8 @@ pub(super) fn ilegivel(nome: &str) -> bool {
 /// Regras que tiram `caminhos` do disco, na frente de `demais`.
 pub(super) fn com_exclusoes(caminhos: &[String], demais: &[String]) -> Vec<String> {
     caminhos
-        .iter()
-        .flat_map(|caminho| regras_de(caminho, ESTE))
+        .chunks(POR_REGRA)
+        .flat_map(|caminhos| regras_de(caminhos, ESTE))
         .chain(demais.iter().cloned())
         .collect()
 }
@@ -256,18 +274,38 @@ pub(super) struct Links {
     pub avisar: Vec<String>,
 }
 
+/// O que fazer com uma pasta que não se deixa ler, que pode esconder um link, e com
+/// um link cujo caminho não é texto válido, que nenhuma regra casa.
+#[derive(Clone, Copy, PartialEq)]
+enum Duvida {
+    Erro,
+    /// Nos dois sentidos o próprio rclone aborta, sem mexer em nada, se não lê uma
+    /// pasta.
+    Pular,
+}
+
 /// Os links em `raiz`, sem seguir nenhum e sem entrar no que `filtro` já exclui.
-/// Uma pasta que não se deixa ler é erro: pode esconder um. Um link cujo caminho
-/// não é texto válido também: não há regra que case só ele.
-fn varrer(raiz: &Path, filtro: &Filtro, andou: &AtomicU64) -> std::io::Result<Links> {
+fn varrer(
+    raiz: &Path,
+    filtro: &Filtro,
+    duvida: Duvida,
+    andou: &AtomicU64,
+) -> std::io::Result<Links> {
     let mut links = Links::default();
     let mut fila = vec![(raiz.to_path_buf(), String::new(), true)];
     while let Some((pasta, relativo, texto)) = fila.pop() {
         let com_nome = |erro: std::io::Error| {
             std::io::Error::new(erro.kind(), format!("{}: {erro}", pasta.display()))
         };
-        for entrada in std::fs::read_dir(&pasta).map_err(com_nome)? {
-            let entrada = entrada.map_err(com_nome)?;
+        let entradas = match std::fs::read_dir(&pasta) {
+            Err(_) if duvida == Duvida::Pular => continue,
+            entradas => entradas.map_err(com_nome)?,
+        };
+        for entrada in entradas {
+            let entrada = match entrada {
+                Err(_) if duvida == Duvida::Pular => continue,
+                entrada => entrada.map_err(com_nome)?,
+            };
             let texto = texto && entrada.file_name().to_str().is_some();
             let nome = entrada.file_name().to_string_lossy().into_owned();
             let caminho = if relativo.is_empty() {
@@ -275,9 +313,15 @@ fn varrer(raiz: &Path, filtro: &Filtro, andou: &AtomicU64) -> std::io::Result<Li
             } else {
                 format!("{relativo}/{nome}")
             };
-            let tipo = entrada.file_type().map_err(com_nome)?;
+            let tipo = match entrada.file_type() {
+                Err(_) if duvida == Duvida::Pular => continue,
+                tipo => tipo.map_err(com_nome)?,
+            };
             // Inclui as junções do Windows (ver `files::e_link`).
             if tipo.is_symlink() {
+                if !texto && duvida == Duvida::Pular {
+                    continue;
+                }
                 if !texto {
                     let detalhe = crate::idioma::escolhe(
                         format!("o nome do link “{caminho}” tem caracteres inválidos; renomeie-o"),
@@ -336,18 +380,162 @@ pub(super) async fn enquanto_anda<T: Send + 'static>(
     }
 }
 
+async fn procurar_em(
+    raiz: &str,
+    filters: &[String],
+    duvida: Duvida,
+) -> AppResult<std::io::Result<Links>> {
+    let andou = Arc::new(AtomicU64::new(0));
+    let (pasta, filtro, contador) = (PathBuf::from(raiz), Filtro::novo(filters), andou.clone());
+    enquanto_anda(raiz, &andou, move || {
+        varrer(&pasta, &filtro, duvida, &contador)
+    })
+    .await
+}
+
+/// Os links de uma pasta de dois sentidos, em caminhos relativos.
+pub(super) async fn procurar_nos_dois_sentidos(raiz: &str, filters: &[String]) -> AppResult<Links> {
+    Ok(procurar_em(raiz, filters, Duvida::Pular).await??)
+}
+
 /// Os links da pasta `raiz` do computador, em caminhos relativos. Erro = a rodada
 /// não pode começar.
 pub(super) async fn procurar(raiz: &str, filters: &[String]) -> AppResult<Links> {
-    let andou = Arc::new(AtomicU64::new(0));
-    let (pasta, filtro, contador) = (PathBuf::from(raiz), Filtro::novo(filters), andou.clone());
-    let achados = enquanto_anda(raiz, &andou, move || varrer(&pasta, &filtro, &contador)).await?;
+    let achados = procurar_em(raiz, filters, Duvida::Erro).await?;
     achados.map_err(|erro| {
         AppError::new(crate::idioma::escolhe(
             format!("não deu para conferir a pasta que recebe o backup, então ele não começou ({erro}). Confira a permissão dela ou tire-a do backup em Escolher subpastas"),
             format!("could not check the folder that receives the backup, so it did not start ({erro}). Check its permission or leave it out in Choose subfolders"),
         ))
     })
+}
+
+/// Um jeito só de escrever cada nome, para procurar na memória: o que o rclone
+/// mostra e o que está no disco dão no mesmo. Junta também uns nomes parecidos.
+fn chave(nome: std::str::Chars) -> String {
+    let simples = nome.filter(|c| *c != '\u{201b}');
+    if ESTE == Sistema::Linux {
+        simples
+            .map(|c| match c {
+                '\u{2401}'..='\u{241f}' => char::from_u32(c as u32 - 0x2400).unwrap_or(c),
+                '\u{2421}' => '\u{7f}',
+                c => c,
+            })
+            .collect()
+    } else {
+        simples
+            .map(|c| match c {
+                '\u{2401}'..='\u{2420}' | '\u{ff01}'..='\u{ff5e}' => jeitos(c, Sistema::Windows)
+                    .first()
+                    .and_then(|jeito| jeito.chars().next())
+                    .unwrap_or(c),
+                '\u{2421}' => '\u{7f}',
+                c => c,
+            })
+            .flat_map(char::to_lowercase)
+            .collect()
+    }
+}
+
+/// Os nomes que são de um destes links ou estão debaixo de um. Na dúvida, diz que
+/// sim: serve para tirar linhas das listas, e uma a menos não apaga nada.
+pub(super) struct SobLinks(std::collections::HashSet<String>);
+
+impl SobLinks {
+    pub fn novo(links: &[String]) -> Self {
+        let nomes = links.iter().flat_map(|link| variantes(link));
+        Self(nomes.into_iter().map(|nome| chave(nome.chars())).collect())
+    }
+
+    pub fn tem(&self, nome: &str) -> bool {
+        let nome = chave(nome.chars());
+        let pais = nome.match_indices('/').map(|(i, _)| &nome[..i]);
+        self.0.contains(&nome) || pais.into_iter().any(|pai| self.0.contains(pai))
+    }
+}
+
+/// Quantos links são conferidos na nuvem, uma consulta cada um, e por quanto tempo.
+const LINKS_A_CONFERIR: usize = 20;
+const PRAZO_DA_CONFERENCIA: Duration = Duration::from_secs(10);
+/// Com os mesmos links, a nuvem só é consultada de novo depois disto.
+const CONFERIR_DE_NOVO: u64 = 24 * 60 * 60 * 1000;
+
+/// As regras da rodada de dois sentidos com os links do computador de fora, já
+/// fora também das listas. `None` = refaça o preparo (ver `listas::esquecer_links`).
+/// Sem links, são as mesmas `filters`. Só com a vez e depois de `retomar_listas`.
+pub(super) async fn tirar_dos_dois_sentidos(
+    state: &AppState,
+    profile: &Profile,
+    filters: &[String],
+    resync: bool,
+) -> AppResult<Option<Vec<String>>> {
+    let links = procurar_nos_dois_sentidos(&profile.local_path, filters).await?;
+    if !resync && !super::listas::esquecer_links(state, profile, &links.todos).await? {
+        return Ok(None);
+    }
+    avisar_dos_dois_lados(state, profile, &links.avisar).await;
+    Ok(Some(com_exclusoes(&links.todos, filters)))
+}
+
+/// Conta na atividade, só quando muda, que links têm na nuvem algo com o mesmo
+/// nome. Uma falha aqui não impede a rodada: o aviso fica para a próxima.
+async fn avisar_dos_dois_lados(state: &AppState, profile: &Profile, links: &[String]) {
+    let links = &links[..links.len().min(LINKS_A_CONFERIR)];
+    let memoria = super::memoria::ler(&state.dir, &profile.id);
+    let agora = now_ms();
+    let recente = agora.abs_diff(memoria.links_conferidos_em) < CONFERIR_DE_NOVO;
+    if memoria.links_conferidos == links && (links.is_empty() || recente) {
+        return;
+    }
+    let mut com_igual = Vec::new();
+    let conferir = async {
+        for link in links {
+            let pedido = json!({ "fs": profile.remote(), "remote": link });
+            let resposta = state
+                .rclone
+                .call("operations/stat", pedido, PRAZO_DA_CONFERENCIA)
+                .await?;
+            if !resposta["item"].is_null() {
+                com_igual.push(link.clone());
+            }
+        }
+        AppResult::Ok(())
+    };
+    if !matches!(
+        tokio::time::timeout(PRAZO_DA_CONFERENCIA, conferir).await,
+        Ok(Ok(()))
+    ) {
+        return;
+    }
+    let aviso = if com_igual.is_empty() {
+        String::new()
+    } else {
+        aviso_dos_dois_lados(&profile.local_path, &com_igual)
+    };
+    let mudou = super::memoria::mudar(&state.dir, &profile.id, |memoria| {
+        memoria.links_conferidos = links.to_vec();
+        memoria.links_conferidos_em = agora;
+        std::mem::replace(&mut memoria.links, aviso.clone()) != aviso
+    });
+    if mudou && !aviso.is_empty() {
+        state
+            .push_activity(
+                "info",
+                crate::idioma::texto("Links fora da sincronização", "Links left out of the sync"),
+                &aviso,
+                Some(&profile.id),
+            )
+            .await;
+    }
+}
+
+/// O aviso dos links que têm, na nuvem, algo com o mesmo nome.
+pub(super) fn aviso_dos_dois_lados(pasta: &str, links: &[String]) -> String {
+    let (quantos, nomes) = (links.len(), super::backup::alguns_nomes(links));
+    crate::idioma::escolhe(
+        format!("{quantos} link(s) em {pasta} têm o mesmo nome de algo que está na nuvem: {nomes}. Os dois lados ficaram como estão e não são sincronizados, porque o BrisaSync não grava através de links. Para sincronizar, troque o link por uma pasta comum."),
+        format!("{quantos} link(s) in {pasta} have the same name as something in the cloud: {nomes}. Both sides were left as they are and are not synced, because BrisaSync does not write through links. To sync, replace the link with a regular folder."),
+    )
 }
 
 /// O aviso dos links que ficaram fora de `pasta`. Vazio sem nenhum.
@@ -471,7 +659,7 @@ mod tests {
             (Windows, "a␊", &["a␊", "a\n", "a\u{201b}␊"], &["a", "a␋"]),
         ];
         for (sistema, nome, formas, vizinhos) in casos {
-            let [regra, dentro] = regras_de(nome, sistema);
+            let [regra, dentro] = regras_de(&[nome], sistema);
             assert_eq!(dentro, format!("{regra}/**"));
             for forma in formas {
                 assert!(casa(&regra, forma), "{regra} não casa {forma:?}");
@@ -494,7 +682,7 @@ mod tests {
 
     #[test]
     fn nome_do_link_vira_regra_sem_caractere_solto() {
-        let [arquivo, pasta] = regras_de("a b/{x}*", Sistema::Linux);
+        let [arquivo, pasta] = regras_de(&["a b/{x}*"], Sistema::Linux);
         assert_eq!(arquivo, "- /{{(?:a\\x{20}b/\\x{7b}x\\x{7d}\\x{2a})}}");
         assert_eq!(pasta, format!("{arquivo}/**"));
         let do_motor = com_exclusoes_do_motor(&["a：".into()], &["- x".into()]);
@@ -502,6 +690,25 @@ mod tests {
             do_motor,
             ["- /{{a\\x{ff1a}}}", "- /{{a\\x{ff1a}}}/**", "- x"]
         );
+    }
+
+    #[test]
+    fn sob_o_link_e_so_ele_e_o_que_esta_debaixo() {
+        let links = SobLinks::novo(&["a/fotos é".into(), "x␊".into(), "arq.txt".into()]);
+        for nome in ["a/fotos é", "a/fotos é/b/c.jpg", "x\u{201b}␊/a", "arq.txt"] {
+            assert!(links.tem(nome), "{nome}");
+        }
+        for nome in ["a", "a/fotos", "a/fotos éé/b", "fotos é/b", "arq.txt.bak"] {
+            assert!(!links.tem(nome), "{nome}");
+        }
+    }
+
+    #[test]
+    fn muitos_links_vao_em_poucas_regras() {
+        let links: Vec<String> = (0..POR_REGRA + 1).map(|i| format!("l{i}")).collect();
+        let regras = com_exclusoes(&links, &["- x".into()]);
+        assert_eq!(regras.len(), 5);
+        assert!(regras[0].contains("l0|") && regras[2].contains(&format!("l{POR_REGRA})")));
     }
 
     #[cfg(unix)]
@@ -515,7 +722,13 @@ mod tests {
         }
         let varrer = |regras: &[&str]| {
             let regras: Vec<String> = regras.iter().map(|r| r.to_string()).collect();
-            varrer(&raiz, &Filtro::novo(&regras), &AtomicU64::new(0)).unwrap()
+            varrer(
+                &raiz,
+                &Filtro::novo(&regras),
+                Duvida::Erro,
+                &AtomicU64::new(0),
+            )
+            .unwrap()
         };
         let casos: [(&[&str], &[&str], &[&str]); 4] = [
             (
@@ -554,11 +767,18 @@ mod tests {
         // Como root a leitura passa mesmo assim: o teste não se aplica.
         let aplica = std::fs::read_dir(&fechada).is_err();
         let andou = AtomicU64::new(0);
-        let tudo = varrer(&raiz, &Filtro::novo(&[]), &andou);
-        let sem_ela = varrer(&raiz, &Filtro::novo(&["- /fechada/**".into()]), &andou);
+        let tudo = varrer(&raiz, &Filtro::novo(&[]), Duvida::Erro, &andou);
+        let pulada = varrer(&raiz, &Filtro::novo(&[]), Duvida::Pular, &andou);
+        let sem_ela = varrer(
+            &raiz,
+            &Filtro::novo(&["- /fechada/**".into()]),
+            Duvida::Erro,
+            &andou,
+        );
         std::fs::set_permissions(&fechada, std::fs::Permissions::from_mode(0o755)).unwrap();
         let _ = std::fs::remove_dir_all(&raiz);
         assert!(!aplica || tudo.is_err());
+        assert!(pulada.is_ok());
         assert!(sem_ela.unwrap().todos.is_empty());
     }
 }

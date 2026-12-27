@@ -2016,6 +2016,12 @@ async fn start_profile_inner(
     if !super::listas::retomar_listas(state, &profile, resync).await? {
         return Ok(None);
     }
+    // `filtros`, que fica na pasta, segue sem estas regras: um link a mais ou a
+    // menos não pede ressincronização.
+    let tirar_links = super::links::tirar_dos_dois_sentidos(state, &profile, &filters, resync);
+    let Some(filters) = enquanto_o_pedido_vale(state, id, pedido, tirar_links).await?? else {
+        return Ok(None);
+    };
 
     // Uma pasta por rodada, que o rclone só cria se houver o que guardar.
     let lixeira = super::backup::lixeira_da_rodada(&state.dir, &profile);

@@ -1,5 +1,6 @@
-//! O que o app lembra de uma pasta de backup entre as rodadas, além do cadastro:
-//! `<dados>/backups/<id>.json`. Perder o arquivo só repete um aviso ou uma
+//! O que o app lembra de uma pasta entre as rodadas, além do cadastro:
+//! `<dados>/backups/<id>.json`. Quase tudo é dos backups; dos dois sentidos, só os
+//! links. Perder o arquivo só repete um aviso ou uma
 //! tentativa.
 
 use super::espera::Falha;
@@ -14,6 +15,9 @@ use std::{
 pub(super) struct Memoria {
     /// O último aviso de links que ficaram de fora (ver `links`).
     pub links: String,
+    /// Dois sentidos: os links da última conferência com a nuvem, e quando ela foi.
+    pub links_conferidos: Vec<String>,
+    pub links_conferidos_em: u64,
     /// Arquivos que falharam e estão em espera (ver `espera`).
     pub falhas: BTreeMap<String, Falha>,
     /// A pasta inteira em espera.

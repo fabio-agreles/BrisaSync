@@ -33,7 +33,8 @@
 //! nas listas atuais como nas `-old`, que são as de antes da última rodada. Em
 //! troca, uma exclusão dos arquivos dessa última rodada pode voltar.
 
-use super::linhas::{apagados_no_log, nomes_na_lista, Lista};
+use super::linhas::{apagados_no_log, nomes_na_lista, tem_algum, Lista};
+use super::links::SobLinks;
 use super::sincronia::*;
 use crate::{
     error::{AppError, AppResult},
@@ -390,7 +391,7 @@ fn esquecer_em(guarda: &Path, inicio: Option<u64>, nomes: &HashSet<String>) -> s
     for (indice, sessao) in registro.sessoes.iter().enumerate() {
         let mut par = ler_par(&par_da_copia(guarda, &registro, indice))?;
         if let Some(mut listas) = interpretar(&par) {
-            if Lista::tirar(&mut listas, nomes) {
+            if Lista::tirar(&mut listas, &|nome| nomes.contains(nome)) {
                 mudou = true;
                 esvaziou |= listas.iter().any(Lista::vazia);
                 par = [listas[0].bytes(), listas[1].bytes()];
@@ -410,7 +411,7 @@ fn esquecer_em(guarda: &Path, inicio: Option<u64>, nomes: &HashSet<String>) -> s
     trocar_copia(guarda, &mut registro, sessoes)
 }
 
-/// Tira `nomes` das listas em uso do par (e das `-old`, de que o rclone parte sem
+/// Tira os arquivos que `sai` aponta das listas em uso do par (e das `-old`, de que o rclone parte sem
 /// elas), nos dois lados. `true` = a lista ficaria vazia e foi deixada como está: o
 /// rclone recusa uma assim, e a pasta precisa ressincronizar.
 ///
@@ -420,7 +421,7 @@ fn esquecer_em(guarda: &Path, inicio: Option<u64>, nomes: &HashSet<String>) -> s
 fn tirar_das_listas_em_uso(
     dir: &Path,
     sessoes: &[String],
-    nomes: &HashSet<String>,
+    sai: &dyn Fn(&str) -> bool,
 ) -> std::io::Result<bool> {
     let _trava = trava();
     let mut esvaziou = false;
@@ -431,11 +432,16 @@ fn tirar_das_listas_em_uso(
             if !par.iter().all(|arquivo| arquivo.is_file()) {
                 continue;
             }
-            let Some(mut listas) = interpretar(&ler_par(&par)?) else {
+            let lido = ler_par(&par)?;
+            if !lido.iter().any(|lado| tem_algum(lado, sai)) {
+                em_uso = false;
+                continue;
+            }
+            let Some(mut listas) = interpretar(&lido) else {
                 em_uso = false;
                 continue;
             };
-            if Lista::tirar(&mut listas, nomes) {
+            if Lista::tirar(&mut listas, sai) {
                 if listas.iter().any(Lista::vazia) {
                     // Uma `-old` ao lado das listas é só reserva.
                     esvaziou |= em_uso;
@@ -499,10 +505,43 @@ async fn esquecer_na_pasta(state: &AppState, profile: &Profile, alvo: &Path) -> 
     let dir = tokio::time::timeout(PRAZO_DO_MOTOR, dir)
         .await
         .map_err(|_| erro_sem_pasta())??;
-    if fora_do_executor(move || tirar_das_listas_em_uso(&dir, &sessoes, &nomes)).await?? {
+    if fora_do_executor(move || {
+        tirar_das_listas_em_uso(&dir, &sessoes, &|nome| nomes.contains(nome))
+    })
+    .await??
+    {
         marcar_para_ressincronizar(state, &profile.id, false).await?;
     }
     Ok(())
+}
+
+/// Tira das listas em uso o que está debaixo de `links`, que a rodada vai deixar de
+/// fora: lido como apagado, contaria no limite de exclusões. Só com a vez e depois
+/// de `retomar_listas`. `false` = não sobrou nada nas listas, e a pasta ficou
+/// marcada para ressincronizar: refaça o preparo.
+///
+/// Listas de nome que o app não deriva ficam como estão: no pior caso a rodada pede
+/// a confirmação de exclusões, e nada é apagado (conferido).
+pub(super) async fn esquecer_links(
+    state: &AppState,
+    profile: &Profile,
+    links: &[String],
+) -> AppResult<bool> {
+    if links.is_empty() {
+        return Ok(true);
+    }
+    let dir = pasta_das_listas(state).await.ok_or_else(erro_sem_pasta)?;
+    let sessoes = nomes_possiveis_da_sessao(&profile.remote(), &profile.local_path);
+    let sob_links = SobLinks::novo(links);
+    let esvaziou = fora_do_executor(move || {
+        tirar_das_listas_em_uso(&dir, &sessoes, &|nome| sob_links.tem(nome))
+    })
+    .await?
+    .map_err(erro_de_disco)?;
+    if esvaziou {
+        marcar_para_ressincronizar(state, &profile.id, false).await?;
+    }
+    Ok(!esvaziou)
 }
 
 /// `alvo` relativo à pasta, com `/`, como nas listas. A pasta e o destino podem
@@ -1137,9 +1176,9 @@ mod tests {
     #[test]
     fn restaurado_sai_das_listas_em_uso() {
         let p = Pastas::novas("emuso");
-        let nomes = ["foi".to_string()].into();
+        let nomes: HashSet<String> = ["foi".to_string()].into();
         let sessoes = ["sem-listas".to_string(), SESSAO.to_string()];
-        let tirar = || tirar_das_listas_em_uso(&p.dir, &sessoes, &nomes).unwrap();
+        let tirar = || tirar_das_listas_em_uso(&p.dir, &sessoes, &|n| nomes.contains(n)).unwrap();
         assert!(!tirar());
         p.escrever(SESSAO, "", &linhas_de(&["fica", "foi"]));
         p.escrever(SESSAO, "-old", &linhas_de(&["foi", "velho"]));
