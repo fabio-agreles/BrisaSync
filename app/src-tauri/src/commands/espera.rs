@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{error::AppError, models::now_ms, monitor::texto};
 use serde::{Deserialize, Serialize};
-use std::{io::Read, path::Path};
+use std::{collections::HashMap, io::Read, path::Path};
 
 /// Código do aviso de arquivo que não foi copiado. O texto traz o nome dele.
 pub(crate) const ARQUIVO_FALHOU: &str = "arquivo_falhou";
@@ -252,14 +252,24 @@ fn abre(caminho: &Path) -> Option<std::io::Result<()>> {
 /// Consulta o disco: fora do executor.
 pub(super) fn de_fora(dados: &Path, id: &str, origem: Option<&Path>, manual: bool) -> Vec<String> {
     let agora = now_ms();
+    let espera = |falha: &mut Falha| {
+        falha.encurtar(agora);
+        !manual && falha.ate > agora
+    };
+    // Antes da trava da memória: o disco da origem pode não responder.
+    let mut abertos: HashMap<String, Option<std::io::Result<()>>> = HashMap::new();
+    if let Some(origem) = origem {
+        for (nome, mut falha) in memoria::ler(dados, id).falhas {
+            if !espera(&mut falha) {
+                let aberto = abre(&origem.join(&nome));
+                abertos.insert(nome, aberto);
+            }
+        }
+    }
     memoria::mudar(dados, id, |memoria| {
         memoria.falhas.retain(|nome, falha| {
-            falha.encurtar(agora);
-            let espera = !manual && falha.ate > agora;
-            match origem
-                .filter(|_| !espera)
-                .map(|origem| abre(&origem.join(nome)))
-            {
+            let espera = espera(falha);
+            match abertos.remove(nome).filter(|_| !espera) {
                 Some(None) => return false,
                 Some(Some(Err(erro))) => {
                     *falha = Falha::de_novo(Some(falha), &erro.to_string(), manual, agora);

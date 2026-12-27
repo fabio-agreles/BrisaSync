@@ -95,7 +95,7 @@ pub(super) fn sem_a_rodada(relativo: &str) -> String {
 /// O que uma cópia fez, lido das estatísticas do grupo dela enquanto corre. O
 /// rclone guarda só uns cem itens por grupo, contando os apenas comparados: os
 /// nomes são os que deu para ver, e o total vem da contagem dele.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct Copia {
     nomes: Vec<String>,
     /// `None` = não deu para ler.
@@ -261,34 +261,37 @@ pub(crate) async fn anotar_tarefa(
     } else {
         Vec::new()
     };
-    let mut copias = state.copias.lock().unwrap_or_else(|e| e.into_inner());
-    let copia = copias.entry(record.profile_id.clone()).or_default();
-    copia.guardou |= guardou;
-    copia.repetidos = repetidos;
-    if let Some(nomes) = nomes {
-        copia.anotar_nomes(&nomes);
+    // Uma cópia, para gravar em disco fora da trava.
+    let copia = {
+        let mut copias = state.copias.lock().unwrap_or_else(|e| e.into_inner());
+        let copia = copias.entry(record.profile_id.clone()).or_default();
+        copia.guardou |= guardou;
+        copia.repetidos = repetidos;
+        if let Some(nomes) = nomes {
+            copia.anotar_nomes(&nomes);
+        }
+        if let Some(stats) = stats.filter(|_| terminou) {
+            copia.anotar_total(&stats);
+        }
+        copia.clone()
+    };
+    let copiou = copia.total != Some(0);
+    if let (true, false, Some(lixeira)) = (terminou, record.parada_pedida, record.lixeira) {
+        let (dados, status) = (state.dir.clone(), status.clone());
+        let anotar = fora_do_executor(move || {
+            let fim = match status["success"].as_bool() == Some(true) {
+                true if sem_erro => Fim::Limpo,
+                true => Fim::Parcial(ultimo_erro.as_deref().unwrap_or_default()),
+                false => Fim::Erro(status["error"].as_str().unwrap_or_default()),
+            };
+            let (id, raiz) = (&record.profile_id, &record.alvo.1);
+            espera::anotar(&dados, id, &lixeira, &copia, fim, record.manual, raiz);
+        });
+        if let Err(erro) = anotar.await {
+            eprintln!("backup: não foi possível anotar o fim da rodada: {erro}");
+        }
     }
-    if let Some(stats) = stats.filter(|_| terminou) {
-        copia.anotar_total(&stats);
-    }
-    if let (true, false, Some(lixeira)) = (terminou, record.parada_pedida, &record.lixeira) {
-        let fim = match status["success"].as_bool() == Some(true) {
-            true if sem_erro => Fim::Limpo,
-            true => Fim::Parcial(ultimo_erro.as_deref().unwrap_or_default()),
-            false => Fim::Erro(status["error"].as_str().unwrap_or_default()),
-        };
-        let id = &record.profile_id;
-        espera::anotar(
-            &state.dir,
-            id,
-            lixeira,
-            copia,
-            fim,
-            record.manual,
-            &record.alvo.1,
-        );
-    }
-    Some(copia.total != Some(0))
+    Some(copiou)
 }
 
 /// O aviso que a rodada deixou para a pasta, se deixou: `(texto, código)`.

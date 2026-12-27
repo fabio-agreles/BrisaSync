@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    sync::Mutex,
 };
 
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -47,8 +48,14 @@ pub(super) fn ler(dados: &Path, id: &str) -> Memoria {
         .unwrap_or_default()
 }
 
-/// Muda e grava, se mudou algo.
+/// Uma mudança por vez. Só E/S curta, na pasta de dados: quem chama pode estar no
+/// executor.
+static TRAVA: Mutex<()> = Mutex::new(());
+
+/// Muda e grava, se mudou algo. `muda` não pode consultar outro disco nem chamar esta
+/// função: seguraria a trava.
 pub(super) fn mudar<T>(dados: &Path, id: &str, muda: impl FnOnce(&mut Memoria) -> T) -> T {
+    let _trava = TRAVA.lock().unwrap_or_else(|e| e.into_inner());
     let antes = ler(dados, id);
     let mut memoria = ler(dados, id);
     let resultado = muda(&mut memoria);
@@ -77,4 +84,31 @@ pub(super) fn esquecer_rodadas(dados: &Path, id: &str) {
             ..Memoria::default()
         };
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// O fim da rodada, a preparação da próxima e um aviso podem mudar a mesma pasta
+    /// ao mesmo tempo: nenhuma mudança se perde.
+    #[test]
+    fn mudancas_simultaneas_nao_se_perdem() {
+        let dados = std::env::temp_dir().join(format!("brisasync-memoria-{}", std::process::id()));
+        std::thread::scope(|escopo| {
+            for fio in 0..8 {
+                let dados = &dados;
+                escopo.spawn(move || {
+                    for i in 0..10 {
+                        mudar(dados, "p", |memoria| {
+                            memoria.fora.push(format!("{fio}-{i}"))
+                        });
+                    }
+                });
+            }
+        });
+        let ficaram = ler(&dados, "p").fora.len();
+        let _ = std::fs::remove_dir_all(&dados);
+        assert_eq!(ficaram, 80);
+    }
 }
