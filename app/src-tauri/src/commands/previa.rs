@@ -487,16 +487,17 @@ pub(super) async fn prever_pedido(
     pedido: Option<u64>,
 ) -> AppResult<Previa> {
     // Antes de qualquer espera, para um cancelamento já a encontrar.
-    let Some(em_curso) = state.comecar_previa(id, pedido) else {
+    let Some(_em_curso) = state.comecar_previa(id, pedido) else {
         return Err(pasta_em_uso());
     };
     let profile = perfil_sem_pausa(state, id).await?;
-    // Reservada até o fim, também na fila: nenhuma rodada dela começa no meio.
-    if !state.begin_start(id).await {
+    // Reservada até o fim, também na fila: nenhuma rodada dela começa no meio. Depois
+    // de `_em_curso` para sair antes dele: quem espera em `parar_previas` já encontra a
+    // pasta livre.
+    let Some(_reserva) = state.reservar(id).await else {
         return Err(pasta_em_uso());
-    }
+    };
     if state.esperando_na_fila(id) || state.perfil_tem_job_pendente(id).await {
-        state.end_start(id).await;
         return Err(pasta_em_uso());
     }
     let pedido = Pedido {
@@ -508,15 +509,11 @@ pub(super) async fn prever_pedido(
         espera_condicoes: false,
         previa: true,
     };
-    let resultado = if profile.modo.e_backup() {
+    if profile.modo.e_backup() {
         super::backup::prever(state, id, pedido).await
     } else {
         na_fila(state, id, pedido).await
-    };
-    // Nesta ordem: quem espera em `parar_previas` já encontra a pasta livre.
-    state.end_start(id).await;
-    drop(em_curso);
-    resultado
+    }
 }
 
 fn pasta_em_uso() -> AppError {

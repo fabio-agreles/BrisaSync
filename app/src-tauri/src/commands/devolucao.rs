@@ -716,16 +716,16 @@ pub(crate) async fn devolver_em_segundo_plano(state: &AppState) -> bool {
         let Some(vez) = vez_livre(state).await else {
             break;
         };
-        if !state.begin_start(&id).await {
+        let Some(reserva) = state.reservar(&id).await else {
             continue;
-        }
+        };
         // Uma rodada pode ter passado na frente e trocado a marca.
         let resultado = if ler_marca(&state.dir, &id).ok().flatten().as_ref() == Some(&marca) {
             devolver(state, &id, &marca, false, conferir).await
         } else {
             Ok(())
         };
-        state.end_start(&id).await;
+        drop(reserva);
         drop(vez);
         // Pausada, recomeça sozinha; parada, só com a próxima rodada da pasta.
         if rodadas_suspensas(state) {
@@ -777,23 +777,21 @@ pub(super) async fn devolver_ou_avisar(state: &AppState, id: &str) {
         )))
     };
     let resultado = async {
-        let _vez = loop {
+        let (_vez, _reserva) = loop {
             conferir().await?;
             if let Some(vez) = vez_livre(state).await {
-                if state.begin_start(id).await {
-                    break vez;
+                if let Some(reserva) = state.reservar(id).await {
+                    break (vez, reserva);
                 }
             }
             tokio::time::sleep(PASSO_DA_FILA).await;
         };
         // Relida com a pasta reservada: uma rodada pode ter terminado limpa.
-        let feito = match ler_marca(&state.dir, id) {
+        match ler_marca(&state.dir, id) {
             Ok(Some(marca)) => devolver(state, id, &marca, false, conferir).await,
             Ok(None) => Ok(()),
             Err(erro) => Err(erro_marca_ilegivel(&erro)),
-        };
-        state.end_start(id).await;
-        feito
+        }
     }
     .await;
     if let Err(erro) = resultado {

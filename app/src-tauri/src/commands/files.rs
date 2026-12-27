@@ -1420,14 +1420,9 @@ pub async fn resolve_conflict(
     // Reserva a pasta como se fosse iniciar uma rodada: enquanto a resolução
     // mexe no disco e na nuvem, nenhum bisync dela começa (e, se já há um, a
     // resolução espera). A reserva é liberada antes da rodada do fim.
-    let reservou = state.begin_start(&profile_id).await;
+    let reserva = state.reservar(&profile_id).await;
     let job_pendente = state.perfil_tem_job_pendente(&profile_id).await;
-    if let Err(erro) = conflito_pode_ser_resolvido(reservou, job_pendente) {
-        if reservou {
-            state.end_start(&profile_id).await;
-        }
-        return Err(erro);
-    }
+    conflito_pode_ser_resolvido(reserva.is_some(), job_pendente)?;
     let resultado = resolver_com_a_pasta_reservada(
         &state,
         &action,
@@ -1437,7 +1432,7 @@ pub async fn resolve_conflict(
         (path1, path2),
     )
     .await;
-    state.end_start(&profile_id).await;
+    drop(reserva);
     resultado?;
 
     // Rodada normal, sem `force`: o `force` só sai do botão "Confirmar

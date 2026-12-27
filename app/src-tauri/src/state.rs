@@ -208,6 +208,15 @@ impl Drop for PreviaEmCurso<'_> {
     }
 }
 
+/// Ver `AppState::reservar`.
+pub struct PastaReservada<'a>(&'a AppState, String);
+
+impl Drop for PastaReservada<'_> {
+    fn drop(&mut self) {
+        self.0.soltar_pasta(&self.1);
+    }
+}
+
 /// Lugar de uma pasta na fila das rodadas; sair de escopo a tira dela.
 pub struct NaFila<'a> {
     fila: &'a std::sync::Mutex<HashSet<String>>,
@@ -750,6 +759,13 @@ impl AppState {
 
     pub async fn end_start(&self, profile_id: &str) {
         self.starting.lock().await.remove(profile_id);
+    }
+
+    /// `begin_start` que se solta sozinha, também num erro ou pânico no meio.
+    pub async fn reservar(&self, profile_id: &str) -> Option<PastaReservada<'_>> {
+        self.begin_start(profile_id)
+            .await
+            .then(|| PastaReservada(self, profile_id.to_string()))
     }
 
     /// `end_start` para um `Drop`. Ninguém segura essa trava durante um `await`:
@@ -1731,6 +1747,22 @@ impl Drop for Transferencia<'_> {
 
 #[cfg(test)]
 mod tests {
+    /// Uma tarefa que cai no meio não deixa a pasta reservada para sempre.
+    #[tokio::test]
+    async fn reserva_se_solta_sozinha_num_panico() {
+        let dir = pasta_temporaria("reserva-panico");
+        let state = std::sync::Arc::new(AppState::load(dir.clone()));
+        let dela = state.clone();
+        let tarefa = tokio::spawn(async move {
+            let _reserva = dela.reservar("p").await.expect("livre");
+            assert!(dela.reservar("p").await.is_none());
+            std::panic::resume_unwind(Box::new("de propósito"));
+        });
+        assert!(tarefa.await.unwrap_err().is_panic());
+        assert!(state.reservar("p").await.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::{read_json, write_json, AppState, Conclusao, JobRecord, RodadaPerdida};
     use crate::models::{ActivityEntry, FileChange, Settings};
     use std::path::PathBuf;
