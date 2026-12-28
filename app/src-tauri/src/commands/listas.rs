@@ -54,7 +54,8 @@ use std::{
 const LADOS: [&str; 2] = ["path1", "path2"];
 /// Gravado por último e apagado primeiro: com ele, a cópia está completa.
 const REGISTRO: &str = "registro.json";
-/// As listas do par gravado aqui são confiáveis: uma rodada com cópia já valeu.
+/// As listas do par gravado aqui são confiáveis: uma rodada com cópia já valeu, e
+/// ninguém as trocou depois.
 const MARCA: &str = "confiavel.json";
 
 /// Serializa quem mexe nas cópias: a tarefa que termina pode ser lida pelo
@@ -101,6 +102,32 @@ impl Registro {
 struct Marca {
     nuvem: String,
     computador: String,
+    /// As listas de quando a rodada valeu. Se mudaram, foi outra versão do app (a
+    /// pessoa voltou à 1.2.1), que não protege das paradas.
+    #[serde(default)]
+    listas: Vec<Identidade>,
+}
+
+/// Nome, tamanho e data (ns) de uma lista.
+type Identidade = (String, u64, u64);
+
+/// As listas em uso do par, com os nomes que o app deriva. Vazia numa conta de nome
+/// desconhecido: nela `partir_do_que_e_comum` também não tem o que conferir.
+fn identidade(dir: &Path, nuvem: &str, computador: &str) -> std::io::Result<Vec<Identidade>> {
+    let mut listas = Vec::new();
+    for sessao in nomes_possiveis_da_sessao(nuvem, computador) {
+        for lado in LADOS {
+            let caminho = lista(dir, &sessao, lado, "");
+            let meta = match std::fs::metadata(&caminho) {
+                Err(erro) if erro.kind() == ErrorKind::NotFound => continue,
+                meta => meta?,
+            };
+            let data = meta.modified()?.duration_since(std::time::UNIX_EPOCH);
+            let data = data.map_or(0, |data| data.as_nanos() as u64);
+            listas.push((format!("{sessao}.{lado}"), meta.len(), data));
+        }
+    }
+    Ok(listas)
 }
 
 fn pasta_da_guarda(dados: &Path, id: &str) -> PathBuf {
@@ -189,17 +216,51 @@ fn ler_marca(guarda: &Path) -> std::io::Result<Option<Marca>> {
     }
 }
 
-/// Só grava quando muda: a rodada automática passa aqui o tempo todo.
-fn marcar_confiavel(guarda: &Path, (nuvem, computador): &(String, String)) -> std::io::Result<()> {
+/// Só grava quando muda.
+fn marcar_confiavel(
+    guarda: &Path,
+    dir: &Path,
+    (nuvem, computador): &(String, String),
+) -> std::io::Result<()> {
     let marca = Marca {
         nuvem: nuvem.clone(),
         computador: computador.clone(),
+        listas: identidade(dir, nuvem, computador)?,
     };
     if ler_marca(guarda)?.is_some_and(|atual| atual == marca) {
         return Ok(());
     }
     std::fs::create_dir_all(guarda)?;
     write_text(&guarda.join(MARCA), &serde_json::to_string_pretty(&marca)?)
+}
+
+/// As listas do par ainda são as que uma rodada desta versão conferiu?
+fn marca_vale(guarda: &Path, dir: &Path, nuvem: &str, computador: &str) -> std::io::Result<bool> {
+    let Some(marca) = ler_marca(guarda)? else {
+        return Ok(false);
+    };
+    let sessoes = nomes_possiveis_da_sessao(nuvem, computador);
+    Ok(
+        nomes_possiveis_da_sessao(&marca.nuvem, &marca.computador) == sessoes
+            && marca.listas == identidade(dir, nuvem, computador)?,
+    )
+}
+
+/// `tirar_das_listas_em_uso` do par, que continua com a marca se a tinha. Cair no meio
+/// só deixa a próxima rodada mais desconfiada.
+fn tirar_do_par(
+    guarda: &Path,
+    dir: &Path,
+    par: &(String, String),
+    sessoes: &[String],
+    sai: &dyn Fn(&str) -> bool,
+) -> std::io::Result<bool> {
+    let valia = marca_vale(guarda, dir, &par.0, &par.1)?;
+    let esvaziou = tirar_das_listas_em_uso(dir, sessoes, sai)?;
+    if valia {
+        marcar_confiavel(guarda, dir, par)?;
+    }
+    Ok(esvaziou)
 }
 
 /// De onde a primeira rodada depois da 1.2.1 pode partir.
@@ -500,6 +561,8 @@ pub(super) async fn esquecer_caminho(state: &AppState, ids: &[String], alvo: &Pa
 
 async fn esquecer_na_pasta(state: &AppState, profile: &Profile, alvo: &Path) -> AppResult<()> {
     let guarda = pasta_da_guarda(&state.dir, &profile.id);
+    let par = (profile.remote(), profile.local_path.clone());
+    let da_marca = guarda.clone();
     let (pasta, alvo) = (PathBuf::from(&profile.local_path), alvo.to_path_buf());
     let mut sessoes = nomes_possiveis_da_sessao(&profile.remote(), &profile.local_path).to_vec();
     let na_copia = fora_do_executor(move || {
@@ -534,7 +597,9 @@ async fn esquecer_na_pasta(state: &AppState, profile: &Profile, alvo: &Path) -> 
         .await
         .map_err(|_| erro_sem_pasta())??;
     if fora_do_executor(move || {
-        tirar_das_listas_em_uso(&dir, &sessoes, &|nome| nomes.contains(nome))
+        tirar_do_par(&da_marca, &dir, &par, &sessoes, &|nome| {
+            nomes.contains(nome)
+        })
     })
     .await??
     {
@@ -577,12 +642,14 @@ pub(super) async fn esquecer_o_que_fica_de_fora(
 ) -> AppResult<bool> {
     let dir = pasta_das_listas(state).await.ok_or_else(erro_sem_pasta)?;
     let sessoes = nomes_possiveis_da_sessao(&profile.remote(), &profile.local_path);
+    let par = (profile.remote(), profile.local_path.clone());
+    let guarda = pasta_da_guarda(&state.dir, &profile.id);
     let sob_links = (!links.is_empty()).then(|| SobLinks::novo(links));
     let esvaziou = fora_do_executor(move || {
         if sob_links.is_none() && !tem_sobras(&dir, &sessoes)? {
             return Ok(false);
         }
-        tirar_das_listas_em_uso(&dir, &sessoes, &|nome| {
+        tirar_do_par(&guarda, &dir, &par, &sessoes, &|nome| {
             e_sobra_de_copia(nome) || sob_links.as_ref().is_some_and(|links| links.tem(nome))
         })
     })
@@ -633,12 +700,20 @@ pub(super) async fn guardar_listas(
     Ok(iniciada_em)
 }
 
-/// O resultado da rodada do par `alvo` vale: as listas passam a ser confiáveis e a
-/// cópia sai, nesta ordem.
-pub(crate) fn confirmar_listas(dados: &Path, id: &str, alvo: &(String, String)) {
+/// O resultado da rodada do par `alvo` vale: as listas, que estão em `dir`, passam a
+/// ser confiáveis e a cópia sai, nesta ordem.
+pub(crate) fn confirmar_listas(
+    dados: &Path,
+    id: &str,
+    dir: Option<&Path>,
+    alvo: &(String, String),
+) {
     let marcada = {
         let _trava = trava();
-        marcar_confiavel(&pasta_da_guarda(dados, id), alvo)
+        // Sem saber onde estão, a próxima rodada desconfia delas.
+        dir.map_or(Ok(()), |dir| {
+            marcar_confiavel(&pasta_da_guarda(dados, id), dir, alvo)
+        })
     };
     if let Err(erro) = marcada {
         eprintln!("listas: não foi possível marcar as de {id}: {erro}");
@@ -707,13 +782,14 @@ pub(crate) async fn completar_guarda(
 /// versão que não fazia a cópia, devolve as listas ao estado de antes dela. Só com
 /// a vez e com o motor ligado.
 ///
-/// `false` = não há de onde partir e a pasta ficou marcada para ressincronizar:
-/// refaça o preparo. Quando a escolha é do usuário, o erro é o de pasta que
+/// `false` = não há de onde partir, ou a interrompida era uma ressincronização, e a
+/// pasta ficou marcada para ressincronizar: refaça o preparo. Quando a escolha é do usuário, o erro é o de pasta que
 /// espera a ressincronização.
 pub(super) async fn retomar_listas(
     state: &AppState,
     profile: &Profile,
     ressincroniza: bool,
+    confirmar_exclusoes: bool,
 ) -> AppResult<bool> {
     let guarda = pasta_da_guarda(&state.dir, &profile.id);
     let lida = {
@@ -727,7 +803,7 @@ pub(super) async fn retomar_listas(
         return Ok(true);
     };
     let do_par = registro.do_par(&profile.remote(), &profile.local_path);
-    let primeira_vez = do_par && registro.ressincroniza;
+    let era_ressincronizacao = do_par && registro.ressincroniza;
     let tem_listas = !registro.sessoes.is_empty();
 
     if do_par {
@@ -750,7 +826,16 @@ pub(super) async fn retomar_listas(
         match reposta {
             // A cópia fica: a prévia também passa por aqui e não pode gastá-la. A
             // rodada a troca pela dela, em `guardar_listas`.
-            Ok(()) if tem_listas => return Ok(true),
+            Ok(()) if tem_listas => {
+                // Com as listas de antes, uma rodada comum leria o que a
+                // ressincronização ainda não trouxe como apagado. Só a escolha de
+                // confirmar as exclusões passa na frente.
+                if era_ressincronizacao && !ressincroniza && !confirmar_exclusoes {
+                    marcar_para_ressincronizar(state, &profile.id, false).await?;
+                    return Ok(false);
+                }
+                return Ok(true);
+            }
             // Falta um arquivo da própria cópia: ela não serve.
             Err(erro) if tem_listas && erro.kind() != ErrorKind::NotFound => {
                 return Err(erro_de_disco(erro))
@@ -761,7 +846,7 @@ pub(super) async fn retomar_listas(
     }
 
     // Sem listas de antes. A marca vai para o disco antes de a cópia sair.
-    let espera_o_usuario = !primeira_vez && !ressincroniza;
+    let espera_o_usuario = !era_ressincronizacao && !ressincroniza;
     let marcou = if espera_o_usuario {
         marcar_e_avisar(state, &profile.id).await?
     } else {
@@ -782,13 +867,14 @@ pub(super) async fn retomar_listas(
 async fn conferir_marca(state: &AppState, profile: &Profile, guarda: PathBuf) -> AppResult<bool> {
     let (nuvem, computador) = (profile.remote(), profile.local_path.clone());
     let sessoes = nomes_possiveis_da_sessao(&nuvem, &computador);
-    let marca = fora_do_executor(move || ler_marca(&guarda))
-        .await?
-        .map_err(erro_de_disco)?;
-    if marca.is_some_and(|m| nomes_possiveis_da_sessao(&m.nuvem, &m.computador) == sessoes) {
+    let dir = pasta_das_listas(state).await.ok_or_else(erro_sem_pasta)?;
+    let vale = {
+        let (dir, nuvem, computador) = (dir.clone(), nuvem.clone(), computador.clone());
+        fora_do_executor(move || marca_vale(&guarda, &dir, &nuvem, &computador))
+    };
+    if vale.await?.map_err(erro_de_disco)? {
         return Ok(true);
     }
-    let dir = pasta_das_listas(state).await.ok_or_else(erro_sem_pasta)?;
     tirar_travas_mortas(state, &dir, sessoes.to_vec())
         .await?
         .ok_or_else(erro_ainda_em_andamento)?;
@@ -1060,10 +1146,10 @@ mod tests {
         let p = Pastas::novas("marca");
         let alvo = (NUVEM.to_string(), LOCAL.to_string());
         assert!(ler_marca(&p.guarda).unwrap().is_none());
-        confirmar_listas(&p.raiz, "p", &alvo);
+        confirmar_listas(&p.raiz, "p", Some(&p.dir), &alvo);
         p.guardar(false, 1);
         assert!(ler_registro(&p.guarda).unwrap().is_some());
-        confirmar_listas(&p.raiz, "p", &alvo);
+        confirmar_listas(&p.raiz, "p", Some(&p.dir), &alvo);
         assert!(ler_registro(&p.guarda).unwrap().is_none());
         assert!(ler_marca(&p.guarda).unwrap().is_some());
         // Editada com cópia pendente: só a marca sai.
@@ -1072,7 +1158,7 @@ mod tests {
         assert!(ler_marca(&p.guarda).unwrap().is_none());
         assert_eq!(p.registro().iniciada_em, 2);
         // Removida: não sobra nada.
-        confirmar_listas(&p.raiz, "p", &alvo);
+        confirmar_listas(&p.raiz, "p", Some(&p.dir), &alvo);
         descartar_guarda(&p.raiz, "p");
         esquecer_marca(&p.raiz, "p");
         assert!(!p.guarda.exists());

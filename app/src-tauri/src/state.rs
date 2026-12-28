@@ -944,8 +944,13 @@ impl AppState {
         // Sem a trava: quem lê as tarefas (tela, pausa, outras pastas) não espera o
         // disco. Esta segue pendente até o fim, e ninguém mais a conclui.
         let dados = self.dir.clone();
+        let listas_em = self
+            .listas_em
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let gravar = tokio::task::spawn_blocking(move || {
-            crate::commands::confirmar_listas(&dados, &pasta, &alvo);
+            crate::commands::confirmar_listas(&dados, &pasta, listas_em.as_deref(), &alvo);
         });
         let _ = gravar.await;
         let mut jobs = self.jobs.lock().await;

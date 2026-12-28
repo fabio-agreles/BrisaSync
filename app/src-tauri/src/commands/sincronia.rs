@@ -2103,7 +2103,7 @@ async fn start_profile_inner(
     aplicar_bwlimit(state, &bandwidth).await;
     limpar_travas_se_nada_roda(state, &profile.id).await;
     // Antes de ler a lista vigente (limite de exclusões, abaixo).
-    if !super::listas::retomar_listas(state, &profile, resync).await? {
+    if !super::listas::retomar_listas(state, &profile, resync, confirmar_exclusoes).await? {
         return Ok(None);
     }
     // `filtros`, que fica na pasta, segue sem estas regras: um link a mais ou a

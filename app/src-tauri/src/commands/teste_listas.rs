@@ -406,9 +406,11 @@ async fn limite_de_exclusoes_le_a_lista_restaurada() {
         .and_then(|c| crate::exclusoes::contar_itens_da_lista(&c));
     assert!(matches!(na_copia, Some(999 | 1000)));
     let pasta = p.state.profiles.lock().await[0].clone();
-    assert!(super::listas::retomar_listas(&p.state, &pasta, false)
-        .await
-        .unwrap());
+    assert!(
+        super::listas::retomar_listas(&p.state, &pasta, false, false)
+            .await
+            .unwrap()
+    );
     let itens = super::itens_da_lista_vigente(&p.state, &pasta.remote(), &pasta.local_path).await;
     assert_eq!(itens, na_copia);
     assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
@@ -641,6 +643,109 @@ async fn previa_antes_de_restaurar_nao_apaga_o_restaurado() {
     assert_eq!(nomes(&p.local).len(), 1000);
     assert_eq!(nomes(&p.local), nomes(&p.nuvem));
     assert!(!tem_copia(&p));
+    p.encerrar().await;
+}
+
+/// Voltar à 1.2.1 e retornar: a marca é das listas que uma rodada desta versão
+/// conferiu. Se outra versão as trocou, a primeira rodada volta a desconfiar.
+#[tokio::test]
+async fn listas_trocadas_por_outra_versao_nao_valem_pela_marca() {
+    let conta = conta_com_nome_proprio;
+    let Some(p) = PastaDaFila::preparar_na_conta("trocadas", 20, conta).await else {
+        return;
+    };
+    escrever(&p.local, "outra.txt", "x");
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    assert_eq!(p.na_nuvem(), 21);
+    // Uma rodada da 1.2.1, parada: as listas dizem que `mentira.txt` foi copiado, e
+    // ele só está no computador.
+    escrever(&p.local, "mentira.txt", "x");
+    let data = fs::metadata(p.local.join("outra.txt")).unwrap().modified();
+    let mentira = fs::File::options()
+        .write(true)
+        .open(p.local.join("mentira.txt"));
+    mentira.unwrap().set_modified(data.unwrap()).unwrap();
+    for (caminho, bytes) in guardar_listas_do_par(&p).await {
+        let mut velha = caminho.clone().into_os_string();
+        velha.push("-old");
+        fs::write(velha, &bytes).unwrap();
+        let texto = String::from_utf8(bytes).unwrap();
+        let linha = texto.lines().find(|l| l.contains("\"outra.txt\"")).unwrap();
+        let linha = linha.replace("outra.txt", "mentira.txt");
+        fs::write(caminho, format!("{texto}{linha}\n")).unwrap();
+    }
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    assert!(p.local.join("mentira.txt").exists(), "apagou o único");
+    assert!(p.nuvem.join("mentira.txt").exists());
+
+    // O que o próprio app tira das listas não as torna suspeitas: uma exclusão da
+    // última rodada continua valendo.
+    escrever(&p.local, "ultima.txt", "x");
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    let pasta = p.state.profiles.lock().await[0].id.clone();
+    let alvo = p.local.join("outra.txt");
+    super::listas::esquecer_caminho(&p.state, &[pasta], &alvo).await;
+    fs::remove_file(p.local.join("ultima.txt")).unwrap();
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    assert!(!p.nuvem.join("ultima.txt").exists(), "a exclusão se perdeu");
+    p.encerrar().await;
+}
+
+/// A pessoa mandou restaurar uma pasta barrada, e a pausa veio no meio: a rodada
+/// seguinte termina de restaurar, em vez de apagar da nuvem o que faltou.
+#[tokio::test]
+async fn ressincronizacao_parada_continua_como_ressincronizacao() {
+    let conta = conta_com_nome_proprio;
+    for pela_queda in [false, true] {
+        let Some(mut p) = PastaDaFila::preparar_na_conta("restaurar", 1000, conta).await else {
+            return;
+        };
+        p.state.settings.lock().await.max_exclusoes = 0;
+        p.apagar_do_computador(0..600);
+        let erro = rodada_do_app(&p.state, "p", false).await;
+        assert_eq!(erro, "too many deletes");
+        super::start_profile(&p.state, "p", true).await.unwrap();
+        while walk(&p.local).len() < 640 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        if pela_queda {
+            reabrir(&mut p).await;
+        } else {
+            parar(&p.state, true).await;
+        }
+        let restaurados = walk(&p.local).len();
+        assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+        let resumo = format!("{restaurados} no meio, queda {pela_queda}");
+        assert_eq!(
+            (walk(&p.local).len(), p.na_nuvem()),
+            (1000, 1000),
+            "{resumo}"
+        );
+        // Terminada, as exclusões voltam a valer.
+        p.apagar_do_computador(0..5);
+        assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+        assert_eq!(p.na_nuvem(), 995);
+        p.encerrar().await;
+    }
+}
+
+/// Resolver um conflito numa pasta que espera a confirmação de exclusões não começa
+/// uma rodada: a escolha é da pessoa.
+#[tokio::test]
+async fn resolver_conflito_respeita_a_pasta_barrada() {
+    let Some(p) = PastaDaFila::preparar("barradaconf", 10).await else {
+        return;
+    };
+    p.state.profiles.lock().await[0].deletes_blocked = true;
+    super::files::rodar_depois_de_resolver(&p.state, "p")
+        .await
+        .unwrap();
+    assert!(p.state.pending_jobs().await.is_empty());
+    p.state.profiles.lock().await[0].deletes_blocked = false;
+    super::files::rodar_depois_de_resolver(&p.state, "p")
+        .await
+        .unwrap();
+    assert_eq!(p.state.pending_jobs().await.len(), 1);
     p.encerrar().await;
 }
 

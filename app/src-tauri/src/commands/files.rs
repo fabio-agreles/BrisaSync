@@ -1443,9 +1443,8 @@ pub async fn resolve_conflict(
     tauri::async_runtime::spawn(async move {
         let (app, state) = (&app_da_rodada, app_da_rodada.state::<AppState>());
         // Pasta ocupada não é falha: a rodada que a ocupa já cuida do resto.
-        if let Err(erro) = start_profile(&state, &profile_id, false)
+        if let Err(erro) = rodar_depois_de_resolver(&state, &profile_id)
             .await
-            .map(|_| ())
             .or_else(|erro| {
                 // Nem pausa ou pasta desativada durante a espera na fila.
                 if falha_manual_conta(&erro, state.paused.load(Ordering::SeqCst)) {
@@ -1473,6 +1472,19 @@ pub async fn resolve_conflict(
     let _ = app.emit("sync://snapshot", snapshot(&state).await);
 
     Ok(scan_conflicts_inner(&state).await)
+}
+
+/// Leva para o outro lado a versão escolhida num conflito. Uma pasta que espera a
+/// pessoa confirmar as exclusões continua esperando.
+pub(super) async fn rodar_depois_de_resolver(state: &AppState, id: &str) -> AppResult<()> {
+    let barrada = {
+        let pastas = state.profiles.lock().await;
+        pastas.iter().any(|p| p.id == id && p.deletes_blocked)
+    };
+    if barrada {
+        return Ok(());
+    }
+    start_profile(state, id, false).await.map(|_| ())
 }
 
 /// O trabalho de `resolve_conflict` no disco e na nuvem, com a pasta já

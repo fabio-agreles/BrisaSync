@@ -578,7 +578,14 @@ async fn simular(
         .await??;
     }
     // Como a rodada: depois de uma interrompida, parte das listas de antes dela.
-    if !super::listas::retomar_listas(state, &profile, preparada.resync).await? {
+    if !super::listas::retomar_listas(
+        state,
+        &profile,
+        preparada.resync,
+        pedido.confirmar_exclusoes,
+    )
+    .await?
+    {
         return Ok(None);
     }
     let filters = if preparada.faltam.local {
