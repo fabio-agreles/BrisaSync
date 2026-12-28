@@ -192,6 +192,12 @@ impl Rclone {
         nomes
     }
 
+    #[cfg(test)]
+    pub fn anotar_repetido(&self, quando: u64, nome: &str) {
+        let mut repetidos = self.inner.repetidos.lock().unwrap();
+        repetidos.push_back((quando, nome.to_string()));
+    }
+
     /// Atualiza o proxy usado pelo daemon `rclone rcd`. Devolve `true` se o valor mudou.
     pub fn set_proxy(&self, proxy: &str) -> bool {
         let normalized = proxy.trim().to_string();

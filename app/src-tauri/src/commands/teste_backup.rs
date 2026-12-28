@@ -1850,6 +1850,34 @@ async fn nomes_gemeos_sao_avisados() {
     }
 }
 
+/// O log do motor é um só: nomes repetidos de outra cópia não podem ocupar o lugar dos
+/// desta no aviso.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn repetidos_de_outra_copia_nao_escondem_os_desta() {
+    for modo in &MODOS {
+        let Some(c) = Cena::nova("repetidos", modo).await else {
+            return;
+        };
+        escrever_em(c.origem(), "Caf\u{e9}.txt", b"um", 90);
+        escrever_em(c.origem(), "Cafe\u{301}.txt", b"dois", 90);
+        // Vistos antes dos desta, com ela já em curso.
+        for i in 0..8 {
+            let quando = super::now_ms() + 60_000;
+            let nome = format!("alheio{i}.txt");
+            c.state.rclone.anotar_repetido(quando, &nome);
+        }
+        c.rodar().await.unwrap();
+        let (texto, _) = c.erro().await;
+        let texto = texto.unwrap_or_else(|| panic!("{modo:?}: sem aviso"));
+        assert!(
+            texto.contains("Caf") && !texto.contains("alheio"),
+            "{texto}"
+        );
+        c.encerrar().await;
+    }
+}
+
 /// O destino tem o acento separado da letra (veio de um Mac) e a origem, junto, ou o
 /// contrário: para o motor é o mesmo arquivo. A conferência da devolução não pode
 /// prender o backup por isso.

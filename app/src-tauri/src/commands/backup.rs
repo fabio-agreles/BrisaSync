@@ -181,36 +181,46 @@ async fn ler_grupo(state: &AppState, geracao: u64, grupo: &str) -> (Option<Value
     (ler("core/transferred").await, ler("core/stats").await)
 }
 
-/// Quantos nomes repetidos são conferidos por rodada.
-const REPETIDOS_A_CONFERIR: usize = 5;
+/// Quantos nomes repetidos entram no aviso, no máximo.
+const REPETIDOS_NO_AVISO: usize = 5;
+/// Quanto a conferência deles pode levar ao todo.
+const PRAZO_DOS_REPETIDOS: Duration = Duration::from_secs(20);
 
 /// Os nomes que o motor pulou nesta rodada por haver outro igual na origem. O log
-/// dele é um só: fica o que existe mesmo na origem dela.
+/// dele é um só: fica o que existe mesmo na origem dela, e só depois disso corta.
 async fn repetidos_na_origem(state: &AppState, record: &JobRecord) -> Vec<String> {
-    let mut nomes = state.rclone.repetidos_desde(record.started_at);
-    nomes.truncate(REPETIDOS_A_CONFERIR);
+    let nomes = state.rclone.repetidos_desde(record.started_at);
     if nomes.is_empty() {
         return nomes;
     }
     if record.modo == Modo::ParaNuvem {
         let raiz = PathBuf::from(&record.alvo.1);
         let conferir = fora_do_executor(move || {
-            nomes.retain(|nome| std::fs::symlink_metadata(raiz.join(nome)).is_ok());
-            nomes
+            let existem = nomes
+                .into_iter()
+                .filter(|nome| std::fs::symlink_metadata(raiz.join(nome)).is_ok());
+            existem.take(REPETIDOS_NO_AVISO).collect()
         });
         let conferidos = tokio::time::timeout(PRAZO_DA_CONSULTA, conferir).await;
         return conferidos.unwrap_or(Ok(Vec::new())).unwrap_or_default();
     }
     let mut existem = Vec::new();
-    for nome in nomes {
-        let pedido = json!({ "fs": record.alvo.0, "remote": nome });
-        let resposta = state
-            .rclone
-            .call("operations/stat", pedido, PRAZO_DA_CONSULTA);
-        if resposta.await.is_ok_and(|r| !r["item"].is_null()) {
-            existem.push(nome);
+    let conferir = async {
+        for nome in nomes {
+            let pedido = json!({ "fs": record.alvo.0, "remote": nome });
+            let resposta = state
+                .rclone
+                .call("operations/stat", pedido, PRAZO_DA_CONSULTA);
+            if resposta.await.is_ok_and(|r| !r["item"].is_null()) {
+                existem.push(nome);
+                if existem.len() == REPETIDOS_NO_AVISO {
+                    break;
+                }
+            }
         }
-    }
+    };
+    // No prazo, vale o que já se achou.
+    let _ = tokio::time::timeout(PRAZO_DOS_REPETIDOS, conferir).await;
     existem
 }
 
