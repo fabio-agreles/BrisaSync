@@ -487,6 +487,8 @@ const LINKS_A_CONFERIR: usize = 20;
 const PRAZO_DA_CONFERENCIA: Duration = Duration::from_secs(10);
 /// Com os mesmos links, a nuvem só é consultada de novo depois disto.
 const CONFERIR_DE_NOVO: u64 = 24 * 60 * 60 * 1000;
+/// E depois disto, se ela não respondeu: a cada rodada, seguraria a fila.
+const TENTAR_DE_NOVO: u64 = 60 * 60 * 1000;
 
 /// As regras da rodada de dois sentidos com os links do computador de fora, já
 /// fora também das listas. `None` = refaça o preparo (ver `listas::esquecer_o_que_fica_de_fora`).
@@ -509,7 +511,7 @@ pub(super) async fn tirar_dos_dois_sentidos(
 }
 
 /// Conta na atividade, só quando muda, que links têm na nuvem algo com o mesmo
-/// nome. Uma falha aqui não impede a rodada: o aviso fica para a próxima.
+/// nome. Uma falha aqui não impede a rodada: o aviso fica para outra, mais tarde.
 pub(super) async fn avisar_dos_dois_lados(state: &AppState, profile: &Profile, links: &[String]) {
     let links = &links[..links.len().min(LINKS_A_CONFERIR)];
     let memoria = super::memoria::ler(&state.dir, &profile.id);
@@ -536,6 +538,10 @@ pub(super) async fn avisar_dos_dois_lados(state: &AppState, profile: &Profile, l
         tokio::time::timeout(PRAZO_DA_CONFERENCIA, conferir).await,
         Ok(Ok(()))
     ) {
+        super::memoria::mudar(&state.dir, &profile.id, |memoria| {
+            memoria.links_conferidos = links.to_vec();
+            memoria.links_conferidos_em = agora.saturating_sub(CONFERIR_DE_NOVO - TENTAR_DE_NOVO);
+        });
         return;
     }
     let aviso = if com_igual.is_empty() {

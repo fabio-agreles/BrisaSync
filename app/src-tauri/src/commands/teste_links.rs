@@ -156,3 +156,30 @@ async fn link_sem_igual_na_nuvem_nao_muda_nada() {
     assert_eq!(p.na_nuvem(), 5);
     p.encerrar().await;
 }
+
+/// Numa nuvem que não responde, conferir os links a cada rodada seguraria a fila: a
+/// tentativa também é lembrada, e a próxima vem depois de um tempo.
+#[tokio::test]
+async fn conferencia_dos_links_que_falha_nao_se_repete_a_cada_rodada() {
+    let Some(p) = PastaDaFila::preparar("linksfalha", 2).await else {
+        return;
+    };
+    let mut pasta = p.state.profiles.lock().await[0].clone();
+    pasta.account = "nao-existe".into();
+    let links = ["fotos".to_string()];
+    let lembrado = || super::memoria::ler(&p.state.dir, "p").links_conferidos_em;
+    super::links::avisar_dos_dois_lados(&p.state, &pasta, &links).await;
+    let primeira = lembrado();
+    assert!(primeira > 0, "a tentativa não foi lembrada");
+    super::links::avisar_dos_dois_lados(&p.state, &pasta, &links).await;
+    assert_eq!(lembrado(), primeira, "tentou de novo");
+    // Passado o tempo, com a nuvem de volta, a pessoa fica sabendo.
+    super::memoria::mudar(&p.state.dir, "p", |m| {
+        m.links_conferidos_em -= 2 * 3_600_000
+    });
+    escrever(&p.nuvem, "fotos/a.jpg", "x");
+    let pasta = p.state.profiles.lock().await[0].clone();
+    super::links::avisar_dos_dois_lados(&p.state, &pasta, &links).await;
+    assert_eq!(avisos(&p, "Links fora da sincronização").await, 1);
+    p.encerrar().await;
+}
