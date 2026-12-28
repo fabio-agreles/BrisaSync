@@ -456,8 +456,8 @@ fn completar_em(guarda: &Path, inicio: u64, sucesso: bool, listagem: &Path) -> s
     trocar_copia(guarda, &mut registro, sessoes)
 }
 
-/// Tira os arquivos que `sai` aponta da cópia pendente, nos dois lados. Com `inicio`, só se a cópia é
-/// da rodada que começou ali.
+/// Tira os arquivos que `sai` aponta da cópia pendente, nos dois lados. Com `inicio`,
+/// só se a cópia é da rodada que começou ali.
 fn esquecer_em(
     guarda: &Path,
     inicio: Option<u64>,
@@ -565,10 +565,9 @@ pub(super) async fn esquecer_caminho(state: &AppState, ids: &[String], alvo: &Pa
 
 /// O mesmo para arquivos que o app pôs na nuvem, em `lugar` da conta: um arquivo, ou
 /// uma pasta com os que `chegou` reconhece pelo caminho dentro dela (`""` = o próprio
-/// `lugar`; `so_ele` = nada além disso). Só saem os que
-/// não estão no computador: para os outros, a linha é o que diz de que lado veio a
-/// mudança, e sem ela uma troca viraria conflito. Uma passada pelas listas, por maior
-/// que seja a cópia.
+/// `lugar`; `so_ele` = nada além disso). Só saem os que não estão no computador: para
+/// os outros, a linha é o que diz de que lado veio a mudança, e sem ela uma troca
+/// viraria conflito. Uma passada pelas listas, por maior que seja a cópia.
 pub(super) async fn esquecer_o_que_chegou_na_nuvem(
     state: &AppState,
     ids: &[String],
@@ -864,8 +863,8 @@ pub(crate) async fn completar_guarda(
 /// a vez e com o motor ligado.
 ///
 /// `false` = não há de onde partir, ou a interrompida era uma ressincronização, e a
-/// pasta ficou marcada para ressincronizar: refaça o preparo. Quando a escolha é do usuário, o erro é o de pasta que
-/// espera a ressincronização.
+/// pasta ficou marcada para ressincronizar: refaça o preparo. Quando a escolha é do
+/// usuário, o erro é o de pasta que espera a ressincronização.
 pub(super) async fn retomar_listas(
     state: &AppState,
     profile: &Profile,
