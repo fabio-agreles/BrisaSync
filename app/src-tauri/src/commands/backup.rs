@@ -934,7 +934,7 @@ async fn disparar(
         done: false,
         misses: 0,
         manual: pedido.manual,
-        filtros: filters.join("\n"),
+        filtros: texto_das_regras(&filters),
         escritas_locais: None,
         parada_pedida: false,
         geracao,

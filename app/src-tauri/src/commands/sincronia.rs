@@ -1850,7 +1850,7 @@ fn tipo_e_filtros_da_rodada(
         pedido.force_resync,
         profile.resync_needed,
         aplicados,
-        &filters.join("\n"),
+        &texto_das_regras(&filters),
     );
     let so_pelas_regras = resync && !pedido.force_resync && !profile.resync_needed;
     if so_pelas_regras && profile.deletes_blocked {
@@ -1858,10 +1858,9 @@ fn tipo_e_filtros_da_rodada(
             return Err(erro_escolha_pendente(profile));
         }
         // Sem registro vale "sem regras", como em `precisa_ressincronizar`.
-        let antigas = aplicados
-            .unwrap_or_default()
-            .split('\n')
-            .filter(|regra| !regra.is_empty())
+        let antigas = aplicados.unwrap_or_default().split('\n');
+        let antigas = std::iter::once(REGRA_DAS_SOBRAS)
+            .chain(antigas.filter(|regra| !regra.is_empty()))
             .map(str::to_string)
             .collect();
         return Ok((false, antigas));
@@ -2094,7 +2093,7 @@ async fn start_profile_inner(
         lados,
         ..
     } = preparada;
-    let filtros = filters.join("\n");
+    let filtros = texto_das_regras(&filters);
     if let Some((remotos, locais)) = lados {
         avisar_diferenca_entre_lados(state, &profile, resync, remotos, locais).await;
     }
@@ -2585,6 +2584,7 @@ pub(super) async fn regras_de_filtro_com(
     if profile.modo.e_backup() {
         filters.extend(super::sinal::regras());
     }
+    filters.push(REGRA_DAS_SOBRAS.to_string());
     filters.extend(ignorar.iter().map(|rule| format!("- {rule}")));
     for folder in &profile.excluded_folders {
         // Só as barras: um nome pode começar ou terminar com espaço, e sem ele a regra
@@ -2612,6 +2612,20 @@ pub(super) async fn regras_de_filtro_com(
         }
     }
     Ok(filters)
+}
+
+/// Tira da rodada as sobras de uma cópia interrompida (`linhas::e_sobra_de_copia`), dos
+/// dois lados. Sincronizada como um arquivo da pessoa, a sobra voltava da nuvem com o
+/// mesmo nome em que o rclone grava o próprio arquivo, e um estragava o outro.
+const REGRA_DAS_SOBRAS: &str =
+    "- ?*.[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].partial";
+
+/// As regras como ficam gravadas na pasta (`Profile::filters_applied`) e são
+/// comparadas. A das sobras não entra: mudá-las pede ressincronização, e ela não
+/// precisa, porque as linhas saem das listas (`listas::esquecer_o_que_fica_de_fora`).
+pub(super) fn texto_das_regras(filters: &[String]) -> String {
+    let da_pasta = filters.iter().filter(|regra| *regra != REGRA_DAS_SOBRAS);
+    da_pasta.cloned().collect::<Vec<_>>().join("\n")
 }
 
 /// Regras que tiram o Cofre Pessoal do OneDrive da rodada.
@@ -5321,7 +5335,10 @@ mod tests {
         let tipo = |p: &crate::models::Profile, pedido| {
             tipo_e_filtros_da_rodada(p, pedido, novas.clone()).unwrap()
         };
-        let antigas = vec!["- *.tmp".to_string(), "- /Fora/**".to_string()];
+        // A das sobras é do app, e vai em toda rodada.
+        let sobras = super::REGRA_DAS_SOBRAS.to_string();
+        let antigas = vec![sobras.clone(), "- *.tmp".into(), "- /Fora/**".into()];
+        assert_eq!(super::texto_das_regras(&antigas), "- *.tmp\n- /Fora/**");
         assert_eq!(tipo(&perfil, pedido(false, true)), (false, antigas));
         // Restaurar e ressincronização por outro motivo: como antes.
         assert_eq!(tipo(&perfil, pedido(true, false)), (true, novas.clone()));
@@ -5341,7 +5358,7 @@ mod tests {
         assert_eq!(tipo(&perfil, pedido(false, true)), (false, novas.clone()));
         // Pasta que nunca registrou regras rodava sem nenhuma.
         perfil.filters_applied = None;
-        assert_eq!(tipo(&perfil, pedido(false, true)), (false, vec![]));
+        assert_eq!(tipo(&perfil, pedido(false, true)), (false, vec![sobras]));
     }
 
     #[tokio::test]

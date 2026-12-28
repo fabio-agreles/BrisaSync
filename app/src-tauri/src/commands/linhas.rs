@@ -100,6 +100,20 @@ pub(super) fn tem_algum(bytes: &[u8], sai: &dyn Fn(&str) -> bool) -> bool {
     })
 }
 
+/// O pedaço que o rclone deixa ao ser morto no meio de uma cópia: `nome.` + oito
+/// dígitos hexadecimais + `.partial`, também quando corta um nome comprido (medido com
+/// 1211 arquivos no 1.75.2).
+pub(super) fn e_sobra_de_copia(nome: &str) -> bool {
+    let nome = nome.rsplit('/').next().unwrap_or_default();
+    let codigo = nome
+        .strip_suffix(".partial")
+        .and_then(|n| n.rsplit_once('.'));
+    codigo.is_some_and(|(nome, codigo)| {
+        let hexa = |b| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+        !nome.is_empty() && codigo.len() == 8 && codigo.bytes().all(hexa)
+    })
+}
+
 /// O app sempre manda guardar o que é apagado: outra exclusão não é da rodada.
 const APAGADO: &str = ": Moved into backup dir";
 

@@ -33,7 +33,7 @@
 //! nas listas atuais como nas `-old`, que são as de antes da última rodada. Em
 //! troca, uma exclusão dos arquivos dessa última rodada pode voltar.
 
-use super::linhas::{apagados_no_log, nomes_na_lista, tem_algum, Lista};
+use super::linhas::{apagados_no_log, e_sobra_de_copia, nomes_na_lista, tem_algum, Lista};
 use super::links::SobLinks;
 use super::sincronia::*;
 use crate::{
@@ -543,26 +543,48 @@ async fn esquecer_na_pasta(state: &AppState, profile: &Profile, alvo: &Path) -> 
     Ok(())
 }
 
-/// Tira das listas em uso o que está debaixo de `links`, que a rodada vai deixar de
-/// fora: lido como apagado, contaria no limite de exclusões. Só com a vez e depois
-/// de `retomar_listas`. `false` = não sobrou nada nas listas, e a pasta ficou
-/// marcada para ressincronizar: refaça o preparo.
+/// Há alguma sobra de cópia nas listas em uso? Só procura o fim do nome: passa por
+/// aqui toda rodada, e a lista pode ter centenas de milhares de linhas.
+fn tem_sobras(dir: &Path, sessoes: &[String]) -> std::io::Result<bool> {
+    for sessao in sessoes {
+        for fim in ["", "-old"] {
+            for lado in LADOS {
+                let bytes = match std::fs::read(lista(dir, sessao, lado, fim)) {
+                    Err(erro) if erro.kind() == ErrorKind::NotFound => continue,
+                    lida => lida?,
+                };
+                if String::from_utf8_lossy(&bytes).contains(".partial\"") {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Tira das listas em uso o que a rodada vai deixar de fora sem que as regras da pasta
+/// tenham mudado: o que está debaixo de `links` e as sobras de cópias interrompidas
+/// que uma versão anterior sincronizou. Lido como apagado, contaria no limite de
+/// exclusões. Só com a vez e depois de `retomar_listas`. `false` = não sobrou nada nas
+/// listas, e a pasta ficou marcada para ressincronizar: refaça o preparo.
 ///
 /// Listas de nome que o app não deriva ficam como estão: no pior caso a rodada pede
 /// a confirmação de exclusões, e nada é apagado (conferido).
-pub(super) async fn esquecer_links(
+pub(super) async fn esquecer_o_que_fica_de_fora(
     state: &AppState,
     profile: &Profile,
     links: &[String],
 ) -> AppResult<bool> {
-    if links.is_empty() {
-        return Ok(true);
-    }
     let dir = pasta_das_listas(state).await.ok_or_else(erro_sem_pasta)?;
     let sessoes = nomes_possiveis_da_sessao(&profile.remote(), &profile.local_path);
-    let sob_links = SobLinks::novo(links);
+    let sob_links = (!links.is_empty()).then(|| SobLinks::novo(links));
     let esvaziou = fora_do_executor(move || {
-        tirar_das_listas_em_uso(&dir, &sessoes, &|nome| sob_links.tem(nome))
+        if sob_links.is_none() && !tem_sobras(&dir, &sessoes)? {
+            return Ok(false);
+        }
+        tirar_das_listas_em_uso(&dir, &sessoes, &|nome| {
+            e_sobra_de_copia(nome) || sob_links.as_ref().is_some_and(|links| links.tem(nome))
+        })
     })
     .await?
     .map_err(erro_de_disco)?;

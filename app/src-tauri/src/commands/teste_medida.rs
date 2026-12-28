@@ -58,7 +58,7 @@ async fn medida_com_300_mil_arquivos() {
             .unwrap();
         medir("procurar links", agora);
         let agora = Instant::now();
-        super::listas::esquecer_links(&p.state, &pasta, &["atalho".to_string()])
+        super::listas::esquecer_o_que_fica_de_fora(&p.state, &pasta, &["atalho".to_string()])
             .await
             .unwrap();
         medir("tirar um link das listas", agora);

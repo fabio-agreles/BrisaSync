@@ -2021,17 +2021,8 @@ fn parada_ha_tempo(pasta: &std::fs::DirEntry) -> bool {
 /// Ele nasce durante a rodada; um arquivo da pessoa com um nome assim chega com a data
 /// que tinha antes dela, e aparece. Não aparecer não muda quando ele sai da lixeira.
 fn e_sobra_do_motor(id: &str, modificado: u64) -> bool {
-    let nome = id.rsplit('/').next().unwrap_or_default();
-    let sem_fim = nome.strip_suffix(".partial");
-    let codigo = sem_fim.and_then(|nome| nome.rsplit_once('.'));
-    let do_motor = codigo.is_some_and(|(nome, codigo)| {
-        !nome.is_empty()
-            && codigo.len() == 8
-            && codigo
-                .bytes()
-                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    });
-    do_motor && super::versoes::rodada(id).is_some_and(|(ms, _)| modificado >= ms)
+    super::linhas::e_sobra_de_copia(id)
+        && super::versoes::rodada(id).is_some_and(|(ms, _)| modificado >= ms)
 }
 
 fn collect_trash_items(

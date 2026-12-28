@@ -447,6 +447,8 @@ mod teste_previa;
 mod teste_subpastas;
 
 #[cfg(test)]
+mod teste_sobras;
+#[cfg(test)]
 mod teste_versoes;
 #[cfg(test)]
 mod teste_volume;

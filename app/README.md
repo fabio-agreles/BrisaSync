@@ -431,6 +431,12 @@ Cada pasta é um par `conta:caminho ←→ pasta local`. O app usa `sync/bisync`
 
 ### O que a sincronização nos dois sentidos não faz
 
+- Arquivos com nome no formato `nome.1a2b3c4d.partial` (oito dígitos hexadecimais e
+  `.partial`) ficam fora das rodadas, nos três modos. São pedaços de uma cópia que uma
+  queda interrompeu; o arquivo inteiro é copiado de novo. O app não apaga os que já
+  existem: ficam ao lado do arquivo a que se referem, no computador ou na nuvem, e
+  podem ser apagados à mão com a sincronização parada. Um arquivo seu com um nome
+  exatamente assim também não é sincronizado.
 - Links da pasta do computador, e o que há dentro deles, ficam fora. Se a nuvem tem
   algo com o mesmo nome, os dois lados ficam como estão e a atividade avisa: o rclone
   gravaria através do link e, na rodada seguinte, apagaria da nuvem.

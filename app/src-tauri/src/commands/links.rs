@@ -11,7 +11,7 @@
 //! seguinte lia os arquivos debaixo dele como apagados neste computador e os
 //! apagava da nuvem. E as listas de antes ainda podem tê-los: com a regra, contam
 //! como exclusão no limite (nada é apagado), então saem delas antes da rodada
-//! (`listas::esquecer_links`). Medido no rclone 1.75.2; quando o link sai, o que
+//! (`listas::esquecer_o_que_fica_de_fora`). Medido no rclone 1.75.2; quando o link sai, o que
 //! está na nuvem é novo e desce.
 //!
 //! Um link criado depois da varredura, com a rodada em curso, não é visto.
@@ -487,7 +487,7 @@ const PRAZO_DA_CONFERENCIA: Duration = Duration::from_secs(10);
 const CONFERIR_DE_NOVO: u64 = 24 * 60 * 60 * 1000;
 
 /// As regras da rodada de dois sentidos com os links do computador de fora, já
-/// fora também das listas. `None` = refaça o preparo (ver `listas::esquecer_links`).
+/// fora também das listas. `None` = refaça o preparo (ver `listas::esquecer_o_que_fica_de_fora`).
 /// Sem links, são as mesmas `filters`. Só com a vez e depois de `retomar_listas`.
 pub(super) async fn tirar_dos_dois_sentidos(
     state: &AppState,
@@ -499,7 +499,7 @@ pub(super) async fn tirar_dos_dois_sentidos(
     // Só a varredura se deixa largar no meio: o resto usa as travas do estado.
     let varredura = procurar_nos_dois_sentidos(&profile.local_path, filters);
     let links = enquanto_o_pedido_vale(state, &profile.id, pedido, varredura).await??;
-    if !resync && !super::listas::esquecer_links(state, profile, &links.todos).await? {
+    if !resync && !super::listas::esquecer_o_que_fica_de_fora(state, profile, &links.todos).await? {
         return Ok(None);
     }
     avisar_dos_dois_lados(state, profile, &links.avisar).await;
