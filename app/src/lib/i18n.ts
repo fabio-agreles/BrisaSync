@@ -148,7 +148,8 @@ const EN: Record<string, string> = {
     "Restore the version kept on {quando} as a copy",
   "Guardada em {quando}": "Kept on {quando}",
   "Guardada entre {de} e {ate}": "Kept between {de} and {ate}",
-  "Restaurar como cópia a versão guardada entre {de} e {ate}": "Restore as a copy the version kept between {de} and {ate}",
+  "Restaurar como cópia a versão guardada entre {de} e {ate}":
+    "Restore the version kept between {de} and {ate} as a copy",
   "A data é o dia em que a versão deu lugar a outra ou foi apagada: o conteúdo é de antes.":
     "The date is the day the version was replaced or deleted: its content is from before that.",
   "Restaurando…": "Restoring…",

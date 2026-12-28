@@ -17,4 +17,10 @@ describe("textos das telas", () => {
   it("inglês dos Estados Unidos", () => {
     expect(com(/cancell(ed|ing)|behaviour|colour/i)).toEqual([]);
   });
+
+  it("restaurar como cópia: a mesma frase em inglês com um dia ou dois", () => {
+    const frases = pares.filter(([pt]) => pt.startsWith("Restaurar como cópia a versão"));
+    expect(frases).toHaveLength(2);
+    for (const [, en] of frases) expect(en).toMatch(/^Restore the version kept .+ as a copy$/);
+  });
 });
