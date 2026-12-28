@@ -428,6 +428,9 @@ mod teste_links;
 mod teste_listas;
 
 #[cfg(test)]
+mod teste_medida;
+
+#[cfg(test)]
 mod teste_modo;
 
 #[cfg(test)]

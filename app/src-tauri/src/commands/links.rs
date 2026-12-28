@@ -27,6 +27,8 @@ use crate::{
 };
 use serde_json::json;
 use std::{
+    cell::RefCell,
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -441,18 +443,40 @@ fn chave(nome: std::str::Chars) -> String {
 
 /// Os nomes que são de um destes links ou estão debaixo de um. Na dúvida, diz que
 /// sim: serve para tirar linhas das listas, e uma a menos não apaga nada.
-pub(super) struct SobLinks(std::collections::HashSet<String>);
+pub(super) struct SobLinks {
+    links: HashSet<String>,
+    /// As pastas em que eles estão.
+    pais: HashSet<String>,
+    /// A pasta do último nome visto, se está debaixo de um link e se tem algum: nas
+    /// listas, em ordem, os vizinhos são da mesma pasta, e são centenas de milhares.
+    ultima: RefCell<Option<(String, bool, bool)>>,
+}
 
 impl SobLinks {
     pub fn novo(links: &[String]) -> Self {
         let nomes = links.iter().flat_map(|link| variantes(link));
-        Self(nomes.into_iter().map(|nome| chave(nome.chars())).collect())
+        let links: HashSet<String> = nomes.into_iter().map(|nome| chave(nome.chars())).collect();
+        let pai = |link: &String| link.rsplit_once('/').map_or("", |(pai, _)| pai).to_string();
+        Self {
+            pais: links.iter().map(pai).collect(),
+            links,
+            ultima: RefCell::new(None),
+        }
     }
 
     pub fn tem(&self, nome: &str) -> bool {
-        let nome = chave(nome.chars());
-        let pais = nome.match_indices('/').map(|(i, _)| &nome[..i]);
-        self.0.contains(&nome) || pais.into_iter().any(|pai| self.0.contains(pai))
+        let pasta = nome.rsplit_once('/').map_or("", |(pasta, _)| pasta);
+        let mut ultima = self.ultima.borrow_mut();
+        let (_, debaixo, tem_link) = match &mut *ultima {
+            Some(ultima) if ultima.0 == pasta => ultima,
+            ultima => {
+                let chave = chave(pasta.chars());
+                let pais = chave.match_indices('/').map(|(i, _)| &chave[..i]);
+                let debaixo = pais.chain([&*chave]).any(|pai| self.links.contains(pai));
+                ultima.insert((pasta.to_string(), debaixo, self.pais.contains(&chave)))
+            }
+        };
+        *debaixo || (*tem_link && self.links.contains(&chave(nome.chars())))
     }
 }
 
