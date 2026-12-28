@@ -4,7 +4,7 @@
 
 use super::backup::ORIGEM_VAZIA;
 use super::devolucao::{
-    devolver_em_segundo_plano, devolver_ou_avisar, gravar_marca, ler_marca, Marca,
+    devolver_em_segundo_plano, devolver_ou_avisar, dia_pendente, gravar_marca, ler_marca, Marca,
 };
 use super::files::{
     esvaziar_lixeira_da_nuvem, esvaziar_lixeira_local, separar_lixeira_local, varrer_lixeira,
@@ -801,6 +801,58 @@ async fn remover_a_pasta_devolve_ou_avisa() {
             c.encerrar().await;
         }
     }
+}
+
+/// O aviso promete 30 dias na lixeira: contam de quando o app desistiu de devolver, e
+/// não de quando a cópia parou.
+#[tokio::test]
+async fn ao_desistir_da_devolucao_os_30_dias_contam_dali() {
+    const DIA: u64 = 86_400_000;
+    let Some(c) = Cena::nova("trintadias", &Modo::DaNuvem).await else {
+        return;
+    };
+    doze_mudados(&c).await;
+    c.comecar_devagar().await;
+    stop_profile_jobs(&c.state, "p").await;
+    let agora = super::now_ms();
+    // A cópia parou há 40 dias.
+    varrer_lixeira(&c.state.dir, agora - 40 * DIA);
+    let guardados = c.na_lixeira().len();
+    assert!(guardados > 0);
+    fs::rename(c.destino(), c.raiz.join("fora")).unwrap();
+    devolver_ou_avisar(&c.state, "p").await;
+    assert!(!c.tem_marca());
+    for dias in [0, 29] {
+        varrer_lixeira(&c.state.dir, agora + dias * DIA);
+        assert_eq!(c.na_lixeira().len(), guardados, "{dias} dias");
+    }
+    varrer_lixeira(&c.state.dir, agora + 31 * DIA);
+    assert!(c.na_lixeira().is_empty());
+    c.encerrar().await;
+
+    // Na nuvem, é a pasta do dia que não vence.
+    let Some(c) = Cena::nova("trintanuvem", &Modo::ParaNuvem).await else {
+        return;
+    };
+    doze_mudados(&c).await;
+    c.comecar_devagar().await;
+    stop_profile_jobs(&c.state, "p").await;
+    let marca = ler_marca(&c.state.dir, "p").unwrap().unwrap();
+    let (conta, caminho) = marca.lixeira.split_once(':').unwrap();
+    let (base, dia) = caminho
+        .rsplit_once('/')
+        .unwrap()
+        .0
+        .rsplit_once('/')
+        .unwrap();
+    fs::rename(c.destino(), c.raiz.join("fora")).unwrap();
+    fs::write(c.destino(), b"arquivo").unwrap();
+    devolver_ou_avisar(&c.state, "p").await;
+    assert!(!c.tem_marca());
+    let guarda = |dias: u64| dia_pendente(&c.state.dir, conta, base, dia, agora + dias * DIA);
+    assert!(guarda(0) && guarda(29));
+    assert!(!guarda(31));
+    c.encerrar().await;
 }
 
 /// Rodada que o motor não confirmou e o app não registrou, ainda copiando: a

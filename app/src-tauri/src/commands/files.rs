@@ -2243,7 +2243,7 @@ fn varrer_lixeira_menos(
     let index_path = indice_lixeira_em(dir_do_app);
     let mut indice = carregar_indice_lixeira(&index_path);
     let mut items = Vec::new();
-    let mut pendentes = super::devolucao::lixeiras_locais_pendentes(dir_do_app);
+    let mut pendentes = super::devolucao::lixeiras_locais_pendentes(dir_do_app, agora);
     pendentes.extend(em_restauracao.iter().map(|pasta| root.join(pasta)));
     collect_trash_items(
         &root,

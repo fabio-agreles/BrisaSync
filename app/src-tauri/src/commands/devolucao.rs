@@ -139,9 +139,64 @@ pub(super) fn pastas_com_devolucao(dados: &Path) -> Vec<String> {
     marcas(dados).into_iter().map(|(id, _)| id).collect()
 }
 
+/// Uma lixeira cuja devolução foi abandonada. O aviso promete 30 dias, mas a limpeza
+/// conta de quando a versão entrou nela, que pode ter sido muito antes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Abandonada {
+    id: String,
+    /// `None` = a marca não se deixou ler: vale para toda a lixeira da pasta.
+    marca: Option<Marca>,
+    /// Até quando a limpeza não a leva (epoch ms).
+    ate: u64,
+}
+
+const PRAZO_DA_ABANDONADA: u64 = 30 * 24 * 60 * 60 * 1000;
+
+fn arquivo_das_abandonadas(dados: &Path) -> PathBuf {
+    dados.join("lixeiras-guardadas.json")
+}
+
+fn abandonadas(dados: &Path, agora: u64) -> Vec<Abandonada> {
+    let lidas = std::fs::read(arquivo_das_abandonadas(dados)).ok();
+    let mut todas: Vec<Abandonada> = lidas
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    // Um prazo muito maior é de um relógio que estava adiantado.
+    todas.retain(|uma| uma.ate > agora && uma.ate <= agora + 2 * PRAZO_DA_ABANDONADA);
+    todas
+}
+
+/// O app desistiu de devolver: a partir de agora, 30 dias. Antes de tirar a marca.
+fn abandonar(dados: &Path, id: &str, marca: Option<&Marca>) {
+    static TRAVA: Mutex<()> = Mutex::new(());
+    let _trava = TRAVA.lock().unwrap_or_else(|e| e.into_inner());
+    let agora = crate::models::now_ms();
+    let mut todas = abandonadas(dados, agora);
+    todas.push(Abandonada {
+        id: id.to_string(),
+        marca: marca.cloned(),
+        ate: agora + PRAZO_DA_ABANDONADA,
+    });
+    let gravado = serde_json::to_vec(&todas)
+        .map_err(std::io::Error::from)
+        .and_then(|bytes| write_bytes(&arquivo_das_abandonadas(dados), &bytes));
+    if let Err(erro) = gravado {
+        eprintln!("backup: não foi possível guardar o prazo da lixeira de {id}: {erro}");
+    }
+}
+
+/// As que a limpeza de 30 dias não leva em `agora`: as pendentes e as abandonadas há
+/// menos do que isso.
+fn que_nao_vencem(dados: &Path, agora: u64) -> Vec<(String, Option<Marca>)> {
+    let guardadas = abandonadas(dados, agora).into_iter();
+    let mut todas = marcas(dados);
+    todas.extend(guardadas.map(|uma| (uma.id, uma.marca)));
+    todas
+}
+
 /// Pastas da lixeira local de que ainda sai uma devolução: a limpeza não as toca.
-pub(super) fn lixeiras_locais_pendentes(dados: &Path) -> Vec<PathBuf> {
-    marcas(dados)
+pub(super) fn lixeiras_locais_pendentes(dados: &Path, agora: u64) -> Vec<PathBuf> {
+    que_nao_vencem(dados, agora)
         .into_iter()
         .map(|(id, marca)| match marca {
             Some(marca) if marca.modo == Modo::DaNuvem => PathBuf::from(marca.lixeira),
@@ -151,12 +206,14 @@ pub(super) fn lixeiras_locais_pendentes(dados: &Path) -> Vec<PathBuf> {
 }
 
 /// A pasta de dia `base/dia` da lixeira da nuvem tem devolução pendente?
-pub(super) fn dia_pendente(dados: &Path, conta: &str, base: &str, dia: &str) -> bool {
+pub(super) fn dia_pendente(dados: &Path, conta: &str, base: &str, dia: &str, agora: u64) -> bool {
     let pasta = format!("{conta}:{base}/{dia}/");
-    marcas(dados).into_iter().any(|(id, marca)| match marca {
-        Some(marca) => marca.lixeira.starts_with(&pasta),
-        None => base.ends_with(&format!("/{id}")),
-    })
+    que_nao_vencem(dados, agora)
+        .into_iter()
+        .any(|(id, marca)| match marca {
+            Some(marca) => marca.lixeira.starts_with(&pasta),
+            None => base.ends_with(&format!("/{id}")),
+        })
 }
 
 // --------------------------------------------------------------- devolução ---
@@ -511,6 +568,7 @@ where
         avisar_da_lixeira_vazia(state, id, marca).await;
     }
     if !a_devolver.ocupados.is_empty() {
+        abandonar(&state.dir, id, Some(marca));
         avisar_dos_ocupados(state, id, marca, &a_devolver.ocupados).await;
     }
     tirar_marca(&state.dir, id, &marca.lixeira);
@@ -621,6 +679,7 @@ where
     if marca.destino() != atual && !crate::retry::is_transient(&erro.message) {
         // A pasta já aponta para outro lugar, e o antigo pode nem existir mais:
         // não a prende nele.
+        abandonar(&state.dir, id, Some(&marca));
         avisar_que_ficou_na_lixeira(state, id, Some(marca.destino()), &erro).await;
         tirar_marca(&state.dir, id, &marca.lixeira);
         return Ok(true);
@@ -827,6 +886,7 @@ pub(super) async fn devolver_ou_avisar(state: &AppState, id: &str) {
     .await;
     if let Err(erro) = resultado {
         let marca = ler_marca(&state.dir, id).ok().flatten();
+        abandonar(&state.dir, id, marca.as_ref());
         let destino = marca.as_ref().map(Marca::destino);
         avisar_que_ficou_na_lixeira(state, id, destino, &erro).await;
         if let Some(marca) = &marca {
@@ -859,19 +919,22 @@ mod tests {
             &dados,
             "A",
             ".brisasync-lixeira/p",
-            "2026-12-23"
+            "2026-12-23",
+            0
         ));
         assert!(!dia_pendente(
             &dados,
             "B",
             ".brisasync-lixeira/p",
-            "2026-12-23"
+            "2026-12-23",
+            0
         ));
         assert!(!dia_pendente(
             &dados,
             "A",
             ".brisasync-lixeira/p",
-            "2026-12-22"
+            "2026-12-22",
+            0
         ));
         tirar_marca(&dados, "p", &marca.lixeira);
         assert_eq!(ler_marca(&dados, "p").unwrap(), None);
