@@ -44,10 +44,9 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::HashSet,
     io::ErrorKind,
     path::{Path, PathBuf},
-    sync::{atomic::Ordering, Mutex, MutexGuard},
+    sync::{atomic::Ordering, Arc, Mutex, MutexGuard},
     time::Duration,
 };
 
@@ -457,9 +456,13 @@ fn completar_em(guarda: &Path, inicio: u64, sucesso: bool, listagem: &Path) -> s
     trocar_copia(guarda, &mut registro, sessoes)
 }
 
-/// Tira `nomes` da cópia pendente, nos dois lados. Com `inicio`, só se a cópia é
+/// Tira os arquivos que `sai` aponta da cópia pendente, nos dois lados. Com `inicio`, só se a cópia é
 /// da rodada que começou ali.
-fn esquecer_em(guarda: &Path, inicio: Option<u64>, nomes: &HashSet<String>) -> std::io::Result<()> {
+fn esquecer_em(
+    guarda: &Path,
+    inicio: Option<u64>,
+    sai: &dyn Fn(&str) -> bool,
+) -> std::io::Result<()> {
     let _trava = trava();
     let Some(mut registro) = ler_registro(guarda)? else {
         return Ok(());
@@ -472,7 +475,7 @@ fn esquecer_em(guarda: &Path, inicio: Option<u64>, nomes: &HashSet<String>) -> s
     for (indice, sessao) in registro.sessoes.iter().enumerate() {
         let mut par = ler_par(&par_da_copia(guarda, &registro, indice))?;
         if let Some(mut listas) = interpretar(&par) {
-            if Lista::tirar(&mut listas, &|nome| nomes.contains(nome)) {
+            if Lista::tirar(&mut listas, sai) {
                 mudou = true;
                 esvaziou |= listas.iter().any(Lista::vazia);
                 par = [listas[0].bytes(), listas[1].bytes()];
@@ -549,35 +552,101 @@ const PRAZO_DO_MOTOR: Duration = Duration::from_secs(10);
 /// da queda já gastou a cópia e deixou as antigas no lugar. Uma falha aqui não
 /// desfaz a restauração.
 pub(super) async fn esquecer_caminho(state: &AppState, ids: &[String], alvo: &Path) {
-    let pastas: Vec<Profile> = state.profiles.lock().await.clone();
-    // Backup não tem listas.
-    let com_listas = |profile: &&Profile| ids.contains(&profile.id) && !profile.modo.e_backup();
-    for profile in pastas.iter().filter(com_listas) {
-        if let Err(erro) = esquecer_na_pasta(state, profile, alvo).await {
-            eprintln!("listas: o arquivo restaurado pode continuar na lista: {erro}");
-        }
+    for profile in com_listas(state, ids).await {
+        let (pasta, alvo) = (PathBuf::from(&profile.local_path), alvo.to_path_buf());
+        let nomes = fora_do_executor(move || nome_na_lista(&pasta, &alvo)).await;
+        let Ok(Some(nome)) = nomes else {
+            continue;
+        };
+        let (fim, nomes) = (fim_da_linha(&nome), nomes_na_lista(&nome));
+        esquecer_na_pasta(state, &profile, fim, move |nome| nomes.contains(nome)).await;
     }
 }
 
-async fn esquecer_na_pasta(state: &AppState, profile: &Profile, alvo: &Path) -> AppResult<()> {
+/// O mesmo para arquivos que o app pôs na nuvem, em `lugar` da conta: um arquivo, ou
+/// uma pasta com os que `chegou` reconhece pelo caminho dentro dela (`""` = o próprio
+/// `lugar`; `so_ele` = nada além disso). Só saem os que
+/// não estão no computador: para os outros, a linha é o que diz de que lado veio a
+/// mudança, e sem ela uma troca viraria conflito. Uma passada pelas listas, por maior
+/// que seja a cópia.
+pub(super) async fn esquecer_o_que_chegou_na_nuvem(
+    state: &AppState,
+    ids: &[String],
+    lugar: &str,
+    so_ele: bool,
+    chegou: impl Fn(&str) -> bool + Send + Sync + 'static,
+) {
+    let chegou = Arc::new(chegou);
+    let fim = fim_da_linha(lugar).filter(|_| so_ele);
+    // A caixa só importa para achar a pasta: `chegou` confere o resto.
+    let lugar = lugar.trim_matches('/').to_lowercase();
+    for profile in com_listas(state, ids).await {
+        let (lugar, chegou) = (lugar.clone(), chegou.clone());
+        let raiz = profile.remote_path.trim_matches('/').to_string();
+        let local = PathBuf::from(&profile.local_path);
+        esquecer_na_pasta(state, &profile, fim.clone(), move |nome| {
+            let na_conta = if raiz.is_empty() {
+                nome.to_string()
+            } else {
+                format!("{raiz}/{nome}")
+            };
+            let partes = lugar.split('/').filter(|parte| !parte.is_empty());
+            let mut resto = na_conta.split('/');
+            if !partes
+                .into_iter()
+                .all(|parte| resto.next().is_some_and(|r| r.to_lowercase() == parte))
+            {
+                return false;
+            }
+            let dentro = resto.collect::<Vec<_>>().join("/");
+            // Com um símbolo destes, o nome no disco pode ser outro (`links::jeitos`).
+            let duvidoso = nome.contains(|c| matches!(c, '\u{201b}' | '\u{2400}'..='\u{2421}'));
+            let ausente = || match std::fs::symlink_metadata(local.join(nome)) {
+                Err(erro) => erro.kind() == ErrorKind::NotFound,
+                Ok(_) => false,
+            };
+            !duvidoso && chegou(&dentro) && ausente()
+        })
+        .await;
+    }
+}
+
+/// As pastas `ids` que têm listas: backup não tem.
+async fn com_listas(state: &AppState, ids: &[String]) -> Vec<Profile> {
+    let pastas = state.profiles.lock().await;
+    let com_listas = |profile: &&Profile| ids.contains(&profile.id) && !profile.modo.e_backup();
+    pastas.iter().filter(com_listas).cloned().collect()
+}
+
+async fn esquecer_na_pasta(
+    state: &AppState,
+    profile: &Profile,
+    fim: Option<String>,
+    sai: impl Fn(&str) -> bool + Send + Sync + 'static,
+) {
+    if let Err(erro) = tirar_da_pasta(state, profile, fim, Arc::new(sai)).await {
+        eprintln!("listas: o arquivo que voltou pode continuar na lista: {erro}");
+    }
+}
+
+/// `fim`: ver `fim_da_linha`. Enviar muitos arquivos, um a um, não pode entender as
+/// listas a cada um.
+async fn tirar_da_pasta(
+    state: &AppState,
+    profile: &Profile,
+    fim: Option<String>,
+    sai: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+) -> AppResult<()> {
     let guarda = pasta_da_guarda(&state.dir, &profile.id);
     let par = (profile.remote(), profile.local_path.clone());
-    let da_marca = guarda.clone();
-    let (pasta, alvo) = (PathBuf::from(&profile.local_path), alvo.to_path_buf());
     let mut sessoes = nomes_possiveis_da_sessao(&profile.remote(), &profile.local_path).to_vec();
-    let na_copia = fora_do_executor(move || {
-        let Some(nome) = nome_na_lista(&pasta, &alvo) else {
-            return Ok(None);
-        };
-        let nomes = nomes_na_lista(&nome);
-        esquecer_em(&guarda, None, &nomes)?;
-        let copiadas = ler_registro(&guarda)?.map(|registro| registro.sessoes);
-        std::io::Result::Ok(Some((nomes, copiadas.unwrap_or_default())))
-    })
-    .await??;
-    let Some((nomes, copiadas)) = na_copia else {
-        return Ok(());
-    };
+    let (da_marca, da_copia) = (guarda.clone(), sai.clone());
+    let copiadas = fora_do_executor(move || {
+        esquecer_em(&guarda, None, &*da_copia)?;
+        let registro = ler_registro(&guarda)?;
+        std::io::Result::Ok(registro.map(|registro| registro.sessoes))
+    });
+    let copiadas = copiadas.await??.unwrap_or_default();
     sessoes.extend(copiadas);
     sessoes.sort();
     sessoes.dedup();
@@ -596,21 +665,23 @@ async fn esquecer_na_pasta(state: &AppState, profile: &Profile, alvo: &Path) -> 
     let dir = tokio::time::timeout(PRAZO_DO_MOTOR, dir)
         .await
         .map_err(|_| erro_sem_pasta())??;
-    if fora_do_executor(move || {
-        tirar_do_par(&da_marca, &dir, &par, &sessoes, &|nome| {
-            nomes.contains(nome)
-        })
-    })
-    .await??
-    {
+    let esvaziou = fora_do_executor(move || {
+        if let Some(fim) = fim {
+            if !tem_trecho(&dir, &sessoes, &fim)? {
+                return Ok(false);
+            }
+        }
+        tirar_do_par(&da_marca, &dir, &par, &sessoes, &*sai)
+    });
+    if esvaziou.await?? {
         marcar_para_ressincronizar(state, &profile.id, false).await?;
     }
     Ok(())
 }
 
-/// Há alguma sobra de cópia nas listas em uso? Só procura o fim do nome: passa por
-/// aqui toda rodada, e a lista pode ter centenas de milhares de linhas.
-fn tem_sobras(dir: &Path, sessoes: &[String]) -> std::io::Result<bool> {
+/// `trecho` aparece em alguma lista em uso? Muito mais rápido do que entender as
+/// listas, que podem ter centenas de milhares de linhas.
+fn tem_trecho(dir: &Path, sessoes: &[String], trecho: &str) -> std::io::Result<bool> {
     for sessao in sessoes {
         for fim in ["", "-old"] {
             for lado in LADOS {
@@ -618,13 +689,21 @@ fn tem_sobras(dir: &Path, sessoes: &[String]) -> std::io::Result<bool> {
                     Err(erro) if erro.kind() == ErrorKind::NotFound => continue,
                     lida => lida?,
                 };
-                if String::from_utf8_lossy(&bytes).contains(".partial\"") {
+                if String::from_utf8_lossy(&bytes).contains(trecho) {
                     return Ok(true);
                 }
             }
         }
     }
     Ok(false)
+}
+
+/// Como termina, nas listas, a linha de um arquivo com este nome. `None` = o rclone
+/// pode escrevê-lo de outro jeito, e só entendendo a lista se sabe.
+fn fim_da_linha(caminho: &str) -> Option<String> {
+    let nome = caminho.rsplit('/').next()?;
+    let comum = |c: char| c.is_alphanumeric() || " -_.,()[]{}!@#$%&+=;~^".contains(c);
+    (!nome.is_empty() && nome.chars().all(comum)).then(|| format!("{nome}\""))
 }
 
 /// Tira das listas em uso o que a rodada vai deixar de fora sem que as regras da pasta
@@ -646,7 +725,7 @@ pub(super) async fn esquecer_o_que_fica_de_fora(
     let guarda = pasta_da_guarda(&state.dir, &profile.id);
     let sob_links = (!links.is_empty()).then(|| SobLinks::novo(links));
     let esvaziou = fora_do_executor(move || {
-        if sob_links.is_none() && !tem_sobras(&dir, &sessoes)? {
+        if sob_links.is_none() && !tem_trecho(&dir, &sessoes, ".partial\"")? {
             return Ok(false);
         }
         tirar_do_par(&guarda, &dir, &par, &sessoes, &|nome| {
@@ -770,7 +849,9 @@ pub(crate) async fn completar_guarda(
         if apagados.is_empty() {
             return Ok(());
         }
-        esquecer_em(&guarda, Some(record.started_at), &apagados)
+        esquecer_em(&guarda, Some(record.started_at), &|nome| {
+            apagados.contains(nome)
+        })
     });
     if let Ok(Err(erro)) = feito.await {
         // A cópia segue como estava.
@@ -1018,6 +1099,7 @@ fn erro_de_disco(erro: std::io::Error) -> AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
 
     const NUVEM: &str = "conta:nuvem";
     const LOCAL: &str = "/casa/local";
@@ -1313,6 +1395,14 @@ mod tests {
         }
     }
 
+    #[test]
+    fn fim_da_linha_so_de_nome_que_o_rclone_escreve_igual() {
+        assert_eq!(fim_da_linha("a/b é.txt").as_deref(), Some("b é.txt\""));
+        for outro in ["a/as\"pas", "a/b\\c", "a/tab\t", "a/nbsp\u{a0}", "a/"] {
+            assert_eq!(fim_da_linha(outro), None, "{outro:?}");
+        }
+    }
+
     fn linhas_de(nomes: &[&str]) -> String {
         let mut texto = String::from("# bisync listing v1 from x\n");
         for nome in nomes {
@@ -1331,7 +1421,8 @@ mod tests {
         p.escrever(SESSAO, "", &linhas_de(&["fica", "foi"]));
         p.guardar(false, 5000);
         p.escrever(SESSAO, "", &linhas_de(&["fica", "novo", "mentira"]));
-        let foi = ["foi", "novo"].map(String::from).into();
+        let foi: HashSet<String> = ["foi", "novo"].map(String::from).into();
+        let foi = |nome: &str| foi.contains(nome);
         esquecer_em(&p.guarda, Some(4999), &foi).unwrap();
         assert_eq!(p.registro().versao, 1, "cópia de outra rodada: não mexe");
         for _ in 0..2 {
@@ -1376,19 +1467,19 @@ mod tests {
         assert_eq!(nome, "sub/foi");
         assert_eq!(nome_na_lista(&casa.join("sub"), &casa.join("foi")), None);
 
-        esquecer_em(&p.guarda, None, &[nome.clone()].into()).unwrap(); // sem cópia pendente
+        esquecer_em(&p.guarda, None, &|n| n == nome).unwrap(); // sem cópia pendente
         p.escrever(SESSAO, "", &linhas_de(&["foi", "sub/foi"]));
         p.guardar(false, 1);
-        esquecer_em(&p.guarda, None, &[nome.clone()].into()).unwrap();
+        esquecer_em(&p.guarda, None, &|n| n == nome).unwrap();
         repor_em(&p.guarda, &p.dir, &p.registro()).unwrap();
         assert_eq!(p.ler(SESSAO, ""), dois(&linhas_de(&["foi"])));
         // O último da lista: não dá para comparar com nada.
-        esquecer_em(&p.guarda, None, &["foi".to_string()].into()).unwrap();
+        esquecer_em(&p.guarda, None, &|n| n == "foi").unwrap();
         assert!(p.registro().ressincroniza && p.registro().sessoes.is_empty());
 
         p.escrever(SESSAO, "", "lixo");
         p.guardar(false, 1);
-        esquecer_em(&p.guarda, None, &[nome.clone()].into()).unwrap();
+        esquecer_em(&p.guarda, None, &|n| n == nome).unwrap();
         repor_em(&p.guarda, &p.dir, &p.registro()).unwrap();
         assert_eq!(p.ler(SESSAO, ""), dois("lixo"));
     }

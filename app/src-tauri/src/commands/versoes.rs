@@ -600,8 +600,9 @@ async fn restaurar_na_nuvem(
         }
         if mover_sem_substituir(state, &conta_fs, &provisorio, &destino).await? {
             // Como a do computador: um nome já usado antes pode estar numa lista velha.
-            let aqui = Path::new(&pasta.local_path).join(juntar(relativa, &com_numero(&nome, n)));
-            super::listas::esquecer_caminho(state, std::slice::from_ref(&pasta.id), &aqui).await;
+            let ids = std::slice::from_ref(&pasta.id);
+            super::listas::esquecer_o_que_chegou_na_nuvem(state, ids, &destino, true, |_| true)
+                .await;
             return Ok(format!("{conta}:{destino}"));
         }
     }

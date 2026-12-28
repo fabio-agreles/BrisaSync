@@ -711,7 +711,7 @@ pub(super) async fn copiar(
     let copia = &guardas.copia;
 
     let mut resultado = ResultadoDaCopia::default();
-    let fim = passos(copia, pedido, &mut resultado).await;
+    let fim = passos(copia, pedido, &guardas.reserva.pastas, &mut resultado).await;
     contar_no_volume(copia, pedido).await;
     match fim {
         Ok(()) => {}
@@ -869,6 +869,7 @@ async fn admitir<'a>(state: &'a AppState, pedido: &Pedido) -> AppResult<Guardas<
 async fn passos(
     c: &Copia<'_>,
     pedido: &Pedido,
+    cobertas: &[String],
     resultado: &mut ResultadoDaCopia,
 ) -> Result<(), Parada> {
     let andamento = &c.state.entre_nuvens;
@@ -898,6 +899,13 @@ async fn passos(
         .gravar(&dados)
         .map_err(|erro| sem_gravar_aqui(&erro.into()))?;
     resultado.sobrou = true;
+    // Antes de chegarem: não existem no destino, então uma linha deles numa lista só
+    // pode ser velha, e a próxima rodada os apagaria.
+    let nomes: std::collections::HashSet<String> =
+        a_copiar.iter().map(|item| item.caminho.clone()).collect();
+    let chegam = move |nome: &str| nomes.contains(nome);
+    super::listas::esquecer_o_que_chegou_na_nuvem(c.state, cobertas, &c.dst_dir, false, chegam)
+        .await;
 
     let feito = levar(
         c,

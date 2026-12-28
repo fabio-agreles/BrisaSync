@@ -793,12 +793,46 @@ pub async fn upload_file(
     local_path: String,
     overwrite: Option<bool>,
 ) -> AppResult<String> {
-    let _transferencia = crate::state::Transferencia::comecar(&state).await?;
     require_account(&state, &account).await?;
+    let (name, remote_path, cobertos) =
+        enviar(&state, &account, &remote_dir, &local_path, overwrite).await?;
+
+    state
+        .push_activity_with_files(
+            "upload",
+            crate::idioma::texto("Enviado para a nuvem", "Uploaded to the cloud"),
+            &format!("{} → {account}:{remote_path}", name),
+            None,
+            vec![FileChange {
+                name: name.clone(),
+                action: "sent".to_string(),
+            }],
+        )
+        .await;
+    let _ = app.emit("sync://changed", ());
+    // Em segundo plano: a rodada pode esperar outra pasta na fila, e o envio já
+    // terminou para quem o pediu.
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        sincronizar_depois_do_envio(&state, &cobertos).await;
+        let _ = app.emit("sync://changed", ());
+    });
+    Ok(remote_path)
+}
+
+/// `upload_file` sem o Tauri: o nome, o caminho na nuvem e as pastas que o cobrem.
+pub(super) async fn enviar(
+    state: &AppState,
+    account: &str,
+    remote_dir: &str,
+    local_path: &str,
+    overwrite: Option<bool>,
+) -> AppResult<(String, String, Vec<String>)> {
+    let _transferencia = crate::state::Transferencia::comecar(state).await?;
     // Pode gravar backup em `.brisasync-lixeira/envios`: não começa enquanto
     // o Esvaziar da lixeira na nuvem apaga essa pasta, e o Esvaziar a pula
     // enquanto este envio estiver em curso.
-    let _envio = state.lixeira_nuvem.comecar_envio(&account)?;
+    let _envio = state.lixeira_nuvem.comecar_envio(account)?;
 
     let source = PathBuf::from(&local_path);
     let is_dir = source.is_dir();
@@ -827,26 +861,26 @@ pub async fn upload_file(
     // Um bisync da mesma pasta rodando junto brigaria com o envio pelos mesmos
     // arquivos (e poderia apagar o que acabou de chegar, ou levar a metade).
     // O provedor é lido antes de pegar a trava das pastas (pode ser um subprocesso).
-    let provedor = super::provedor_da_conta(&state, &account).await;
+    let provedor = super::provedor_da_conta(state, account).await;
     let cobertos = perfis_que_cobrem(
         &state.profiles.lock().await,
-        &account,
+        account,
         provedor.as_deref(),
         &remote_path,
     );
-    reservar_pastas(&state, &cobertos).await?;
+    reservar_pastas(state, &cobertos).await?;
     // Sem `Drop` assíncrono: o bloco devolve o resultado e a liberação vem
     // depois, em qualquer caso.
     let resultado: AppResult<()> = async {
         state.rclone.ensure().await?;
         if is_dir {
-            let dst_fs = remote_fs(&account, &remote_path);
+            let dst_fs = remote_fs(account, &remote_path);
             // Mesmo cuidado do arquivo: o `sync/copy` sobrescreveria em silêncio os
             // arquivos de mesmo nome. Pasta já existente só segue com confirmação, e
             // o que for substituído vai para a lixeira da nuvem (BackupDir, ver
             // `caminho_do_backup`).
             let mut corpo = json!({ "srcFs": local_path, "dstFs": dst_fs });
-            let existente = tipo_na_nuvem(&state, &format!("{account}:"), &remote_path).await?;
+            let existente = tipo_na_nuvem(state, &format!("{account}:"), &remote_path).await?;
             colisao_de_tipo(existente, true)?;
             if existente.is_some() && !overwrite.unwrap_or(false) {
                 return Err(AppError::com_codigo(
@@ -863,9 +897,15 @@ pub async fn upload_file(
                 existente.is_some(),
                 existente
                     .is_some()
-                    .then(|| backup_do_envio(&account, &remote_path, now_ms())),
+                    .then(|| backup_do_envio(account, &remote_path, now_ms())),
             );
-            copiar_e_contar(&state, &account, Sentido::Envio, "sync/copy", corpo).await?;
+            let envio =
+                copiar_e_contar(state, account, Sentido::Envio, "sync/copy", corpo).await;
+            // Mesmo com erro, parte pode ter chegado.
+            let veio = move |nome: &str| !nome.is_empty() && source.join(nome).is_file();
+            super::listas::esquecer_o_que_chegou_na_nuvem(state, &cobertos, &remote_path, false, veio)
+                .await;
+            envio?;
         } else {
             let parent = source
                 .parent()
@@ -876,7 +916,7 @@ pub async fn upload_file(
                         "file has no source folder",
                     ))
                 })?;
-            let destination = remote_fs(&account, &remote_dir);
+            let destination = remote_fs(account, remote_dir);
 
             // Já existe um arquivo com esse nome na nuvem? Sem esta checagem o upload
             // sobrescrevia o arquivo remoto em silêncio (o `contrato.pdf` antigo
@@ -884,7 +924,7 @@ pub async fn upload_file(
             // assim a versão anterior é preservada na lixeira da nuvem.
             let conta_fs = format!("{account}:");
             let mut anterior = None;
-            let existente = tipo_na_nuvem(&state, &conta_fs, &remote_path).await?;
+            let existente = tipo_na_nuvem(state, &conta_fs, &remote_path).await?;
             colisao_de_tipo(existente, false)?;
             if existente.is_some() {
                 if !overwrite.unwrap_or(false) {
@@ -903,8 +943,8 @@ pub async fn upload_file(
                 // sincronização bidirecional podia propagar o sumiço.
                 let copia = caminho_do_backup(&remote_path, now_ms());
                 copiar_e_contar(
-                    &state,
-                    &account,
+                    state,
+                    account,
                     Sentido::Nenhum,
                     "operations/copyfile",
                     json!({
@@ -928,8 +968,13 @@ pub async fn upload_file(
                 corpo["_config"] = config_do_envio(false, None);
             }
             let envio =
-                copiar_e_contar(&state, &account, Sentido::Envio, "operations/copyfile", corpo)
+                copiar_e_contar(state, account, Sentido::Envio, "operations/copyfile", corpo)
                     .await;
+            // A pasta segue reservada: a próxima rodada não pode partir de uma lista que
+            // tem o arquivo, ou o apagaria de novo.
+            let veio = |nome: &str| nome.is_empty();
+            super::listas::esquecer_o_que_chegou_na_nuvem(state, &cobertos, &remote_path, true, veio)
+                .await;
             if let Err(erro) = envio {
                 let Some(copia) = anterior else {
                     return Err(erro);
@@ -938,8 +983,8 @@ pub async fn upload_file(
                 // o rclone pode ter gravado direto no destino e apagado o objeto
                 // quando a verificação falhou. A cópia só sai se o original ainda
                 // existe e é comprovadamente igual a ela; em qualquer dúvida, fica.
-                let original = ler_stat(&state, &conta_fs, &remote_path).await;
-                let guardada = ler_stat(&state, &conta_fs, &copia).await;
+                let original = ler_stat(state, &conta_fs, &remote_path).await;
+                let guardada = ler_stat(state, &conta_fs, &copia).await;
                 if original_igual_a_copia(original.as_ref(), guardada.as_ref()) {
                     let _ = state
                         .rclone
@@ -959,8 +1004,8 @@ pub async fn upload_file(
             if existente.is_none() {
                 // Sobra uma janela dentro do provedor (entre o `IgnoreExisting`
                 // checar e gravar); aqui só se acusa o que já aconteceu.
-                let local = ler_stat(&state, &parent, &name).await;
-                let remoto = ler_stat(&state, &conta_fs, &remote_path).await;
+                let local = ler_stat(state, &parent, &name).await;
+                let remoto = ler_stat(state, &conta_fs, &remote_path).await;
                 // Stat ilegível (timeout, erro transitório) é inconclusivo: o envio
                 // deu certo, então só acusa quando os dois lados existem e divergem.
                 if local.is_some() && remoto.is_some() && !envio_confere(local.as_ref(), remoto.as_ref()) {
@@ -977,30 +1022,9 @@ pub async fn upload_file(
         Ok(())
     }
     .await;
-    liberar_pastas(&state, &cobertos).await;
+    liberar_pastas(state, &cobertos).await;
     resultado?;
-
-    state
-        .push_activity_with_files(
-            "upload",
-            crate::idioma::texto("Enviado para a nuvem", "Uploaded to the cloud"),
-            &format!("{} → {account}:{remote_path}", name),
-            None,
-            vec![FileChange {
-                name: name.clone(),
-                action: "sent".to_string(),
-            }],
-        )
-        .await;
-    let _ = app.emit("sync://changed", ());
-    // Em segundo plano: a rodada pode esperar outra pasta na fila, e o envio já
-    // terminou para quem o pediu.
-    tauri::async_runtime::spawn(async move {
-        let state = app.state::<AppState>();
-        sincronizar_depois_do_envio(&state, &cobertos).await;
-        let _ = app.emit("sync://changed", ());
-    });
-    Ok(remote_path)
+    Ok((name, remote_path, cobertos))
 }
 
 /// O envio caiu numa pasta sincronizada: uma rodada traz a novidade para o
@@ -1067,11 +1091,36 @@ pub async fn download_file(
     remote_path: String,
     local_dir: String,
 ) -> AppResult<String> {
-    let _transferencia = crate::state::Transferencia::comecar(&state).await?;
     require_account(&state, &account).await?;
-    let (parent, name) = split_remote(&remote_path)?;
+    let (name, target) = baixar(&state, &account, &remote_path, &local_dir).await?;
 
-    let target_dir = pasta_de_destino(&local_dir)?;
+    state
+        .push_activity_with_files(
+            "download",
+            crate::idioma::texto("Baixado da nuvem", "Downloaded from the cloud"),
+            &format!("{account}:{remote_path} → {}", target.display()),
+            None,
+            vec![FileChange {
+                name: name.clone(),
+                action: "received".to_string(),
+            }],
+        )
+        .await;
+    let _ = app.emit("sync://changed", ());
+    Ok(target.to_string_lossy().to_string())
+}
+
+/// `download_file` sem o Tauri: o nome e onde ele ficou.
+pub(super) async fn baixar(
+    state: &AppState,
+    account: &str,
+    remote_path: &str,
+    local_dir: &str,
+) -> AppResult<(String, PathBuf)> {
+    let _transferencia = crate::state::Transferencia::comecar(state).await?;
+    let (parent, name) = split_remote(remote_path)?;
+
+    let target_dir = pasta_de_destino(local_dir)?;
     std::fs::create_dir_all(&target_dir).map_err(|error| {
         AppError::new(crate::idioma::escolhe(
             format!("não foi possível criar a pasta {local_dir}: {error}"),
@@ -1092,7 +1141,7 @@ pub async fn download_file(
     // Baixar para dentro de uma pasta sincronizada com o bisync dela rodando:
     // a rodada podia ver o arquivo pela metade (e enviá-lo assim).
     let cobertos = perfis_que_cobrem_local(&state.profiles.lock().await, &target_dir);
-    reservar_pastas(&state, &cobertos).await?;
+    reservar_pastas(state, &cobertos).await?;
     let resultado: AppResult<()> = async {
         state.rclone.ensure().await?;
         // Baixa para um nome temporário nosso e só no fim põe no lugar sem
@@ -1100,12 +1149,12 @@ pub async fn download_file(
         // o rclone (que grava `.partial` e renomeia) o sobrescreveria.
         let (tmp, tmp_nome) = reservar_temporario(&target_dir)?;
         let copia = copiar_e_contar(
-            &state,
-            &account,
+            state,
+            account,
             Sentido::Recebimento,
             "operations/copyfile",
             json!({
-                "srcFs": remote_fs(&account, &parent),
+                "srcFs": remote_fs(account, &parent),
                 "srcRemote": name,
                 "dstFs": local_dir,
                 "dstRemote": tmp_nome
@@ -1121,23 +1170,13 @@ pub async fn download_file(
         finalizar_download(&tmp, &target, false)
     }
     .await;
-    liberar_pastas(&state, &cobertos).await;
+    if resultado.is_ok() {
+        // Como em `restaurar_item`.
+        super::listas::esquecer_caminho(state, &cobertos, &target).await;
+    }
+    liberar_pastas(state, &cobertos).await;
     resultado?;
-
-    state
-        .push_activity_with_files(
-            "download",
-            crate::idioma::texto("Baixado da nuvem", "Downloaded from the cloud"),
-            &format!("{account}:{remote_path} → {}", target.display()),
-            None,
-            vec![FileChange {
-                name: name.clone(),
-                action: "received".to_string(),
-            }],
-        )
-        .await;
-    let _ = app.emit("sync://changed", ());
-    Ok(target.to_string_lossy().to_string())
+    Ok((name, target))
 }
 
 fn erro_de_disco(caminho: &Path, erro: std::io::Error) -> AppError {

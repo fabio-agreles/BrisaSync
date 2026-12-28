@@ -795,3 +795,105 @@ async fn guardar_listas_do_par(p: &PastaDaFila) -> Vec<(std::path::PathBuf, Vec<
         .filter_map(|caminho| Some((caminho.clone(), fs::read(caminho).ok()?)))
         .collect()
 }
+
+/// Uma exclusão chegou à nuvem, o app caiu antes de ler o fim, e a pessoa pôs o arquivo
+/// de volta, com a mesma data, pela aba Arquivos: enviando, baixando de outra conta ou
+/// copiando entre nuvens. A rodada seguinte não o apaga de novo.
+#[tokio::test]
+async fn o_que_a_pessoa_traz_de_volta_nao_e_apagado() {
+    // O motor só conhece as contas que existiam quando subiu.
+    let de_fora = pasta_temporaria("devoltab");
+    let outra = conta_de_teste("devoltab", &de_fora);
+    let conta = conta_com_nome_proprio;
+    let Some(p) = PastaDaFila::preparar_na_conta("devolta", 30, conta).await else {
+        return;
+    };
+    let guardados = p.raiz.join("base/guardados");
+    for i in 0..30 {
+        let nome = format!("a{i}.txt");
+        escrever(&guardados.join("pasta"), &nome, "x");
+        let data = fs::metadata(p.local.join(&nome)).unwrap().modified();
+        let copia = guardados.join("pasta").join(&nome);
+        let copia = fs::File::options().write(true).open(copia).unwrap();
+        copia.set_modified(data.unwrap()).unwrap();
+    }
+    let data = fs::metadata(p.local.join("a2.txt")).unwrap().modified();
+    escrever(&de_fora, "a2.txt", "x");
+    let copia = fs::File::options().write(true).open(de_fora.join("a2.txt"));
+    copia.unwrap().set_modified(data.unwrap()).unwrap();
+    let antigas = guardar_listas_do_par(&p).await;
+    for i in 0..10 {
+        fs::remove_file(p.local.join(format!("a{i}.txt"))).unwrap();
+    }
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    assert_eq!(p.na_nuvem(), 20);
+    // As listas de antes, como depois da queda.
+    for (caminho, bytes) in &antigas {
+        fs::write(caminho, bytes).unwrap();
+    }
+    let conta = p.state.profiles.lock().await[0].account.clone();
+    let caminho = |nome: &str| guardados.join("pasta").join(nome);
+    let texto = |c: std::path::PathBuf| c.to_string_lossy().into_owned();
+
+    super::files::enviar(&p.state, &conta, "nuvem", &texto(caminho("a0.txt")), None)
+        .await
+        .unwrap();
+    super::files::baixar(
+        &p.state,
+        &conta,
+        "guardados/pasta/a1.txt",
+        &texto(p.local.clone()),
+    )
+    .await
+    .unwrap();
+    let lugar = |conta: &str, caminho: &str| super::entre_nuvens::Local {
+        conta: conta.into(),
+        caminho: caminho.into(),
+    };
+    let pedido = super::entre_nuvens::Pedido {
+        origem: lugar(&outra, "a2.txt"),
+        destino: lugar(&conta, "nuvem"),
+        provedor_origem: "drive".into(),
+        provedor_destino: "drive".into(),
+    };
+    let (aviso, admitida) = tokio::sync::oneshot::channel();
+    let copia = super::entre_nuvens::copiar(&p.state, &pedido, aviso).await;
+    admitida.await.unwrap().expect("recusada");
+    assert_eq!(copia.unwrap().erro, None);
+    // Só o que veio saiu das listas: a4.txt ainda não foi trazido.
+    let listas = guardar_listas_do_par(&p).await;
+    let tem = |nome: &str| {
+        let nome = format!("\"{nome}\"");
+        listas
+            .iter()
+            .any(|(_, l)| String::from_utf8_lossy(l).contains(&nome))
+    };
+    let agora = ["a0.txt", "a1.txt", "a2.txt", "a4.txt"].map(tem);
+    assert_eq!(agora, [false, false, false, true]);
+    // Uma pasta inteira por cima da sincronizada, com arquivos que já estão lá.
+    fs::rename(guardados.join("pasta"), guardados.join("nuvem")).unwrap();
+    fs::remove_file(guardados.join("nuvem/a3.txt")).unwrap();
+    // Trocado de propósito: não pode virar conflito.
+    escrever(&guardados.join("nuvem"), "a20.txt", "versão nova enviada");
+    super::files::enviar(
+        &p.state,
+        &conta,
+        "",
+        &texto(guardados.join("nuvem")),
+        Some(true),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    let esperados: BTreeSet<String> = (0..30)
+        .filter(|i| *i != 3)
+        .map(|i| format!("a{i}.txt"))
+        .collect();
+    assert_eq!(nomes(&p.local), esperados);
+    assert_eq!(nomes(&p.nuvem), esperados);
+    let trocado = fs::read_to_string(p.local.join("a20.txt")).unwrap();
+    assert_eq!(trocado, "versão nova enviada");
+    let _ = fs::remove_dir_all(&de_fora);
+    p.encerrar().await;
+}
