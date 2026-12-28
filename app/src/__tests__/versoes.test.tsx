@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { VersoesModal } from "../components/VersoesModal";
 import { api } from "../lib/bridge";
 import type { Account, Modo, Profile, TrashItem, Versao } from "../lib/types";
+import * as escolha from "../lib/escolherPasta";
 import * as formato from "../lib/format";
 import { diasDaVersao } from "../lib/format";
 import { agruparPorCaminho, arquivoNaPasta, formasDoCaminho } from "../lib/versoes";
@@ -293,5 +294,31 @@ describe("VersoesModal", () => {
     fireEvent.click(botoes[1]);
     await waitFor(() => expect(notify).toHaveBeenCalledWith("a pasta está vazia", "error"));
     expect(aoRestaurar).toHaveBeenCalledTimes(1);
+  });
+
+  it("a segunda opção escolhe onde pôr, e a versão continua na lista", async () => {
+    vi.spyOn(api, "listVersions").mockResolvedValue([versao("computador:1")]);
+    vi.spyOn(api, "listCloudVersions").mockResolvedValue([]);
+    const escolher = vi
+      .spyOn(escolha, "escolherPastaParaRestaurar")
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue("/mnt/outro");
+    const restaurar = vi.spyOn(api, "restoreVersionTo").mockResolvedValue("/mnt/outro/a.txt");
+    const notify = abrir();
+    const botao = await screen.findByRole("button", {
+      name: /^Escolher onde pôr a versão guardada em 22\/12\/2026/,
+    });
+    expect(botao).toHaveTextContent("Escolher onde pôr");
+    // Desistiu da escolha: nada acontece.
+    fireEvent.click(botao);
+    await waitFor(() => expect(botao).toHaveAttribute("aria-disabled", "false"));
+    expect(restaurar).not.toHaveBeenCalled();
+    fireEvent.click(botao);
+    fireEvent.click(botao);
+    await waitFor(() => expect(notify).toHaveBeenCalledWith("Cópia criada: /mnt/outro/a.txt", "ok"));
+    expect(escolher).toHaveBeenCalledTimes(2);
+    expect(restaurar).toHaveBeenCalledTimes(1);
+    expect(restaurar).toHaveBeenCalledWith("computador:1", "/mnt/outro");
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
   });
 });

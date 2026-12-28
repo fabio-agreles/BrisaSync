@@ -1138,45 +1138,57 @@ pub(super) async fn baixar(
         )));
     }
 
+    baixar_para(state, account, (&parent, &name), &target_dir, &target).await?;
+    Ok((name, target))
+}
+
+/// Baixa o arquivo `nome` de `pasta_na_nuvem` para `target`, em `target_dir`, sem
+/// substituir nada. Chame com uma `Transferencia` em curso.
+pub(super) async fn baixar_para(
+    state: &AppState,
+    account: &str,
+    (pasta_na_nuvem, nome): (&str, &str),
+    target_dir: &Path,
+    target: &Path,
+) -> AppResult<()> {
     // Baixar para dentro de uma pasta sincronizada com o bisync dela rodando:
     // a rodada podia ver o arquivo pela metade (e enviá-lo assim).
-    let cobertos = perfis_que_cobrem_local(&state.profiles.lock().await, &target_dir);
+    let cobertos = perfis_que_cobrem_local(&state.profiles.lock().await, target_dir);
     reservar_pastas(state, &cobertos).await?;
     let resultado: AppResult<()> = async {
         state.rclone.ensure().await?;
         // Baixa para um nome temporário nosso e só no fim põe no lugar sem
         // substituir: outro processo pode criar `target` durante o download, e
         // o rclone (que grava `.partial` e renomeia) o sobrescreveria.
-        let (tmp, tmp_nome) = reservar_temporario(&target_dir)?;
+        let (tmp, tmp_nome) = reservar_temporario(target_dir)?;
         let copia = copiar_e_contar(
             state,
             account,
             Sentido::Recebimento,
             "operations/copyfile",
             json!({
-                "srcFs": remote_fs(account, &parent),
-                "srcRemote": name,
-                "dstFs": local_dir,
+                "srcFs": remote_fs(account, pasta_na_nuvem),
+                "srcRemote": nome,
+                "dstFs": target_dir.to_string_lossy(),
                 "dstRemote": tmp_nome
             }),
         )
         .await;
         if let Err(erro) = copia {
             let _ = std::fs::remove_file(&tmp);
-            apagar_parciais_do_temporario(&target_dir, &tmp_nome);
+            apagar_parciais_do_temporario(target_dir, &tmp_nome);
             return Err(erro);
         }
         // O front não tem fluxo de sobrescrita no download: nunca substitui.
-        finalizar_download(&tmp, &target, false)
+        finalizar_download(&tmp, target, false)
     }
     .await;
     if resultado.is_ok() {
         // Como em `restaurar_item`.
-        super::listas::esquecer_caminho(state, &cobertos, &target).await;
+        super::listas::esquecer_caminho(state, &cobertos, target).await;
     }
     liberar_pastas(state, &cobertos).await;
-    resultado?;
-    Ok((name, target))
+    resultado
 }
 
 fn erro_de_disco(caminho: &Path, erro: std::io::Error) -> AppError {
@@ -1944,7 +1956,7 @@ fn ocupado(caminho: &Path) -> bool {
 /// Devolve um caminho livre em `folder`. Esgotadas as 99 tentativas, recusa:
 /// devolver o último candidato (ocupado) faria o chamador sobrescrever um
 /// arquivo existente.
-fn unique_path(folder: &Path, name: &str) -> AppResult<PathBuf> {
+pub(super) fn unique_path(folder: &Path, name: &str) -> AppResult<PathBuf> {
     let candidate = folder.join(name);
     if !ocupado(&candidate) {
         return Ok(candidate);

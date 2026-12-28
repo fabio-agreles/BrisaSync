@@ -1,9 +1,9 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
 import { Icon } from "../components/Icons";
 import { Modal } from "../components/Modal";
 import { VersoesModal } from "../components/VersoesModal";
-import { api, errorCode, errorMessage, isDesktop } from "../lib/bridge";
+import { api, errorCode, errorMessage } from "../lib/bridge";
+import { escolherPastaParaRestaurar } from "../lib/escolherPasta";
 import { formatBytes, fullDateTime, relativeTime } from "../lib/format";
 import { useT } from "../lib/i18n";
 import type { Account, Profile, TrashItem } from "../lib/types";
@@ -98,15 +98,8 @@ export function Trash({
     async (item: TrashItem) => {
       setRestaurando((atual) => new Set(atual).add(item.id));
       try {
-        let dest = "/tmp/demonstracao";
-        if (isDesktop) {
-          const picked = await open({
-            directory: true,
-            title: t("Escolha a pasta para restaurar"),
-          });
-          if (typeof picked !== "string") return;
-          dest = picked;
-        }
+        const dest = await escolherPastaParaRestaurar(t("Escolha a pasta para restaurar"));
+        if (dest === null) return;
         const restored = await api.restoreTrashItem(item.id, dest);
         notify(t("Restaurado para {caminho}", { caminho: restored }), "ok");
         await loadTrash();

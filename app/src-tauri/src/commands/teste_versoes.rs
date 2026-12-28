@@ -842,3 +842,61 @@ async fn item_em_restauracao_nao_comeca_de_novo() {
     assert_eq!(walk(&destino).len(), 1);
     let _ = fs::remove_dir_all(&raiz);
 }
+
+/// Com a pasta de origem fora do ar, a pessoa escolhe onde pôr qualquer versão, das duas
+/// lixeiras: um arquivo novo, sem trocar nada, e a versão continua guardada.
+#[tokio::test]
+async fn versao_vai_para_onde_a_pessoa_escolher() {
+    let Some(p) = PastaDaFila::preparar("versoesonde", 3).await else {
+        return;
+    };
+    let nome = "sub/é [nota] {1}.txt";
+    for conteudo in ["v1", "versão 2"] {
+        escrever(&p.nuvem, nome, conteudo);
+        assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    }
+    escrever(&p.local, nome, "daqui, a terceira");
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    let daqui = no_computador(&p.state, "p", nome).await;
+    let de_la = na_nuvem(&p.state, "p", nome).await;
+    assert_eq!((daqui.len(), de_la.len()), (1, 1));
+    let guardadas = (walk(&lixeira(&p.state)), walk(&p.raiz.join("base")));
+
+    // O disco saiu.
+    fs::rename(&p.local, p.raiz.join("disco")).unwrap();
+    let erro = versoes::restaurar(&p.state, &daqui[0].id)
+        .await
+        .unwrap_err();
+    assert!(erro.message.contains("“Escolher onde pôr”"), "{erro}");
+    let destino = p.raiz.join("escolhida");
+    fs::create_dir_all(&destino).unwrap();
+    escrever(&destino, "é [nota] {1}.txt", "outra coisa");
+    let pasta = destino.to_string_lossy().into_owned();
+    for (versao, texto) in [(&daqui[0], "v1"), (&de_la[0], "versão 2")] {
+        let mut criados = BTreeSet::new();
+        for _ in 0..2 {
+            let criado = versoes::restaurar_em(&p.state, &versao.id, &pasta).await;
+            let criado = PathBuf::from(criado.unwrap());
+            assert_eq!(criado.parent(), Some(destino.as_path()));
+            assert_eq!(fs::read_to_string(&criado).unwrap(), texto);
+            assert!(nome_de(&criado).starts_with("é [nota] {1} (guardada em "));
+            criados.insert(criado);
+        }
+        assert_eq!(criados.len(), 2);
+    }
+    let outra = fs::read_to_string(destino.join("é [nota] {1}.txt")).unwrap();
+    assert_eq!(outra, "outra coisa");
+    assert_eq!(walk(&destino).len(), 5, "nenhum temporário ficou");
+    let agora = (walk(&lixeira(&p.state)), walk(&p.raiz.join("base")));
+    assert_eq!(agora, guardadas);
+    assert!(!p.local.exists());
+
+    for ruim in ["computador:p/../x", "nuvem:p/../../x", "outra:p/x"] {
+        assert!(versoes::restaurar_em(&p.state, ruim, &pasta).await.is_err());
+    }
+    let sem_pasta = p.raiz.join("nao-existe").to_string_lossy().into_owned();
+    assert!(versoes::restaurar_em(&p.state, &daqui[0].id, &sem_pasta)
+        .await
+        .is_err());
+    p.encerrar().await;
+}

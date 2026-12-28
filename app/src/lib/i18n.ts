@@ -156,8 +156,12 @@ const EN: Record<string, string> = {
   "Procurando na nuvem…": "Looking in the cloud…",
   "Nenhuma versão guardada. Quando uma sincronização trocar ou apagar este arquivo, a versão antiga aparece aqui.":
     "No versions kept. When a sync replaces or deletes this file, the old version appears here.",
-  "A cópia fica ao lado do arquivo, com a data no nome. O arquivo atual não muda.":
-    "The copy is placed next to the file, with the date in its name. The current file does not change.",
+  "Escolher onde pôr": "Choose where to put it",
+  "Escolher onde pôr a versão guardada em {quando}": "Choose where to put the version kept on {quando}",
+  "Escolher onde pôr a versão guardada entre {de} e {ate}":
+    "Choose where to put the version kept between {de} and {ate}",
+  "A cópia fica ao lado do arquivo, ou na pasta que você escolher, com a data no nome. O arquivo atual não muda.":
+    "The copy is placed next to the file, or in the folder you choose, with the date in its name. The current file does not change.",
   "Arquivos sobrescritos ou apagados neste computador ficam guardados por até 30 dias.":
     "Files overwritten or deleted on this computer are kept for up to 30 days.",
   "Lixeira na nuvem": "Cloud trash",

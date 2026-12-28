@@ -8,9 +8,9 @@
 use super::backup::{sem_a_rodada, RODADA};
 use super::entre_nuvens::{foi_movido, juntar, mover_no_servidor, Reserva};
 use super::files::{
-    copiar_ao_lado, copiar_e_contar, data_do_item, em_segundo_plano, erro_sem_nome_livre,
-    esquecer_itens, purgar_lixeira_vencida, separar_itens, sincronizar_depois_do_envio,
-    tipo_na_nuvem, LIXEIRA_DA_NUVEM,
+    baixar_para, copiar_ao_lado, copiar_e_contar, data_do_item, em_segundo_plano,
+    erro_sem_nome_livre, esquecer_itens, perfis_que_cobrem_local, purgar_lixeira_vencida,
+    separar_itens, sincronizar_depois_do_envio, tipo_na_nuvem, unique_path, LIXEIRA_DA_NUVEM,
 };
 use super::links::{mesmo_nome, padrao_do_nome};
 use super::sincronia::{
@@ -378,6 +378,83 @@ pub(super) async fn restaurar(state: &AppState, id: &str) -> AppResult<String> {
     }
 }
 
+/// Copia a versão para um arquivo novo em `destino`, uma pasta do computador que a
+/// pessoa escolheu: serve quando a de origem não está disponível. Como `restaurar`,
+/// nunca por cima de nada, e a versão continua guardada.
+pub(super) async fn restaurar_em(state: &AppState, id: &str, destino: &str) -> AppResult<String> {
+    let pasta = PathBuf::from(destino);
+    let existe = pasta.clone();
+    let existe = em_segundo_plano(move || Ok(existe.is_absolute() && existe.is_dir()));
+    let existe = tokio::time::timeout(PRAZO_DA_RECONFERENCIA, existe).await;
+    if !existe.map_err(|_| erro_pasta_local_sem_resposta(destino))?? {
+        return Err(AppError::new(crate::idioma::texto(
+            "pasta de destino inválida",
+            "invalid destination folder",
+        )));
+    }
+    let criado = match (id.strip_prefix(COMPUTADOR), id.strip_prefix(NUVEM)) {
+        (Some(item), _) if caminho_simples(item) => copiar_daqui_para(state, item, pasta).await?,
+        (_, Some(item)) if caminho_na_nuvem(item) => baixar_da_nuvem(state, item, pasta).await?,
+        _ => return Err(erro_sem_a_versao()),
+    };
+    Ok(criado.to_string_lossy().to_string())
+}
+
+async fn copiar_daqui_para(state: &AppState, item: &str, destino: PathBuf) -> AppResult<PathBuf> {
+    let guarda = state.lixeira_trava.lock().await;
+    // A pasta escolhida pode ser uma do app.
+    let cobertas = perfis_que_cobrem_local(&state.profiles.lock().await, &destino);
+    let _reserva = Reserva::tomar(state, cobertas.clone()).await?;
+    let _em_copia = state
+        .proteger_na_lixeira(item)
+        .ok_or_else(erro_ja_restaurando)?;
+    drop(guarda);
+    let (dir, item) = (state.dir.clone(), item.to_string());
+    let copiada = em_segundo_plano(move || {
+        let guardado = VersaoDaqui::achar(&dir, &item)?;
+        copiar_ao_lado(&guardado.arquivo, &destino, &guardado.nome)
+    })
+    .await?;
+    super::listas::esquecer_caminho(state, &cobertas, &copiada).await;
+    Ok(copiada)
+}
+
+async fn baixar_da_nuvem(state: &AppState, item: &str, destino: PathBuf) -> AppResult<PathBuf> {
+    let (id, guardado) = item.split_once('/').ok_or_else(erro_sem_a_versao)?;
+    let lido = ler_item_da_nuvem(guardado).ok_or_else(erro_sem_a_versao)?;
+    // Sem a pasta no app não se sabe de que conta é.
+    let conta = pasta(state, id)
+        .await
+        .ok_or_else(erro_sem_a_versao)?
+        .account;
+    let _transferencia = Transferencia::comecar(state).await?;
+    // O Esvaziar da lixeira na nuvem não leva o que está sendo baixado.
+    let _envio = state.lixeira_nuvem.comecar_envio(&conta)?;
+    state.rclone.ensure().await?;
+    let origem = format!("{LIXEIRA_DA_NUVEM}/{item}");
+    if tipo_na_nuvem(state, &remote_fs(&conta, ""), &origem).await? != Some(false) {
+        return Err(erro_sem_a_versao());
+    }
+    let nome = nome_da_versao(separar(lido.caminho).1, lido.quando, lido.so_dia);
+    for _ in 0..5 {
+        let (pasta, nome) = (destino.clone(), nome.clone());
+        let alvo = em_segundo_plano(move || unique_path(&pasta, &nome)).await?;
+        match baixar_para(state, &conta, separar(&origem), &destino, &alvo).await {
+            Ok(()) => return Ok(alvo),
+            Err(erro) if erro.code.as_deref() == Some("destino_apareceu") => {}
+            Err(erro) => return Err(erro),
+        }
+    }
+    Err(erro_sem_nome_livre())
+}
+
+fn erro_ja_restaurando() -> AppError {
+    AppError::new(crate::idioma::texto(
+        "esta versão já está sendo restaurada",
+        "this version is already being restored",
+    ))
+}
+
 fn erro_sem_a_versao() -> AppError {
     AppError::new(crate::idioma::texto(
         "esta versão não está mais guardada",
@@ -436,14 +513,11 @@ async fn restaurar_no_computador(
 ) -> AppResult<String> {
     let guarda = state.lixeira_trava.lock().await;
     let _reserva = Reserva::tomar(state, vec![pasta.id.clone()]).await?;
-    conferir_a_pasta(pasta).await?;
+    conferir_a_pasta(pasta).await.map_err(com_a_saida)?;
     // Com ele protegido, a lixeira não fica presa pela cópia, que pode demorar.
-    let _em_copia = state.proteger_na_lixeira(item).ok_or_else(|| {
-        AppError::new(crate::idioma::texto(
-            "esta versão já está sendo restaurada",
-            "this version is already being restored",
-        ))
-    })?;
+    let _em_copia = state
+        .proteger_na_lixeira(item)
+        .ok_or_else(erro_ja_restaurando)?;
     drop(guarda);
     let (dir, raiz, item) = (
         state.dir.clone(),
@@ -455,6 +529,16 @@ async fn restaurar_no_computador(
     // Com a pasta ainda reservada, como em `restaurar_item`.
     super::listas::esquecer_caminho(state, std::slice::from_ref(&pasta.id), &copiada).await;
     Ok(copiada.to_string_lossy().to_string())
+}
+
+/// A pasta de origem não está disponível: diz como restaurar mesmo assim.
+fn com_a_saida(mut erro: AppError) -> AppError {
+    let mensagem = erro.message.trim_end_matches('.');
+    erro.message = crate::idioma::escolhe(
+        format!("{mensagem}. Para restaurar agora, use “Escolher onde pôr”"),
+        format!("{mensagem}. To restore now, use “Choose where to put it”"),
+    );
+    erro
 }
 
 /// Com o disco desconectado, o caminho não existe ou é um ponto de montagem vazio:
@@ -474,8 +558,14 @@ async fn conferir_a_pasta(pasta: &Profile) -> AppResult<()> {
     }
     if vazia {
         return Err(AppError::new(crate::idioma::escolhe(
-            format!("a pasta {} está vazia (disco desconectado?). Nada foi restaurado. Reconecte o disco ou use “Restaurar”, na Lixeira, e escolha onde pôr", pasta.local_path),
-            format!("the folder {} is empty (disk unplugged?). Nothing was restored. Reconnect the disk or use “Restore”, in the Trash, and choose where to put it", pasta.local_path),
+            format!(
+                "a pasta {} está vazia (disco desconectado?). Nada foi restaurado",
+                pasta.local_path
+            ),
+            format!(
+                "the folder {} is empty (disk unplugged?). Nothing was restored",
+                pasta.local_path
+            ),
         )));
     }
     Ok(())
@@ -508,23 +598,43 @@ fn pasta_dentro_de(raiz: &Path, relativa: &str) -> AppResult<PathBuf> {
     Ok(atual)
 }
 
-fn copiar_no_computador(dir_do_app: &Path, item: &str, raiz: &Path) -> AppResult<PathBuf> {
-    let lixeira = dir_do_app
-        .join("lixeira")
-        .canonicalize()
-        .map_err(|_| erro_sem_a_versao())?;
-    let guardado = lixeira.join(item);
-    // Igual ao caminho real: não passa por nenhum link.
-    let real = guardado.canonicalize().map_err(|_| erro_sem_a_versao())?;
-    if real != guardado || !real.is_file() {
-        return Err(erro_sem_a_versao());
+/// Uma versão guardada na lixeira do computador.
+struct VersaoDaqui {
+    arquivo: PathBuf,
+    /// A pasta em que estava, dentro da pasta do app.
+    relativa: String,
+    /// O nome da cópia, com a data.
+    nome: String,
+}
+
+impl VersaoDaqui {
+    fn achar(dir_do_app: &Path, item: &str) -> AppResult<Self> {
+        let lixeira = dir_do_app
+            .join("lixeira")
+            .canonicalize()
+            .map_err(|_| erro_sem_a_versao())?;
+        let guardado = lixeira.join(item);
+        // Igual ao caminho real: não passa por nenhum link.
+        let real = guardado.canonicalize().map_err(|_| erro_sem_a_versao())?;
+        if real != guardado || !real.is_file() {
+            return Err(erro_sem_a_versao());
+        }
+        let mostrado = sem_a_rodada(item);
+        let caminho = mostrado.split_once('/').map_or("", |(_, caminho)| caminho);
+        let (relativa, nome) = separar(caminho);
+        let quando = data_do_item(dir_do_app, item, &real)?;
+        Ok(Self {
+            arquivo: real,
+            relativa: relativa.to_string(),
+            nome: nome_da_versao(nome, quando, false),
+        })
     }
-    let mostrado = sem_a_rodada(item);
-    let caminho = mostrado.split_once('/').map_or("", |(_, caminho)| caminho);
-    let (relativa, nome) = separar(caminho);
-    let quando = data_do_item(dir_do_app, item, &real)?;
-    let destino = pasta_dentro_de(raiz, relativa)?;
-    copiar_ao_lado(&real, &destino, &nome_da_versao(nome, quando, false))
+}
+
+fn copiar_no_computador(dir_do_app: &Path, item: &str, raiz: &Path) -> AppResult<PathBuf> {
+    let guardado = VersaoDaqui::achar(dir_do_app, item)?;
+    let destino = pasta_dentro_de(raiz, &guardado.relativa)?;
+    copiar_ao_lado(&guardado.arquivo, &destino, &guardado.nome)
 }
 
 async fn restaurar_na_nuvem(
@@ -645,6 +755,15 @@ pub async fn list_versions(
     formas: Vec<String>,
 ) -> AppResult<Vec<Versao>> {
     no_computador(&state, &profile_id, &formas).await
+}
+
+#[tauri::command]
+pub async fn restore_version_to(
+    state: State<'_, AppState>,
+    id: String,
+    destination_dir: String,
+) -> AppResult<String> {
+    restaurar_em(&state, &id, &destination_dir).await
 }
 
 /// Separado de `list_versions`: as do computador aparecem sem esperar a nuvem, e uma

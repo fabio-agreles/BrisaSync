@@ -99,6 +99,8 @@ export type Backend = {
   listCloudVersions(profileId: string, formas: string[]): Promise<Versao[]>;
   /** Copia a versão para um arquivo novo ao lado do original e devolve o caminho. */
   restoreVersion(id: string): Promise<string>;
+  /** Copia a versão para uma pasta escolhida do computador. Ela continua guardada. */
+  restoreVersionTo(id: string, destinationDir: string): Promise<string>;
   /** Quanto a `.brisasync-lixeira` (lixeira na nuvem) ocupa na conta. */
   cloudTrashUsage(account: string): Promise<FolderSize>;
   /** Para as medidas da lixeira na nuvem em curso (a tela saiu). */
@@ -200,6 +202,7 @@ const desktop: Backend = {
   listVersions: (profileId, formas) => invoke("list_versions", { profileId, formas }),
   listCloudVersions: (profileId, formas) => invoke("list_cloud_versions", { profileId, formas }),
   restoreVersion: (id) => invoke("restore_version", { id }),
+  restoreVersionTo: (id, destinationDir) => invoke("restore_version_to", { id, destinationDir }),
   cloudTrashUsage: (account) => invoke("cloud_trash_usage", { account }),
   cancelCloudTrashUsage: () => invoke("cancel_cloud_trash_usage"),
   cloudTrashEmptying: () => invoke("cloud_trash_emptying"),
@@ -269,6 +272,7 @@ const demo: Backend = {
   listVersions: (profileId, formas) => demoBackend.listVersions(profileId, formas),
   listCloudVersions: (profileId, formas) => demoBackend.listCloudVersions(profileId, formas),
   restoreVersion: (id) => demoBackend.restoreVersion(id),
+  restoreVersionTo: (id, destinationDir) => demoBackend.restoreVersionTo(id, destinationDir),
   cloudTrashUsage: (account) => demoBackend.cloudTrashUsage(account),
   cancelCloudTrashUsage: async () => {},
   cloudTrashEmptying: () => demoBackend.cloudTrashEmptying(),

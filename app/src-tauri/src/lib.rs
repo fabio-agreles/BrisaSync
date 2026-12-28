@@ -190,6 +190,7 @@ pub fn run() {
             commands::list_versions,
             commands::list_cloud_versions,
             commands::restore_version,
+            commands::restore_version_to,
             commands::cloud_trash_usage,
             commands::empty_cloud_trash,
             commands::cancel_cloud_trash_usage,

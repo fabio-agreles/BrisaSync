@@ -785,6 +785,11 @@ class DemoBackend {
       : "~/BrisaSync/Trabalho/Relatórios/Relatório final (guardada em 22-12-2026 10h10).docx";
   }
 
+  async restoreVersionTo(id: string, destinationDir: string): Promise<string> {
+    const criado = await this.restoreVersion(id);
+    return `${destinationDir}/${criado.split("/").pop()}`;
+  }
+
   // Lixeira na nuvem do modo demonstração: só a primeira conta tem algo.
   private lixeiraDaNuvem: Record<string, { count: number; bytes: number; sizeless: number }> = {};
 

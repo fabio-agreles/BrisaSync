@@ -3,6 +3,7 @@ import { Icon } from "./Icons";
 import { Modal } from "./Modal";
 import { api, errorMessage } from "../lib/bridge";
 import { causaDoErro } from "../lib/erros";
+import { escolherPastaParaRestaurar } from "../lib/escolherPasta";
 import { formatBytes, diasDaVersao, fullDateTime } from "../lib/format";
 import { useT } from "../lib/i18n";
 import { eDoisSentidos } from "../lib/modoDaPasta";
@@ -75,29 +76,38 @@ export function VersoesModal({
   const lendo = !aqui.versoes || !nuvem.versoes;
   const vazio = versoes.length === 0 && !lendo && !aqui.erro && !nuvem.erro;
 
-  // As duas frases de cada versão: a da lista e a do botão.
-  const frases = (versao: Versao): [string, string] => {
+  // As três frases de cada versão: a da lista e as dos dois botões.
+  const frases = (versao: Versao): [string, string, string] => {
     const dias = versao.soDia ? diasDaVersao(versao.quando) : [fullDateTime(versao.quando)];
     if (dias.length > 1) {
       const [de, ate] = dias;
       return [
         t("Guardada entre {de} e {ate}", { de, ate }),
         t("Restaurar como cópia a versão guardada entre {de} e {ate}", { de, ate }),
+        t("Escolher onde pôr a versão guardada entre {de} e {ate}", { de, ate }),
       ];
     }
     const quando = dias[0];
     return [
       t("Guardada em {quando}", { quando }),
       t("Restaurar como cópia a versão guardada em {quando}", { quando }),
+      t("Escolher onde pôr a versão guardada em {quando}", { quando }),
     ];
   };
 
-  const restaurar = async (versao: Versao) => {
+  const restaurar = async (versao: Versao, escolher = false) => {
     if (ocupado.current) return;
     ocupado.current = true;
     setRestaurando(versao.id);
     try {
-      const criado = await api.restoreVersion(versao.id);
+      let criado: string;
+      if (escolher) {
+        const pasta = await escolherPastaParaRestaurar(t("Escolha a pasta para restaurar"));
+        if (pasta === null) return;
+        criado = await api.restoreVersionTo(versao.id, pasta);
+      } else {
+        criado = await api.restoreVersion(versao.id);
+      }
       notify(t("Cópia criada: {caminho}", { caminho: criado }), "ok");
       aoRestaurar?.();
     } catch (cause) {
@@ -175,20 +185,31 @@ export function VersoesModal({
                       : t("Na nuvem ({conta})", { conta: account })}
                   </span>
                 </div>
-                <button
-                  className="btn sm ghost"
-                  // Com `disabled`, o foco se perderia no meio da lista.
-                  aria-disabled={restaurando !== null}
-                  aria-label={frases(versao)[1]}
-                  onClick={() => void restaurar(versao)}
-                >
-                  <Icon
-                    name={restaurando === versao.id ? "refresh" : "copy"}
-                    size={13}
-                    className={restaurando === versao.id ? "spin" : undefined}
-                  />
-                  {restaurando === versao.id ? t("Restaurando…") : t("Restaurar como cópia")}
-                </button>
+                <div className="versoes-acoes">
+                  <button
+                    className="btn sm ghost"
+                    // Com `disabled`, o foco se perderia no meio da lista.
+                    aria-disabled={restaurando !== null}
+                    aria-label={frases(versao)[1]}
+                    onClick={() => void restaurar(versao)}
+                  >
+                    <Icon
+                      name={restaurando === versao.id ? "refresh" : "copy"}
+                      size={13}
+                      className={restaurando === versao.id ? "spin" : undefined}
+                    />
+                    {restaurando === versao.id ? t("Restaurando…") : t("Restaurar como cópia")}
+                  </button>
+                  <button
+                    className="btn sm ghost"
+                    aria-disabled={restaurando !== null}
+                    aria-label={frases(versao)[2]}
+                    onClick={() => void restaurar(versao, true)}
+                  >
+                    <Icon name="folder" size={13} />
+                    {t("Escolher onde pôr")}
+                  </button>
+                </div>
               </li>
             ))}
           </ul>
@@ -204,7 +225,9 @@ export function VersoesModal({
                     "Nenhuma versão guardada. Quando uma sincronização trocar ou apagar este arquivo, a versão antiga aparece aqui.",
                   )
                 : versoes.length > 0
-                  ? t("A cópia fica ao lado do arquivo, com a data no nome. O arquivo atual não muda.")
+                  ? t(
+                      "A cópia fica ao lado do arquivo, ou na pasta que você escolher, com a data no nome. O arquivo atual não muda.",
+                    )
                   : null}
         </p>
       </div>
