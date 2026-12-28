@@ -306,6 +306,8 @@ fn varrer(
             entradas => entradas.map_err(com_nome)?,
         };
         for entrada in entradas {
+            // Também aqui: uma pasta enorme num disco lento demora, mas anda.
+            andou.fetch_add(1, Ordering::Relaxed);
             let entrada = match entrada {
                 Err(_) if duvida == Duvida::Pular => continue,
                 entrada => entrada.map_err(com_nome)?,
@@ -363,7 +365,7 @@ fn varrer(
     Ok(links)
 }
 
-/// Uma varredura de `raiz`, que soma em `andou` a cada pasta lida. Erro = parou de
+/// Uma varredura de `raiz`, que soma em `andou` a cada pasta e item lidos. Erro = parou de
 /// andar.
 pub(super) async fn enquanto_anda<T: Send + 'static>(
     raiz: &str,
@@ -508,7 +510,7 @@ pub(super) async fn tirar_dos_dois_sentidos(
 
 /// Conta na atividade, só quando muda, que links têm na nuvem algo com o mesmo
 /// nome. Uma falha aqui não impede a rodada: o aviso fica para a próxima.
-async fn avisar_dos_dois_lados(state: &AppState, profile: &Profile, links: &[String]) {
+pub(super) async fn avisar_dos_dois_lados(state: &AppState, profile: &Profile, links: &[String]) {
     let links = &links[..links.len().min(LINKS_A_CONFERIR)];
     let memoria = super::memoria::ler(&state.dir, &profile.id);
     let agora = now_ms();
@@ -783,6 +785,20 @@ mod tests {
             assert_eq!(links.avisar, avisar, "{regras:?}");
         }
         let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    /// Uma pasta só, com muitos arquivos num disco lento, não pode parecer parada.
+    #[test]
+    fn varredura_anda_a_cada_arquivo() {
+        let raiz = std::env::temp_dir().join(format!("brisasync-anda-{}", std::process::id()));
+        std::fs::create_dir_all(&raiz).unwrap();
+        for i in 0..300 {
+            std::fs::write(raiz.join(i.to_string()), b"").unwrap();
+        }
+        let andou = AtomicU64::new(0);
+        varrer(&raiz, &Filtro::novo(&[]), Duvida::Pular, &andou).unwrap();
+        let _ = std::fs::remove_dir_all(&raiz);
+        assert!(andou.load(Ordering::Relaxed) >= 300, "{andou:?}");
     }
 
     #[cfg(unix)]

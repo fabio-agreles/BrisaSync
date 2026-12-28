@@ -226,7 +226,7 @@ struct ADevolver {
     ocupados: Vec<String>,
 }
 
-/// Os arquivos em `raiz`, em caminhos relativos. `andou` = soma um a cada pasta lida.
+/// Os arquivos em `raiz`, em caminhos relativos. `andou` = soma um a cada pasta e item lidos.
 fn arquivos_em(raiz: &Path, andou: &AtomicU64) -> std::io::Result<Vec<PathBuf>> {
     let mut arquivos = Vec::new();
     let mut fila = vec![PathBuf::new()];
@@ -239,6 +239,7 @@ fn arquivos_em(raiz: &Path, andou: &AtomicU64) -> std::io::Result<Vec<PathBuf>> 
             entradas => entradas?,
         };
         for entrada in entradas {
+            andou.fetch_add(1, Ordering::Relaxed);
             let entrada = entrada?;
             let caminho = relativo.join(entrada.file_name());
             if entrada.file_type()?.is_dir() {

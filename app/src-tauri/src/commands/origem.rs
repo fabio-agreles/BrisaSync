@@ -34,6 +34,7 @@ fn varrer(raiz: &Path, filtro: &Filtro, andou: &AtomicU64) -> Vec<String> {
             }
         };
         for entrada in entradas.flatten() {
+            andou.fetch_add(1, Ordering::Relaxed);
             if !entrada.file_type().is_ok_and(|tipo| tipo.is_dir()) {
                 continue;
             }
