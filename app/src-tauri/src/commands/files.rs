@@ -1528,7 +1528,7 @@ pub(super) async fn rodar_depois_de_resolver(state: &AppState, id: &str) -> AppR
 
 /// O trabalho de `resolve_conflict` no disco e na nuvem, com a pasta já
 /// reservada (sem rodada dela começando no meio).
-async fn resolver_com_a_pasta_reservada(
+pub(super) async fn resolver_com_a_pasta_reservada(
     state: &AppState,
     action: &str,
     base_name: &str,

@@ -2669,11 +2669,11 @@ async fn destino_cheio_faz_a_pasta_esperar() {
 
 /// Gerador simples e repetível.
 #[cfg(unix)]
-struct Sorte(u64);
+pub(super) struct Sorte(pub(super) u64);
 
 #[cfg(unix)]
 impl Sorte {
-    fn ate(&mut self, n: usize) -> usize {
+    pub(super) fn ate(&mut self, n: usize) -> usize {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;

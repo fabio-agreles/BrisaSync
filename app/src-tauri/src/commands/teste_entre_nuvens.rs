@@ -71,12 +71,35 @@ impl Drop for Cena {
     }
 }
 
-fn conta_do_tipo(nome: &str, tipo: &str, url: &str) -> String {
+pub(super) fn conta_do_tipo(nome: &str, tipo: &str, url: &str) -> String {
     let conta = conta_de_teste(nome, Path::new("/nao-usada"));
     let prefixo = format!("RCLONE_CONFIG_{}", conta.to_uppercase());
     std::env::set_var(format!("{prefixo}_TYPE"), tipo);
     std::env::set_var(format!("{prefixo}_URL"), url);
     conta
+}
+
+/// `rclone serve webdav` de `dir`, só neste computador: o processo e a porta.
+pub(super) async fn servir_webdav(dir: &Path, cache: &str) -> (std::process::Child, u16) {
+    let porta = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let processo = std::process::Command::new(Rclone::find_binary().unwrap())
+        .args(["serve", "webdav", "--dir-cache-time", cache, "--addr"])
+        .arg(format!("127.0.0.1:{porta}"))
+        .arg(dir)
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    for _ in 0..100 {
+        if std::net::TcpStream::connect(("127.0.0.1", porta)).is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    (processo, porta)
 }
 
 impl Cena {
@@ -103,26 +126,8 @@ impl Cena {
                 conta_de_teste(&format!("{nome}b"), Path::new(&remoto))
             }
             Destino::WebDav => {
-                let porta = std::net::TcpListener::bind("127.0.0.1:0")
-                    .unwrap()
-                    .local_addr()
-                    .unwrap()
-                    .port();
-                servidor = Some(
-                    std::process::Command::new(Rclone::find_binary().unwrap())
-                        .args(["serve", "webdav", "--dir-cache-time", "1s", "--addr"])
-                        .arg(format!("127.0.0.1:{porta}"))
-                        .arg(&b)
-                        .stderr(std::process::Stdio::null())
-                        .spawn()
-                        .unwrap(),
-                );
-                for _ in 0..100 {
-                    if std::net::TcpStream::connect(("127.0.0.1", porta)).is_ok() {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                }
+                let (processo, porta) = servir_webdav(&b, "1s").await;
+                servidor = Some(processo);
                 let url = format!("http://127.0.0.1:{porta}");
                 endereco = Some(url.clone());
                 conta_do_tipo(&format!("{nome}b"), "webdav", &url)

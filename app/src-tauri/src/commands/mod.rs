@@ -443,6 +443,9 @@ mod teste_portabilidade;
 #[cfg(test)]
 mod teste_previa;
 
+#[cfg(all(test, target_os = "linux"))]
+mod teste_resistencia;
+
 #[cfg(test)]
 mod teste_subpastas;
 
