@@ -900,3 +900,57 @@ async fn versao_vai_para_onde_a_pessoa_escolher() {
         .is_err());
     p.encerrar().await;
 }
+
+/// Esvaziar a lixeira na nuvem durante o download de uma versão não leva a versão: a
+/// pasta dela fica para depois. Também se o destino é a própria pasta.
+#[tokio::test]
+async fn esvaziar_na_nuvem_nao_leva_a_versao_em_download() {
+    let Some(p) = PastaDaFila::preparar("esvaziadown", 2).await else {
+        return;
+    };
+    let grande = "v".repeat(6 * 1024 * 1024);
+    escrever(&p.nuvem, "a.txt", &grande);
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    escrever(&p.local, "a.txt", "trocada");
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    let versao = na_nuvem(&p.state, "p", "a.txt").await.remove(0);
+    let conta = p.state.profiles.lock().await[0].account.clone();
+    let fora = p.raiz.join("escolhida");
+    fs::create_dir_all(&fora).unwrap();
+    let banda = |taxa: &'static str| {
+        p.state.rclone.call(
+            "core/bwlimit",
+            serde_json::json!({ "rate": taxa }),
+            Duration::from_secs(5),
+        )
+    };
+    for destino in [&fora, &p.local] {
+        let antes = fs::read_dir(destino).unwrap().count();
+        banda("2M").await.unwrap();
+        let pasta = destino.to_string_lossy().into_owned();
+        let esvaziar = async {
+            for _ in 0..2000 {
+                if fs::read_dir(destino).unwrap().count() != antes {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            super::files::esvaziar_lixeira_da_nuvem(&p.state, &conta, "alias").await
+        };
+        let (criado, esvaziada) = tokio::join!(
+            versoes::restaurar_em(&p.state, &versao.id, &pasta),
+            esvaziar
+        );
+        assert!(esvaziada.unwrap().adiado, "{pasta}");
+        let criado = fs::read_to_string(criado.unwrap()).unwrap();
+        assert!(criado == grande, "{pasta}");
+        assert_eq!(na_nuvem(&p.state, "p", "a.txt").await.len(), 1);
+        assert!(p.state.pastas_rodando().await.is_empty(), "ficou reservada");
+    }
+    // Sem download em curso, sai.
+    banda("off").await.unwrap();
+    let esvaziada = super::files::esvaziar_lixeira_da_nuvem(&p.state, &conta, "alias").await;
+    assert!(!esvaziada.unwrap().adiado);
+    assert!(na_nuvem(&p.state, "p", "a.txt").await.is_empty());
+    p.encerrar().await;
+}

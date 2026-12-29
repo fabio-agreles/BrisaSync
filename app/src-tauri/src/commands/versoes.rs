@@ -428,8 +428,14 @@ async fn baixar_da_nuvem(state: &AppState, item: &str, destino: PathBuf) -> AppR
         .ok_or_else(erro_sem_a_versao)?
         .account;
     let _transferencia = Transferencia::comecar(state).await?;
-    // O Esvaziar da lixeira na nuvem não leva o que está sendo baixado.
-    let _envio = state.lixeira_nuvem.comecar_envio(&conta)?;
+    let cobertas = perfis_que_cobrem_local(&state.profiles.lock().await, &destino);
+    // Com a pasta de origem reservada, o Esvaziar da lixeira na nuvem deixa a dela para
+    // depois. A escolhida pode estar dentro da mesma: uma reserva só, da união.
+    let mut reservadas = cobertas.clone();
+    if !reservadas.iter().any(|coberta| coberta == id) {
+        reservadas.push(id.to_string());
+    }
+    let _reserva = Reserva::tomar(state, reservadas).await?;
     state.rclone.ensure().await?;
     let origem = format!("{LIXEIRA_DA_NUVEM}/{item}");
     if tipo_na_nuvem(state, &remote_fs(&conta, ""), &origem).await? != Some(false) {
@@ -439,7 +445,7 @@ async fn baixar_da_nuvem(state: &AppState, item: &str, destino: PathBuf) -> AppR
     for _ in 0..5 {
         let (pasta, nome) = (destino.clone(), nome.clone());
         let alvo = em_segundo_plano(move || unique_path(&pasta, &nome)).await?;
-        match baixar_para(state, &conta, separar(&origem), &destino, &alvo).await {
+        match baixar_para(state, &conta, separar(&origem), &destino, &alvo, &cobertas).await {
             Ok(()) => return Ok(alvo),
             Err(erro) if erro.code.as_deref() == Some("destino_apareceu") => {}
             Err(erro) => return Err(erro),

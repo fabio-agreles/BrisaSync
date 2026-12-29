@@ -1138,23 +1138,28 @@ pub(super) async fn baixar(
         )));
     }
 
-    baixar_para(state, account, (&parent, &name), &target_dir, &target).await?;
+    // Baixar para dentro de uma pasta sincronizada com o bisync dela rodando:
+    // a rodada podia ver o arquivo pela metade (e enviá-lo assim).
+    let cobertos = perfis_que_cobrem_local(&state.profiles.lock().await, &target_dir);
+    reservar_pastas(state, &cobertos).await?;
+    let origem = (parent.as_str(), name.as_str());
+    let baixado = baixar_para(state, account, origem, &target_dir, &target, &cobertos).await;
+    liberar_pastas(state, &cobertos).await;
+    baixado?;
     Ok((name, target))
 }
 
 /// Baixa o arquivo `nome` de `pasta_na_nuvem` para `target`, em `target_dir`, sem
-/// substituir nada. Chame com uma `Transferencia` em curso.
+/// substituir nada. Chame com uma `Transferencia` em curso e com as pastas que cobrem
+/// `target_dir` reservadas, que são `cobertos`.
 pub(super) async fn baixar_para(
     state: &AppState,
     account: &str,
     (pasta_na_nuvem, nome): (&str, &str),
     target_dir: &Path,
     target: &Path,
+    cobertos: &[String],
 ) -> AppResult<()> {
-    // Baixar para dentro de uma pasta sincronizada com o bisync dela rodando:
-    // a rodada podia ver o arquivo pela metade (e enviá-lo assim).
-    let cobertos = perfis_que_cobrem_local(&state.profiles.lock().await, target_dir);
-    reservar_pastas(state, &cobertos).await?;
     let resultado: AppResult<()> = async {
         state.rclone.ensure().await?;
         // Baixa para um nome temporário nosso e só no fim põe no lugar sem
@@ -1185,9 +1190,8 @@ pub(super) async fn baixar_para(
     .await;
     if resultado.is_ok() {
         // Como em `restaurar_item`.
-        super::listas::esquecer_caminho(state, &cobertos, target).await;
+        super::listas::esquecer_caminho(state, cobertos, target).await;
     }
-    liberar_pastas(state, &cobertos).await;
     resultado
 }
 
