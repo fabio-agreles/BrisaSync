@@ -2130,7 +2130,9 @@ async fn start_profile_inner(
         SemLinks::Regras(filters) if !so_links => filters,
         SemLinks::Regras(_) | SemLinks::Refazer => return Ok(None),
         SemLinks::Nada => {
-            terminar_sem_nada(state, id, filtros).await?;
+            if !terminar_sem_nada(state, &profile, filtros).await? {
+                return Ok(None);
+            }
             return Ok(Some(snapshot(state).await));
         }
     };
@@ -2244,18 +2246,29 @@ async fn start_profile_inner(
 
 /// Não havia o que sincronizar, e o rclone nem foi chamado: a pasta fica em dia. As
 /// listas que houver são de antes, e a próxima rodada com algo a levar junta os dois
-/// lados.
-async fn terminar_sem_nada(state: &AppState, id: &str, filtros: String) -> AppResult<()> {
-    let (dados, pasta) = (state.dir.clone(), id.to_string());
+/// lados. `false` = a pasta foi editada desde `antes`, e nada nela mudou.
+pub(super) async fn terminar_sem_nada(
+    state: &AppState,
+    antes: &Profile,
+    filtros: String,
+) -> AppResult<bool> {
+    let (dados, id) = (state.dir.clone(), antes.id.clone());
     fora_do_executor(move || {
-        super::memoria::mudar(&dados, &pasta, |memoria| {
+        super::memoria::mudar(&dados, &id, |memoria| {
             memoria.ressincronizar_ao_voltar = true;
         });
     })
     .await?;
+    let mut valeu = false;
     state
         .editar_perfis(|perfis| {
-            if let Some(profile) = perfis.iter_mut().find(|profile| profile.id == id) {
+            let igual = |agora: &&mut Profile| {
+                agora.id == antes.id
+                    && mesma_configuracao(antes, agora)
+                    && agora.resync_needed == antes.resync_needed
+            };
+            if let Some(profile) = perfis.iter_mut().find(igual) {
+                valeu = true;
                 profile.last_sync = Some(now_ms());
                 profile.last_error = None;
                 profile.last_error_code = None;
@@ -2265,7 +2278,8 @@ async fn terminar_sem_nada(state: &AppState, id: &str, filtros: String) -> AppRe
             }
             Ok(())
         })
-        .await
+        .await?;
+    Ok(valeu)
 }
 
 /// A pasta existe, está ativa e o app não está pausado.

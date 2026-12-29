@@ -295,3 +295,33 @@ async fn previa_nao_gasta_a_marca_das_listas_velhas() {
     assert_eq!(ler(&p.local, "a0.txt"), "x");
     p.encerrar().await;
 }
+
+/// A pessoa editou a pasta enquanto a rodada decidia que não havia nada: a edição fica.
+#[tokio::test]
+async fn terminar_sem_nada_nao_desfaz_uma_edicao() {
+    let Some(p) = so_com_link("linkedicao").await else {
+        return;
+    };
+    let antes = p.state.profiles.lock().await[0].clone();
+    let editada = {
+        let pasta = &mut p.state.profiles.lock().await[0];
+        pasta.remote_path = "outra".into();
+        pasta.resync_needed = true;
+        pasta.last_sync = None;
+        pasta.clone()
+    };
+    let feito = super::sincronia::terminar_sem_nada(&p.state, &antes, String::new()).await;
+    assert!(!feito.unwrap());
+    let agora = p.state.profiles.lock().await[0].clone();
+    assert_eq!((agora.last_sync, agora.resync_needed), (None, true));
+    assert_eq!(agora.filters_applied, editada.filters_applied);
+    // Só marcada para ressincronizar, na mesma pasta: também fica.
+    let marcada = crate::models::Profile {
+        resync_needed: true,
+        ..antes.clone()
+    };
+    p.state.profiles.lock().await[0] = marcada;
+    let feito = super::sincronia::terminar_sem_nada(&p.state, &antes, String::new()).await;
+    assert!(!feito.unwrap() && p.state.profiles.lock().await[0].resync_needed);
+    p.encerrar().await;
+}
