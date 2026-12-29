@@ -183,3 +183,72 @@ async fn conferencia_dos_links_que_falha_nao_se_repete_a_cada_rodada() {
     assert_eq!(avisos(&p, "Links fora da sincronização").await, 1);
     p.encerrar().await;
 }
+
+/// Sem arquivo comum de nenhum lado, só um link e, talvez, a pasta igual na nuvem: não
+/// há o que sincronizar. Gravar listas vazias faria a rodada seguinte falhar e pedir
+/// uma ressincronização sem fim.
+#[tokio::test]
+async fn pasta_em_que_tudo_virou_link_fica_em_dia() {
+    let conta = conta_com_nome_proprio;
+    for na_nuvem in [true, false] {
+        let Some(p) = PastaDaFila::preparar_na_conta("tudolink", 3, conta).await else {
+            return;
+        };
+        p.state.settings.lock().await.max_exclusoes = 0;
+        for i in 0..5 {
+            escrever(&p.local, &format!("fotos/{i}.jpg"), "x");
+        }
+        assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+        for i in 0..3 {
+            for lado in [&p.local, &p.nuvem] {
+                fs::remove_file(lado.join(format!("a{i}.txt"))).unwrap();
+            }
+        }
+        assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+        let fora = p.raiz.join("fora");
+        fs::rename(p.local.join("fotos"), &fora).unwrap();
+        symlink(&fora, p.local.join("fotos")).unwrap();
+        if !na_nuvem {
+            fs::remove_dir_all(p.nuvem.join("fotos")).unwrap();
+        }
+        let ressincronizacoes = avisos(&p, "Ressincronização iniciada").await;
+        let guardados = if na_nuvem { 5 } else { 0 };
+        for vez in 0..3 {
+            let previa = super::previa::prever(&p.state, "p").await.unwrap();
+            assert_eq!(
+                (previa.enviar.quantos, previa.apagar_na_nuvem.quantos),
+                (0, 0)
+            );
+            assert_eq!((previa.barrada, previa.ressincroniza), (None, false));
+            super::start_profile_with(&p.state, "p", false, false, true)
+                .await
+                .unwrap_or_else(|e| panic!("{vez}: {e}"));
+            assert!(p.state.pending_jobs().await.is_empty(), "chamou o bisync");
+            let pasta = p.state.profiles.lock().await[0].clone();
+            assert_eq!((pasta.last_error, pasta.resync_needed), (None, false));
+            assert_eq!((walk(&fora).len(), p.na_nuvem()), (5, guardados));
+        }
+        let titulo = "Links fora da sincronização";
+        assert_eq!(avisos(&p, titulo).await, usize::from(na_nuvem));
+
+        // Chegou um arquivo comum: volta a sincronizar sozinha, sem apagar nada.
+        assert_eq!(
+            avisos(&p, "Ressincronização iniciada").await,
+            ressincronizacoes
+        );
+        // Com a nuvem vazia de tudo, a trava de lado vazio continua valendo: chega por lá.
+        let lado = if na_nuvem { &p.local } else { &p.nuvem };
+        escrever(lado, "novo.txt", "novo");
+        for _ in 0..2 {
+            assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+            assert_eq!(ler(&p.nuvem, "novo.txt"), "novo");
+            assert_eq!(ler(&p.local, "novo.txt"), "novo");
+            assert_eq!((walk(&fora).len(), p.na_nuvem()), (5, guardados + 1));
+        }
+        fs::remove_file(p.local.join("novo.txt")).unwrap();
+        escrever(&p.local, "outro.txt", "outro");
+        assert_eq!(rodada_do_app(&p.state, "p", true).await, "");
+        assert!(!p.nuvem.join("novo.txt").exists(), "a exclusão valeu");
+        p.encerrar().await;
+    }
+}

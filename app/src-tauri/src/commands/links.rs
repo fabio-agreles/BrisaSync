@@ -17,7 +17,8 @@
 //! Um link criado depois da varredura, com a rodada em curso, não é visto.
 
 use super::sincronia::{
-    enquanto_o_pedido_vale, erro_pasta_local_sem_resposta, fora_do_executor, Pedido,
+    contar_itens_remotos, enquanto_o_pedido_vale, erro_pasta_local_sem_resposta, escapar_glob,
+    fora_do_executor, Pedido,
 };
 use crate::{
     error::{AppError, AppResult},
@@ -276,6 +277,9 @@ pub(super) struct Links {
     pub todos: Vec<String>,
     /// Os que a pessoa precisa saber que ficaram de fora.
     pub avisar: Vec<String>,
+    /// Há algum arquivo comum que as regras deixam passar, ou algo que não se deixou
+    /// ler e pode esconder um.
+    pub tem_arquivo: bool,
 }
 
 /// O que fazer com uma pasta que não se deixa ler, que pode esconder um link, e com
@@ -302,14 +306,20 @@ fn varrer(
             std::io::Error::new(erro.kind(), format!("{}: {erro}", pasta.display()))
         };
         let entradas = match std::fs::read_dir(&pasta) {
-            Err(_) if duvida == Duvida::Pular => continue,
+            Err(_) if duvida == Duvida::Pular => {
+                links.tem_arquivo = true;
+                continue;
+            }
             entradas => entradas.map_err(com_nome)?,
         };
         for entrada in entradas {
             // Também aqui: uma pasta enorme num disco lento demora, mas anda.
             andou.fetch_add(1, Ordering::Relaxed);
             let entrada = match entrada {
-                Err(_) if duvida == Duvida::Pular => continue,
+                Err(_) if duvida == Duvida::Pular => {
+                    links.tem_arquivo = true;
+                    continue;
+                }
                 entrada => entrada.map_err(com_nome)?,
             };
             let texto = texto && entrada.file_name().to_str().is_some();
@@ -320,7 +330,10 @@ fn varrer(
                 format!("{relativo}/{nome}")
             };
             let tipo = match entrada.file_type() {
-                Err(_) if duvida == Duvida::Pular => continue,
+                Err(_) if duvida == Duvida::Pular => {
+                    links.tem_arquivo = true;
+                    continue;
+                }
                 tipo => tipo.map_err(com_nome)?,
             };
             // Inclui as junções do Windows (ver `files::e_link`).
@@ -354,8 +367,12 @@ fn varrer(
                     }
                     links.todos.push(caminho);
                 }
-            } else if tipo.is_dir() && !(texto && filtro.exclui_pasta(&caminho)) {
-                fila.push((entrada.path(), caminho, texto));
+            } else if tipo.is_dir() {
+                if !(texto && filtro.exclui_pasta(&caminho)) {
+                    fila.push((entrada.path(), caminho, texto));
+                }
+            } else {
+                links.tem_arquivo |= !(texto && filtro.exclui(&caminho, false));
             }
         }
         andou.fetch_add(1, Ordering::Relaxed);
@@ -490,24 +507,82 @@ const CONFERIR_DE_NOVO: u64 = 24 * 60 * 60 * 1000;
 /// E depois disto, se ela não respondeu: a cada rodada, seguraria a fila.
 const TENTAR_DE_NOVO: u64 = 60 * 60 * 1000;
 
-/// As regras da rodada de dois sentidos com os links do computador de fora, já
-/// fora também das listas. `None` = refaça o preparo (ver `listas::esquecer_o_que_fica_de_fora`).
-/// Sem links, são as mesmas `filters`. Só com a vez e depois de `retomar_listas`.
+/// O que a varredura dos links decide de uma rodada de dois sentidos.
+pub(super) enum SemLinks {
+    /// As regras com os links do computador de fora, já fora também das listas. Sem
+    /// links, são as da pasta.
+    Regras(Vec<String>),
+    /// Refaça o preparo (ver `listas::esquecer_o_que_fica_de_fora`).
+    Refazer,
+    /// Ver `nada_a_sincronizar`.
+    Nada,
+}
+
+/// No computador só há links, e na nuvem nada além do que está debaixo deles? O rclone
+/// gravaria listas vazias, que ele mesmo recusa na rodada seguinte. Na dúvida, não.
+async fn nada_a_sincronizar(
+    state: &AppState,
+    profile: &Profile,
+    filters: &[String],
+    links: &Links,
+) -> bool {
+    if links.todos.is_empty() || links.tem_arquivo {
+        return false;
+    }
+    let da_pasta = filters.iter().cloned();
+    let dos_links = links.todos.iter().map(|link| escapar_glob(link));
+    let regras: Vec<String> = dos_links
+        .flat_map(|link| [format!("- /{link}"), format!("- /{link}/**")])
+        .chain(da_pasta)
+        .collect();
+    let (conta, caminho) = (&profile.account, &profile.remote_path);
+    let filtro = Filtro::novo(&regras);
+    let itens = contar_itens_remotos(state, 1, conta, caminho, &filtro);
+    itens.await.is_ok_and(|itens| itens == 0)
+}
+
+/// `nada_a_sincronizar`, para uma pasta que parece ter esvaziado de um lado.
+pub(super) async fn so_ha_links(state: &AppState, profile: &Profile, filters: &[String]) -> bool {
+    match procurar_nos_dois_sentidos(&profile.local_path, filters).await {
+        Ok(links) => nada_a_sincronizar(state, profile, filters, &links).await,
+        Err(_) => false,
+    }
+}
+
+/// Tira da rodada de dois sentidos os links do computador. Só com a vez e depois de
+/// `retomar_listas`.
 pub(super) async fn tirar_dos_dois_sentidos(
     state: &AppState,
     profile: &Profile,
     filters: &[String],
     resync: bool,
     pedido: Pedido,
-) -> AppResult<Option<Vec<String>>> {
-    // Só a varredura se deixa largar no meio: o resto usa as travas do estado.
+) -> AppResult<SemLinks> {
+    // Só a varredura e a consulta à nuvem se deixam largar no meio: o resto usa as
+    // travas do estado.
     let varredura = procurar_nos_dois_sentidos(&profile.local_path, filters);
     let links = enquanto_o_pedido_vale(state, &profile.id, pedido, varredura).await??;
+    let nada = nada_a_sincronizar(state, profile, filters, &links);
+    if enquanto_o_pedido_vale(state, &profile.id, pedido, nada).await? {
+        avisar_dos_dois_lados(state, profile, &links.avisar).await;
+        return Ok(SemLinks::Nada);
+    }
+    if super::memoria::ler(&state.dir, &profile.id).ressincronizar_ao_voltar {
+        if !resync {
+            super::listas::marcar_para_ressincronizar(state, &profile.id, false).await?;
+        }
+        super::memoria::mudar(&state.dir, &profile.id, |memoria| {
+            memoria.ressincronizar_ao_voltar = false;
+        });
+        if !resync {
+            return Ok(SemLinks::Refazer);
+        }
+    }
     if !resync && !super::listas::esquecer_o_que_fica_de_fora(state, profile, &links.todos).await? {
-        return Ok(None);
+        return Ok(SemLinks::Refazer);
     }
     avisar_dos_dois_lados(state, profile, &links.avisar).await;
-    Ok(Some(com_exclusoes(&links.todos, filters)))
+    Ok(SemLinks::Regras(com_exclusoes(&links.todos, filters)))
 }
 
 /// Conta na atividade, só quando muda, que links têm na nuvem algo com o mesmo

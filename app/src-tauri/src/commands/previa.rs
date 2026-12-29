@@ -8,6 +8,7 @@
 //! `last_sync` nem atividade. A exceção é a pasta com uma rodada interrompida: as
 //! listas voltam antes ao que eram, como a rodada seguinte faria (`listas.rs`).
 
+use super::links::SemLinks;
 use super::sincronia::*;
 use crate::{
     error::{AppError, AppResult},
@@ -600,10 +601,19 @@ async fn simular(
             pedido,
         );
         match tirar.await? {
-            Some(filters) => filters,
-            None => return Ok(None),
+            SemLinks::Regras(filters) => filters,
+            SemLinks::Refazer => return Ok(None),
+            SemLinks::Nada => {
+                return Ok(Some(Previa {
+                    feita_em: now_ms(),
+                    ..Previa::default()
+                }))
+            }
         }
     };
+    if preparada.so_links {
+        return Ok(None);
+    }
     let lados = Lados::montar(state, preparada)?;
     let (_, conflict_resolve) = opcoes_da_rodada(state).await;
     let params = parametros(

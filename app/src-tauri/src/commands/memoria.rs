@@ -19,6 +19,9 @@ pub(super) struct Memoria {
     /// Dois sentidos: os links da última conferência com a nuvem, e quando ela foi.
     pub links_conferidos: Vec<String>,
     pub links_conferidos_em: u64,
+    /// Dois sentidos: a última rodada não teve o que sincronizar (ver
+    /// `links::nada_a_sincronizar`), e as listas não servem para a próxima que tiver.
+    pub ressincronizar_ao_voltar: bool,
     /// Arquivos que falharam e estão em espera (ver `espera`).
     pub falhas: BTreeMap<String, Falha>,
     /// A pasta inteira em espera.

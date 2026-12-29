@@ -1034,7 +1034,7 @@ async fn tirar_travas_mortas(
 /// `false` = a pasta já estava marcada (ou não existe mais). Com
 /// `espera_o_usuario`, nenhuma rodada automática a ressincroniza: isso traria de
 /// volta o que ele apagou.
-async fn marcar_para_ressincronizar(
+pub(super) async fn marcar_para_ressincronizar(
     state: &AppState,
     id: &str,
     espera_o_usuario: bool,

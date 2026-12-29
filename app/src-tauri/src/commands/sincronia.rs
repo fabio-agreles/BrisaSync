@@ -1,6 +1,7 @@
 //! Rodadas de sincronização: travas de segurança, parâmetros do bisync,
 //! início, pausa e parada.
 
+use super::links::SemLinks;
 use super::*;
 use crate::condicoes::FORA_DAS_CONDICOES;
 use crate::filtro::Filtro;
@@ -1389,6 +1390,9 @@ pub(super) struct Preparada {
     pub filters: Vec<String>,
     /// Itens na nuvem e no computador, se a rodada os conferiu.
     lados: Option<(usize, usize)>,
+    /// Um lado parecia ter esvaziado, mas só há links (`links::so_ha_links`). Se na vez
+    /// já houver o que sincronizar, os lados têm de ser conferidos de novo.
+    pub so_links: bool,
     /// Relógio do sistema, e não `Instant`: este pode não andar com o
     /// computador suspenso.
     pronta_em: u64,
@@ -1811,6 +1815,7 @@ async fn preparar_com_o_motor(
     let regras = state.settings.lock().await.ignore_rules.clone();
     let filters = regras_de_filtro_com(state, profile, &regras).await?;
     let (resync, filters) = tipo_e_filtros_da_rodada(profile, pedido, filters)?;
+    let mut so_links = false;
     let lados = if !deve_conferir_lados(pedido.force_resync, resync, profile.last_sync.is_some()) {
         None
     } else if faltam.nuvem {
@@ -1818,7 +1823,16 @@ async fn preparar_com_o_motor(
         barrar_lado_vazio(resync, true, false)?;
         None
     } else {
-        Some(conferir_lados(state, profile, resync, &filters).await?)
+        match conferir_lados(state, profile, resync, &filters).await {
+            Ok(lados) => Some(lados),
+            Err(erro) => {
+                so_links = super::links::so_ha_links(state, profile, &filters).await;
+                if !so_links {
+                    return Err(erro);
+                }
+                None
+            }
+        }
     };
     Ok(Preparada {
         profile: profile.clone(),
@@ -1828,6 +1842,7 @@ async fn preparar_com_o_motor(
         resync,
         filters,
         lados,
+        so_links,
         pronta_em: now_ms(),
         geracao,
     })
@@ -2091,6 +2106,7 @@ async fn start_profile_inner(
         resync,
         filters,
         lados,
+        so_links,
         ..
     } = preparada;
     let filtros = texto_das_regras(&filters);
@@ -2110,8 +2126,13 @@ async fn start_profile_inner(
     // menos não pede ressincronização.
     let sem_links =
         super::links::tirar_dos_dois_sentidos(state, &profile, &filters, resync, pedido).await?;
-    let Some(filters) = sem_links else {
-        return Ok(None);
+    let filters = match sem_links {
+        SemLinks::Regras(filters) if !so_links => filters,
+        SemLinks::Regras(_) | SemLinks::Refazer => return Ok(None),
+        SemLinks::Nada => {
+            terminar_sem_nada(state, id, filtros).await?;
+            return Ok(Some(snapshot(state).await));
+        }
     };
 
     // Uma pasta por rodada, que o rclone só cria se houver o que guardar.
@@ -2219,6 +2240,32 @@ async fn start_profile_inner(
     }
 
     Ok(Some(snapshot(state).await))
+}
+
+/// Não havia o que sincronizar, e o rclone nem foi chamado: a pasta fica em dia. As
+/// listas que houver são de antes, e a próxima rodada com algo a levar junta os dois
+/// lados.
+async fn terminar_sem_nada(state: &AppState, id: &str, filtros: String) -> AppResult<()> {
+    let (dados, pasta) = (state.dir.clone(), id.to_string());
+    fora_do_executor(move || {
+        super::memoria::mudar(&dados, &pasta, |memoria| {
+            memoria.ressincronizar_ao_voltar = true;
+        });
+    })
+    .await?;
+    state
+        .editar_perfis(|perfis| {
+            if let Some(profile) = perfis.iter_mut().find(|profile| profile.id == id) {
+                profile.last_sync = Some(now_ms());
+                profile.last_error = None;
+                profile.last_error_code = None;
+                profile.resync_needed = false;
+                profile.deletes_blocked = false;
+                profile.filters_applied = Some(filtros);
+            }
+            Ok(())
+        })
+        .await
 }
 
 /// A pasta existe, está ativa e o app não está pausado.
@@ -5288,6 +5335,7 @@ mod tests {
             regras: regras.clone(),
             resync: false,
             filters: vec![],
+            so_links: false,
             lados: Some((1, 1)),
             pronta_em: 0,
             geracao: 1,
