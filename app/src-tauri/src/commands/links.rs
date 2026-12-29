@@ -568,12 +568,14 @@ pub(super) async fn tirar_dos_dois_sentidos(
         return Ok(SemLinks::Nada);
     }
     if super::memoria::ler(&state.dir, &profile.id).ressincronizar_ao_voltar {
-        if !resync {
-            super::listas::marcar_para_ressincronizar(state, &profile.id, false).await?;
+        // Na pasta antes de sair da memória: esta pode ressincronizar só porque as
+        // regras mudaram. A prévia não roda nada, e deixa a marca.
+        super::listas::marcar_para_ressincronizar(state, &profile.id, false).await?;
+        if !pedido.previa {
+            super::memoria::mudar(&state.dir, &profile.id, |memoria| {
+                memoria.ressincronizar_ao_voltar = false;
+            });
         }
-        super::memoria::mudar(&state.dir, &profile.id, |memoria| {
-            memoria.ressincronizar_ao_voltar = false;
-        });
         if !resync {
             return Ok(SemLinks::Refazer);
         }

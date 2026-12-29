@@ -252,3 +252,46 @@ async fn pasta_em_que_tudo_virou_link_fica_em_dia() {
         p.encerrar().await;
     }
 }
+
+/// Pasta sincronizada que ficou só com um link, e já rodou assim.
+async fn so_com_link(nome: &str) -> Option<PastaDaFila> {
+    let p = PastaDaFila::preparar_na_conta(nome, 3, conta_com_nome_proprio).await?;
+    p.state.settings.lock().await.max_exclusoes = 0;
+    escrever(&p.raiz.join("fora"), "f.txt", "x");
+    for i in 0..3 {
+        for lado in [&p.local, &p.nuvem] {
+            fs::remove_file(lado.join(format!("a{i}.txt"))).unwrap();
+        }
+    }
+    symlink(p.raiz.join("fora"), p.local.join("atalho")).unwrap();
+    super::start_profile(&p.state, "p", false).await.unwrap();
+    assert!(p.state.pending_jobs().await.is_empty());
+    Some(p)
+}
+
+/// Olhar a prévia não gasta a lembrança de que as listas são velhas, nem quando ela
+/// ressincroniza por outro motivo.
+#[tokio::test]
+async fn previa_nao_gasta_a_marca_das_listas_velhas() {
+    let Some(p) = so_com_link("linkmarca").await else {
+        return;
+    };
+    let marca = || super::memoria::ler(&p.state.dir, "p").ressincronizar_ao_voltar;
+    assert!(marca());
+    // A pessoa trouxe os arquivos de volta de um lado só.
+    for i in 0..3 {
+        escrever(&p.nuvem, &format!("a{i}.txt"), "x");
+    }
+    p.state.settings.lock().await.ignore_rules = vec!["*.iso".into()];
+    let previa = super::previa::prever(&p.state, "p").await.unwrap();
+    assert!(previa.ressincroniza);
+    assert!(marca(), "a prévia gastou a marca");
+    p.state.settings.lock().await.ignore_rules.clear();
+    let previa = super::previa::prever(&p.state, "p").await.unwrap();
+    assert_eq!((previa.baixar.quantos, previa.barrada), (3, None));
+    assert_eq!(rodada_do_app(&p.state, "p", false).await, "");
+    assert!(!marca());
+    assert_eq!(p.na_nuvem(), 3);
+    assert_eq!(ler(&p.local, "a0.txt"), "x");
+    p.encerrar().await;
+}
