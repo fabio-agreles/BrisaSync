@@ -17,7 +17,7 @@ async fn com_rodada(nome: &str) -> Option<PastaDaFila> {
     Some(p)
 }
 
-async fn sinal(state: &AppState, nome: &str) {
+pub(super) async fn sinal(state: &AppState, nome: &str) {
     let pid = state.rclone.pid().await.expect("motor vivo").to_string();
     let feito = std::process::Command::new("kill")
         .args([nome, &pid])

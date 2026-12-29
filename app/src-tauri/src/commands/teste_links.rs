@@ -325,3 +325,20 @@ async fn terminar_sem_nada_nao_desfaz_uma_edicao() {
     assert!(!feito.unwrap() && p.state.profiles.lock().await[0].resync_needed);
     p.encerrar().await;
 }
+
+/// Com a vez na mão, uma nuvem que não responde não segura as outras pastas.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn contagem_na_nuvem_que_nao_responde_desiste() {
+    let Some(p) = so_com_link("linklento").await else {
+        return;
+    };
+    let pasta = p.state.profiles.lock().await[0].clone();
+    super::teste_motor_preso::sinal(&p.state, "-STOP").await;
+    let prazo = std::time::Duration::from_secs(12);
+    let decisao = super::links::so_ha_links(&p.state, &pasta, &[]);
+    let decisao = tokio::time::timeout(prazo, decisao).await;
+    super::teste_motor_preso::sinal(&p.state, "-CONT").await;
+    assert_eq!(decisao, Ok(false), "segurou a vez");
+    p.encerrar().await;
+}

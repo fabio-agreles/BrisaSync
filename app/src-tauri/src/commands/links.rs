@@ -18,7 +18,7 @@
 
 use super::sincronia::{
     contar_itens_remotos, enquanto_o_pedido_vale, erro_pasta_local_sem_resposta, escapar_glob,
-    fora_do_executor, Pedido,
+    fora_do_executor, Pedido, PRAZO_DA_RECONFERENCIA,
 };
 use crate::{
     error::{AppError, AppResult},
@@ -538,7 +538,9 @@ async fn nada_a_sincronizar(
     let (conta, caminho) = (&profile.account, &profile.remote_path);
     let filtro = Filtro::novo(&regras);
     let itens = contar_itens_remotos(state, 1, conta, caminho, &filtro);
-    itens.await.is_ok_and(|itens| itens == 0)
+    // Com a vez na mão, as outras pastas esperam por isto. No estouro, não.
+    let itens = tokio::time::timeout(PRAZO_DA_RECONFERENCIA, itens).await;
+    itens.is_ok_and(|itens| itens.is_ok_and(|itens| itens == 0))
 }
 
 /// `nada_a_sincronizar`, para uma pasta que parece ter esvaziado de um lado.
