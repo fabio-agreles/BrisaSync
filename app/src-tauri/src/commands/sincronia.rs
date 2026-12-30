@@ -3517,9 +3517,9 @@ pub(crate) fn parametros_do_bisync(
         // nuvem sem guardar nada: só o lado do computador tinha cópia.
         "backupDir1": trash_nuvem,
         "backupDir2": trash_dir.to_string_lossy().to_string(),
-        // Sem este campo, até o 1.75 `maxDelete` valia 0 pela API RC e qualquer
-        // exclusão abortava com "too many deletes"; o 1.76.1 usa os 50% do CLI e
-        // recusa o que passa de 100.
+        // Sempre dito: sem ele, o padrão da API RC depende da versão do rclone (50% no
+        // 1.76.1; zero em anteriores, e aí qualquer exclusão aborta com "too many
+        // deletes").
         "maxDelete": crate::exclusoes::METADE,
         // Como o bisync guarda as duas versões de um arquivo que mudou dos dois
         // lados. O padrão do rclone (`--conflict-loser num`) gera

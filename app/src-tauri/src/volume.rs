@@ -13,8 +13,8 @@
 //!   `bytes`; já a renomeada num conflito, ou por `operations/movefile`, entra nos
 //!   dois (ver `medir`);
 //! - no `core/transferred`, o que foi feito dentro da nuvem ou do disco mostra em
-//!   `bytes` o tamanho do arquivo, como uma cópia de verdade (até o 1.75 mostrava
-//!   zero); a versão movida para a lixeira aparece lá sem origem nem destino;
+//!   `bytes` o tamanho do arquivo, como uma cópia de verdade; a versão
+//!   movida para a lixeira aparece lá sem origem nem destino;
 //! - versão antiga *copiada* para a lixeira, quando ela fica noutro disco (os dados
 //!   do app no C: e a pasta no D:): entra em `bytes` e `transfers` como cópia comum.
 //!   Só `renames`, maior que as movidas e copiadas no servidor, a denuncia;

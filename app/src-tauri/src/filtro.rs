@@ -174,43 +174,6 @@ pub(crate) fn recusada_pelo_rclone(regra: &str) -> bool {
     percorrer(regra.trim()).is_err()
 }
 
-/// Reescreve uma regra gravada até a 1.2.1 para continuar ignorando o mesmo. O motor
-/// daquelas versões lia `[!a]` como "`!` ou `a`" e `[^-a]` como "menos `-` e `a`"; o de
-/// agora nega a primeira e lê uma faixa na segunda. Com a `\` os dois leem igual.
-pub(crate) fn com_a_leitura_antiga(regra: &str) -> String {
-    if regra.contains("{{") {
-        return regra.to_string();
-    }
-    let p: Vec<char> = regra.chars().collect();
-    let mut nova = String::with_capacity(regra.len() + 1);
-    let (mut i, mut na_classe) = (0, false);
-    while i < p.len() {
-        nova.push(p[i]);
-        match p[i] {
-            // Numa classe a `\` não protege o `]`.
-            '\\' if !na_classe || p.get(i + 1) != Some(&']') => {
-                nova.extend(p.get(i + 1));
-                i += 1;
-            }
-            '[' if !na_classe => {
-                na_classe = true;
-                match &p[i + 1..] {
-                    ['!', ..] => nova.push('\\'),
-                    ['^', '-', depois, ..] if *depois != ']' => {
-                        nova.push_str("^\\");
-                        i += 1;
-                    }
-                    _ => {}
-                }
-            }
-            ']' => na_classe = false,
-            _ => {}
-        }
-        i += 1;
-    }
-    nova
-}
-
 /// Lê o padrão uma vez, do começo ao fim, atrás do que o rclone recusa, e diz
 /// quantas chaves ele abre uma dentro da outra. O que há numa expressão regular
 /// (`{{…}}`) não é conferido, só o par das chaves.

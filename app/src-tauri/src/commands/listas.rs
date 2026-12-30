@@ -1,8 +1,7 @@
 //! Guarda das listas do bisync durante uma rodada.
 //!
-//! Parado no meio (`job/stop`), o rclone 1.75.2 às vezes grava as listas como se
-//! tudo tivesse sido copiado (no 1.76.1 não se repetiu em 82 paradas, mas o trecho
-//! que as grava não mudou, e quem atualiza traz as de antes). A rodada seguinte lê o
+//! Parado no meio (`job/stop`), o rclone às vezes grava as listas como se tudo
+//! tivesse sido copiado (medido no 1.76.1: 10 de 56 paradas). A rodada seguinte lê o
 //! que faltou copiar como arquivo apagado e o apaga do outro lado. O sucesso
 //! informado pela tarefa não distingue os casos; por isso, antes de cada rodada as
 //! listas vigentes são copiadas para `<dados>/listas/<id da pasta>/`, e a cópia só

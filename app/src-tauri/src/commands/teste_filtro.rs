@@ -7,8 +7,12 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 
-const ARQUIVOS: [&str; 34] = [
+const ARQUIVOS: [&str; 38] = [
     "z/a",
+    "x/y",
+    "xay",
+    "xby",
+    "B",
     "z/b",
     "z/!",
     "a.txt",
@@ -75,6 +79,42 @@ async fn pelo_rclone(
     let itens = resposta["list"].as_array().cloned().unwrap_or_default();
     let nome = |item: &serde_json::Value| item["Path"].as_str().unwrap().to_string();
     Ok(itens.iter().map(nome).collect())
+}
+
+/// A 1.2.1 já trazia o motor que nega com `[!a]`: as regras gravadas por ela abrem como
+/// estão, a pasta não ressincroniza, e o app deixa de fora o mesmo que o motor.
+#[tokio::test]
+async fn classes_negadas_da_1_2_1_abrem_como_estavam() {
+    const REGRAS: [&str; 3] = ["[!a]*", "[^-a]", "x[^a]y"];
+    let raiz = pasta_temporaria("negadas121");
+    std::fs::create_dir_all(&raiz).unwrap();
+    let ler = |texto: &str| serde_json::from_str::<serde_json::Value>(texto).unwrap();
+    let mut ajustes = ler(include_str!("../../tests/fixtures/v1.2.1/settings.json"));
+    let mut pastas = ler(include_str!("../../tests/fixtures/v1.2.1/profiles.json"));
+    let aplicadas = REGRAS.map(|regra| format!("- {regra}")).join("\n");
+    ajustes["ignoreRules"] = json!(REGRAS);
+    pastas[0]["filtersApplied"] = json!(aplicadas);
+    std::fs::write(raiz.join("settings.json"), ajustes.to_string()).unwrap();
+    std::fs::write(raiz.join("profiles.json"), pastas.to_string()).unwrap();
+
+    let state = crate::state::AppState::load(raiz.clone());
+    assert_eq!(state.settings.lock().await.ignore_rules, REGRAS);
+    let pasta = state.profiles.lock().await[0].clone();
+    assert_eq!(pasta.filters_applied.as_deref(), Some(aplicadas.as_str()));
+    let regras = super::sincronia::regras_de_filtro(&state, &pasta)
+        .await
+        .unwrap();
+    assert!(!super::sincronia::precisa_ressincronizar(
+        false,
+        pasta.resync_needed,
+        pasta.filters_applied.as_deref(),
+        &super::sincronia::texto_das_regras(&regras),
+    ));
+    let _ = std::fs::remove_dir_all(&raiz);
+
+    let mut casos: Vec<Vec<String>> = REGRAS.map(|regra| vec![format!("- {regra}")]).into();
+    casos.push(regras);
+    comparar(casos).await;
 }
 
 async fn comparar(casos: Vec<Vec<String>>) {
