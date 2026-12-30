@@ -15,6 +15,7 @@ Primeira versão candidata (Release Candidate) da 1.3.0: backup em um só sentid
 - Exportar e importar ajustes, regras e pastas em um arquivo, sem senhas nem acessos das contas. As pastas importadas entram desativadas.
 - Aviso de nuvem quase cheia, dados copiados por dia, modelos prontos de regras de ignorar e um passo a passo mais claro para conectar o Google Drive.
 - Correção importante: parar uma sincronização no meio (pausa, saída, queda) podia fazer a seguinte mandar arquivos bons do computador para a lixeira. Existia na 1.2.1.
+- Correção importante: resolver um conflito não apaga mais nada da nuvem. A versão que sai vai para a lixeira na nuvem por 30 dias, mesmo que alguém a tenha acabado de salvar lá; antes ela sumia de vez. Existia na 1.2.1.
 - Uma pasta cujo disco de rede parou de responder não prende mais as outras depois que você pausa; restos de cópias interrompidas (.partial) não entram mais na sincronização; e o que há dentro de links de pasta não é mais apagado da nuvem.
 
 ## 1.2.1 — 2026-12-20

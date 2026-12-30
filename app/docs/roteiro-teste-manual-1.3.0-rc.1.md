@@ -30,6 +30,9 @@ Os testes automáticos usaram o rclone 1.76.1 com pastas e servidores no própri
 - [ ] **2.2** O mesmo, mas encerrando o BrisaSync à força (no Windows, pelo Gerenciador de Tarefas), com uma pasta de **backup** cujos arquivos foram alterados.
   Esperado: ao reabrir, o backup termina. Nenhum arquivo do destino fica faltando.
   Obs.:
+- [ ] **2.3** Só com uma conta **Nextcloud**: em Ajustes, limitar o envio a `500k`. Pôr um arquivo de 5 a 9 MB na pasta de dois sentidos, sincronizar e pausar no meio do envio. Olhar a pasta pelo site do Nextcloud, antes de continuar.
+  Esperado: o arquivo não aparece no site, nem pela metade. Se aparecer menor que o original, anotar o tamanho e **não** continuar: é o limite descrito no `app/README.md`, em "O que a sincronização nos dois sentidos não faz". No fim, tirar o limite e continuar.
+  Obs.:
 
 ## 3. Backup em um só sentido
 

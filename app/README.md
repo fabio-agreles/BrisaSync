@@ -445,10 +445,27 @@ Cada pasta é um par `conta:caminho ←→ pasta local`. O app usa `sync/bisync`
   apagado pouco antes pode voltar.
 - As versões anteriores não incluem as que um conflito descartou nem as que o Enviar
   da aba Arquivos substituiu. As duas ficam 30 dias na lixeira.
+- Resolver um conflito não apaga nem substitui nada na nuvem: a versão que sai vai para
+  a lixeira da nuvem, cada uma na sua pasta. Se alguém tinha acabado de salvar lá a
+  versão escolhida, ou um arquivo com o nome dela, a rodada seguinte abre outro
+  conflito, com as duas. Sem conseguir guardar a que sai, o app não mexe nela, avisa na
+  atividade, e a rodada seguinte leva a escolha.
 - Um conflito novo num arquivo cujo conflito anterior ainda não foi resolvido toma o
   lugar das cópias antigas, que vão para a lixeira. A da nuvem guarda uma versão por
   dia: se a cópia `..path1` também foi mudada ou apagada no computador, a versão
   antiga dela na nuvem se perde. Resolva os conflitos antes de voltar a editar.
+- Num servidor WebDAV que mostra o arquivo enquanto ele ainda está subindo, um envio
+  interrompido (pausa, queda) deixa um pedaço com o nome final e data de agora. Na
+  rodada comum seguinte isso vira um conflito, e as duas versões ficam. Já numa
+  ressincronização (a primeira sincronização interrompida é uma) o pedaço, mais novo,
+  **substitui o arquivo bom no computador**; o bom fica na lixeira do computador por 30
+  dias. O backup do computador na nuvem se conserta sozinho na rodada seguinte. Já era
+  assim na 1.2.1.
+  - Medido com o rclone 1.76.1 e o servidor WebDAV dele, neste computador, com um envio
+    de 8 MB cortado em 1 MB. Numa conta do tipo Nextcloud, o app grava direto no nome
+    final até 10 MiB; acima disso envia em pedaços, e nada aparece antes do fim.
+  - Não medido: Nextcloud, Google Drive, OneDrive e Dropbox de verdade. Pelo que se
+    sabe deles, só publicam o arquivo quando o envio termina, e não seriam atingidos.
 - No Windows, caracteres que o sistema não aceita em nomes (`:`, `?`, `*`…) aparecem
   trocados por parecidos (`：`). Um arquivo assim, restaurado da lixeira depois de uma
   rodada interrompida, pode voltar para ela na rodada seguinte. Não testado.
