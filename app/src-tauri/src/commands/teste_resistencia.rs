@@ -244,7 +244,7 @@ struct Registro {
     origens: HashMap<&'static str, Retrato>,
     /// Salvos no lado que recebe, com a rodada da pasta em curso, e onde.
     durante_a_rodada: HashMap<u64, (&'static str, PathBuf)>,
-    /// Desses, os que a própria rodada trocou (limite aceito).
+    /// Desses, os que a própria rodada trocou sem guardar (limite do rclone, no README).
     trocados_na_rodada: BTreeMap<&'static str, usize>,
     /// Trocados na lixeira da nuvem por outra versão do mesmo dia (limite aceito).
     trocados_no_dia: usize,
@@ -268,6 +268,8 @@ struct Comum {
     /// Só um por vez mexe na lixeira e a compara.
     lixeira: tokio::sync::Mutex<()>,
     bases: [PathBuf; 2],
+    /// Os lados de cada pasta e as lixeiras.
+    lugares: Vec<PathBuf>,
     dados: PathBuf,
     fim: AtomicBool,
     concluidas: AtomicU64,
@@ -342,14 +344,52 @@ impl Comum {
         }
     }
 
-    /// O que a pessoa salvou durante uma rodada e continua lá no fim dela já não pode
-    /// sumir por causa dela.
-    async fn soltar_os_que_ficaram(&self, state: &AppState) {
-        let ocupadas = state.pastas_em_andamento().await;
+    /// Onde um conteúdo inteiro está agora.
+    fn onde_esta(&self, serie: u64) -> Vec<PathBuf> {
+        let mut achados = Vec::new();
+        for lugar in &self.lugares {
+            for (nome, lido) in arvore(lugar, false) {
+                if lido == Lido::Inteiro(serie) {
+                    achados.push(lugar.join(nome));
+                }
+            }
+        }
+        achados
+    }
+
+    /// Com a rodada da pasta terminada, acerta o que a pessoa salvou durante ela no lado
+    /// que recebe. Só conta como limite do rclone se o lugar, em que ela não mexeu mais,
+    /// ficou com outro conteúdo (na nuvem, pode ficar vago) e o dela não está em nenhum
+    /// outro. O resto volta a ser devido como tudo.
+    fn acertar_os_da_rodada(&self, em_andamento: &[String]) {
         let mut registro = self.registro.lock().unwrap();
-        registro.durante_a_rodada.retain(|serie, (id, lugar)| {
-            ocupadas.iter().any(|o| o == id) || ler(lugar, false) != Some(Lido::Inteiro(*serie))
-        });
+        let prontos: Vec<_> = registro
+            .durante_a_rodada
+            .iter()
+            .filter(|(_, (id, _))| !em_andamento.iter().any(|outra| outra == id))
+            .map(|(serie, (id, lugar))| (*serie, *id, lugar.clone()))
+            .collect();
+        for (serie, id, lugar) in prontos {
+            registro.durante_a_rodada.remove(&serie);
+            let agora = ler(&lugar, false);
+            let na_nuvem = self.bases.iter().any(|base| lugar.starts_with(base));
+            let trocado = agora != Some(Lido::Inteiro(serie)) && (agora.is_some() || na_nuvem);
+            if trocado && self.onde_esta(serie).is_empty() && registro.vivos.remove(&serie) {
+                *registro.trocados_na_rodada.entry(id).or_default() += 1;
+                registro.diario.push(format!(
+                    "{:8.2} a rodada trocou #{serie} por {agora:?} em {lugar:?}",
+                    self.inicio.elapsed().as_secs_f32()
+                ));
+            }
+        }
+    }
+
+    /// A pessoa mexeu de novo neste lugar: o que estava nele é com ela.
+    fn pessoa_mexeu_em(&self, caminho: &Path) {
+        let mut registro = self.registro.lock().unwrap();
+        registro
+            .durante_a_rodada
+            .retain(|_, (_, lugar)| lugar != caminho);
     }
 
     /// A limpeza que o monitor faz depois das rodadas. Só pode sair o que tem ao menos
@@ -386,7 +426,7 @@ impl Comum {
 
 /// O tique do monitor, sem a janela.
 async fn tique(comum: &Comum, state: &AppState, esperas: &mut HashMap<(u64, u64), u32>) {
-    comum.soltar_os_que_ficaram(state).await;
+    comum.acertar_os_da_rodada(&state.pastas_em_andamento().await);
     if state.rclone.is_running().await {
         let paradas = state.paradas_pendentes().await;
         if !paradas.is_empty() && parar_tarefas_em(state, paradas, Duration::ZERO).await > 0 {
@@ -616,11 +656,17 @@ impl Teste {
         let perfis = state.profiles.lock().await.clone();
         state.save_profiles(&perfis).unwrap();
         state.condicoes.fixar(None, None);
+        let mut lugares = vec![dados.join("lixeira")];
+        lugares.extend(bases.iter().map(|base| base.join(LIXEIRA_DA_NUVEM)));
+        for pasta in &pastas {
+            lugares.extend([pasta.local.clone(), pasta.nuvem.clone()]);
+        }
         let comum = Arc::new(Comum {
             app: RwLock::new(Arc::new(state)),
             registro: Mutex::default(),
             lixeira: tokio::sync::Mutex::new(()),
             bases,
+            lugares,
             dados,
             fim: AtomicBool::new(false),
             concluidas: AtomicU64::new(0),
@@ -691,28 +737,10 @@ impl Teste {
         SystemTime::now() - self.comum.inicio.elapsed()
     }
 
-    /// Onde um conteúdo inteiro está agora.
-    fn onde_esta(&self, serie: u64) -> Vec<PathBuf> {
-        let mut lugares = vec![self.comum.dados.join("lixeira")];
-        for pasta in &self.pastas {
-            lugares.extend([pasta.local.clone(), pasta.nuvem.clone()]);
-        }
-        lugares.extend(self.comum.bases.iter().map(|b| b.join(LIXEIRA_DA_NUVEM)));
-        let mut achados = Vec::new();
-        for lugar in lugares {
-            for (nome, lido) in arvore(&lugar, false) {
-                if lido == Lido::Inteiro(serie) {
-                    achados.push(lugar.join(nome));
-                }
-            }
-        }
-        achados
-    }
-
     /// A pessoa apagou ou trocou uma cópia: se era a única, foi ela quem o perdeu.
     fn pessoa_tirou(&self, lido: Option<Lido>) {
         if let Some(Lido::Inteiro(serie)) = lido {
-            if self.onde_esta(serie).is_empty() {
+            if self.comum.onde_esta(serie).is_empty() {
                 self.comum.registro.lock().unwrap().vivos.remove(&serie);
                 self.comum.anotar(format!("#{serie} era a única cópia"));
             }
@@ -736,6 +764,12 @@ impl Teste {
         };
     }
 
+    fn pessoa_mexeu_em(&mut self, caminho: &Path) {
+        self.salvos_no_destino
+            .retain(|(_, _, lugar)| lugar != caminho);
+        self.comum.pessoa_mexeu_em(caminho);
+    }
+
     fn gravar(&mut self, qual: usize, na_nuvem: bool, nome: &str, tamanho: usize) {
         let caminho = self.pastas[qual].lado(na_nuvem).join(nome);
         if caminho.is_dir() || fs::create_dir_all(caminho.parent().unwrap()).is_err() {
@@ -747,6 +781,7 @@ impl Teste {
         if fs::rename(&pronto, &caminho).is_err() {
             return;
         }
+        self.pessoa_mexeu_em(&caminho);
         if tamanho > 0 {
             self.comum.registro.lock().unwrap().vivos.insert(serie);
         }
@@ -755,12 +790,8 @@ impl Teste {
         self.comum.anotar(format!(
             "gravou #{serie} ({tamanho}) em {id}/{lado}/{nome:?}, no lugar de {antigo:?}"
         ));
-        // Nos dois sentidos, só na nuvem: enquanto o motor envia um arquivo, o que outra
-        // pessoa salva no lugar dele é trocado ou apagado (o rclone sozinho faz igual).
-        let recebe = match self.pastas[qual].origem_na_nuvem() {
-            Some(origem) => origem != na_nuvem,
-            None => na_nuvem,
-        };
+        // Nos dois sentidos, os dois lados recebem.
+        let recebe = self.pastas[qual].origem_na_nuvem() != Some(na_nuvem);
         if recebe {
             self.salvos_no_destino.push((serie, id, caminho));
         }
@@ -774,6 +805,7 @@ impl Teste {
         if fs::remove_file(&caminho).is_err() {
             return;
         }
+        self.pessoa_mexeu_em(&caminho);
         let id = self.pastas[qual].id;
         self.comum.anotar(format!(
             "apagou {antigo:?} de {id}/{}/{nome:?}",
@@ -790,6 +822,7 @@ impl Teste {
             return;
         }
         if fs::rename(&de, &para).is_ok() {
+            self.pessoa_mexeu_em(&de);
             self.comum.anotar(format!(
                 "renomeou {:?} em {}/{}: {nome:?} -> {novo:?}",
                 ler(&para, false),
@@ -1638,13 +1671,8 @@ impl Teste {
         self.comum.ver_lixeiras_das_nuvens(&app, &[]).await;
         let mut presentes = HashSet::new();
         let mut cortados = 0;
-        let mut lugares = vec![self.comum.dados.join("lixeira")];
-        lugares.extend(self.comum.bases.iter().map(|b| b.join(LIXEIRA_DA_NUVEM)));
-        for pasta in &self.pastas {
-            lugares.extend([pasta.local.clone(), pasta.nuvem.clone()]);
-        }
-        for lugar in lugares {
-            for lido in arvore(&lugar, true).into_values() {
+        for lugar in &self.comum.lugares {
+            for lido in arvore(lugar, true).into_values() {
                 match lido {
                     Lido::Inteiro(serie) => {
                         presentes.insert(serie);
@@ -1663,10 +1691,7 @@ impl Teste {
         for serie in faltam {
             // Limite aceito: na nuvem, uma versão por arquivo e por dia.
             let trocado = registro.substituidos.contains(&serie);
-            if let Some((id, _)) = registro.durante_a_rodada.remove(&serie) {
-                *registro.trocados_na_rodada.entry(id).or_default() += 1;
-                registro.vivos.remove(&serie);
-            } else if trocado {
+            if trocado {
                 registro.trocados_no_dia += 1;
                 registro.vivos.remove(&serie);
             } else {
