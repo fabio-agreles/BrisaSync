@@ -626,6 +626,8 @@ struct Teste {
     servidor: std::process::Child,
     maior_arquivo: usize,
     passo: usize,
+    /// A bateria está barrando o que é automático.
+    barrado: bool,
     /// O que a pessoa salvou no lado que recebe neste passo.
     salvos_no_destino: Vec<(u64, &'static str, PathBuf)>,
     _limpeza: LimpezaDoCache,
@@ -745,6 +747,7 @@ impl Teste {
             servidor,
             maior_arquivo,
             passo: 0,
+            barrado: false,
             salvos_no_destino: Vec::new(),
             _limpeza: limpeza,
         };
@@ -1138,6 +1141,7 @@ impl Teste {
         );
         *atual = Arc::new(novo);
         drop(atual);
+        self.barrado = false;
         let como = if derrubado { "caiu" } else { "saiu" };
         self.contar(format!("app: {como} e reabriu"));
         self.comum.anotar(format!("{como} e reabriu"));
@@ -1450,7 +1454,8 @@ impl Teste {
     /// Fora da tomada: só o que é automático espera.
     async fn mudar_condicao(&mut self) {
         let app = self.app().await;
-        let barrar = app.condicoes.motivo_geral().is_none();
+        let barrar = !self.barrado;
+        self.barrado = barrar;
         app.settings.lock().await.pausar_na_bateria = Some(30);
         app.condicoes.fixar(
             Some(Bateria {
@@ -1459,7 +1464,10 @@ impl Teste {
             }),
             None,
         );
-        self.contar("app: condição mudou");
+        self.contar(match barrar {
+            true => "app: condição barrou",
+            false => "app: condição liberou",
+        });
         if barrar {
             let ocupada = |pastas: Vec<String>| pastas.iter().any(|id| id == "parada");
             // Os pedidos primeiro: um que acabe entre as duas leituras já deixou a tarefa.
@@ -1481,6 +1489,7 @@ impl Teste {
             return;
         }
         for id in app.condicoes.tomar_adiadas() {
+            self.contar("app: adiada pedida ao liberar");
             let qual = self.pastas.iter().position(|p| p.id == id).unwrap();
             self.pedir_rodada(qual, true).await;
         }
@@ -1637,6 +1646,7 @@ impl Teste {
     async fn assentar(&mut self) {
         let app = self.app().await;
         app.condicoes.fixar(None, None);
+        self.barrado = false;
         self.continuar().await;
         loop {
             self.parar_se_falhou();
