@@ -2,7 +2,7 @@
 //! grava é `listas.rs`. Daqui uma lista só sai com menos linhas: não há como pôr
 //! ou trocar uma.
 //!
-//! Conferido no rclone 1.75.2: `Moved into backup dir` só sai no log com o arquivo
+//! Conferido no rclone 1.76.1: `Moved into backup dir` só sai no log com o arquivo
 //! já fora do lugar.
 
 use std::collections::{BTreeMap, HashSet};
@@ -102,7 +102,7 @@ pub(super) fn tem_algum(bytes: &[u8], sai: &dyn Fn(&str) -> bool) -> bool {
 
 /// O pedaço que o rclone deixa ao ser morto no meio de uma cópia: `nome.` + oito
 /// dígitos hexadecimais + `.partial`, também quando corta um nome comprido (medido com
-/// 1211 arquivos no 1.75.2).
+/// 1211 arquivos no 1.76.1).
 pub(super) fn e_sobra_de_copia(nome: &str) -> bool {
     let nome = nome.rsplit('/').next().unwrap_or_default();
     let codigo = nome
@@ -143,7 +143,7 @@ pub(super) fn apagados_no_log(log: &str) -> HashSet<String> {
 /// Como o rclone pode ter escrito na lista um arquivo que no disco se chama
 /// `nome`: igual, ou com os caracteres de controle trocados por símbolos (tabulação
 /// por `␉`) e um `‛` antes dos símbolos que já eram do nome. Os dois valem, porque
-/// tirar uma linha a mais não apaga nada. Conferido no rclone 1.75.2 com todos os
+/// tirar uma linha a mais não apaga nada. Conferido no rclone 1.76.1 com todos os
 /// de `\x01` a `\x1f` e o `\x7f`.
 pub(super) fn nomes_na_lista(nome: &str) -> HashSet<String> {
     let mut trocado = String::with_capacity(nome.len());

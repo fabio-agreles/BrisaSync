@@ -899,7 +899,7 @@ fn comando_do_daemon(binary: &Path, usuario: &str, senha: &str, proxy: &str) -> 
         .kill_on_drop(true);
     // O ambiente do usuário não pode tirar a linha da porta do stderr:
     // `RCLONE_LOG_FILE`, `RCLONE_SYSLOG` e `RCLONE_LOG_SYSTEMD` mandam o log para
-    // outro lugar e `RCLONE_QUIET` o reduz a ERROR (conferido no 1.75.2). Já
+    // outro lugar e `RCLONE_QUIET` o reduz a ERROR (conferido no 1.76.1). Já
     // `RCLONE_LOG_LEVEL` não atrapalha: o `--log-level` acima vale mais.
     for variavel in VARIAVEIS_QUE_DESVIAM_O_LOG {
         command.env_remove(variavel);

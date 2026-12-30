@@ -1420,7 +1420,7 @@ impl Drop for LimpezaDoCache {
     }
 }
 
-// Sem teste de ponta a ponta da T10 aqui: o backend local do rclone 1.75.2
+// Sem teste de ponta a ponta da T10 aqui: o backend local do rclone 1.76.1
 // lista uma pasta sem permissão como **vazia** (HTTP 200, `list: []`), não como
 // erro, então não há como simular offline uma listagem que falha. A pasta
 // "vazia" cai na trava de lado vazio. A T10 é coberta por

@@ -11,7 +11,7 @@
 //! seguinte lia os arquivos debaixo dele como apagados neste computador e os
 //! apagava da nuvem. E as listas de antes ainda podem tê-los: com a regra, contam
 //! como exclusão no limite (nada é apagado), então saem delas antes da rodada
-//! (`listas::esquecer_o_que_fica_de_fora`). Medido no rclone 1.75.2; quando o link sai, o que
+//! (`listas::esquecer_o_que_fica_de_fora`). Medido no rclone 1.76.1; quando o link sai, o que
 //! está na nuvem é novo e desce.
 //!
 //! Um link criado depois da varredura, com a rodada em curso, não é visto.

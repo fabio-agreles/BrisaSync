@@ -2,7 +2,7 @@
 //!
 //! A origem nunca é escrita e nada no destino é trocado nem apagado. O
 //! `sync/copy` direto no destino não serve, nem com `IgnoreExisting` (medido no
-//! rclone 1.75.2): ele decide pela listagem do começo e troca, calado, o arquivo
+//! rclone 1.76.1): ele decide pela listagem do começo e troca, calado, o arquivo
 //! que surgir ali durante a cópia; e um servidor que grava direto no nome final
 //! (WebDAV) fica com arquivos cortados se ela parar. Por isso:
 //!

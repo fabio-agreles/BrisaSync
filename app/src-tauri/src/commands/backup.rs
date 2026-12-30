@@ -2,7 +2,7 @@
 //! operação que grava. Ela nunca apaga no destino, e a versão que uma cópia
 //! substitui vai antes para uma lixeira só da rodada.
 //!
-//! O rclone 1.75.2 move a versão antiga para a lixeira **antes** de a nova
+//! O rclone 1.76.1 move a versão antiga para a lixeira **antes** de a nova
 //! chegar. Uma rodada parada, um motor morto ou um arquivo alterado durante a
 //! cópia deixam o destino sem nenhuma das duas, e se a origem perder o arquivo a
 //! única cópia venceria com a lixeira. Por isso:

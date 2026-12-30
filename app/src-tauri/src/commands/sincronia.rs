@@ -518,7 +518,7 @@ fn ids_nas_duas(primeira: &Value, segunda: &Value, campo: &str) -> Vec<u64> {
 
 /// Lê duas respostas seguidas do `job/list`. Toda chamada ao daemon é um job,
 /// e o próprio `job/list` aparece em `runningIds` da sua resposta (conferido
-/// no rclone 1.75). Um job de verdade aparece rodando nas duas; o de cada
+/// no rclone 1.76.1). Um job de verdade aparece rodando nas duas; o de cada
 /// listagem, só na sua. `None` quando o rclone não informa `runningIds`.
 pub(crate) fn ha_job_rodando(primeira: &Value, segunda: &Value) -> Option<bool> {
     if primeira.get("runningIds").is_none() || segunda.get("runningIds").is_none() {
@@ -1010,7 +1010,7 @@ pub(crate) fn mesma_configuracao(antes: &Profile, agora: &Profile) -> bool {
 
 /// Grupo de estatísticas da rodada (`_group`): o `job/status` o devolve, e é
 /// como uma rodada cuja resposta ao `sync/bisync` se perdeu é reencontrada.
-/// Conferido no rclone 1.75.2. O progresso exibido vem do `core/stats` sem
+/// Conferido no rclone 1.76.1. O progresso exibido vem do `core/stats` sem
 /// grupo, que soma todos os grupos guardados no daemon — inclusive os de
 /// tarefas terminadas, que o rclone não apaga. Por isso o grupo é descartado
 /// (`core/stats-delete`) quando a rodada termina (`monitor::ler_tarefa`) ou é
@@ -2730,7 +2730,7 @@ pub(crate) fn provedor_para_as_regras(
 /// Maior nome de sessão do bisync que cabe no limite de 255 bytes por nome de
 /// arquivo: os arquivos de trabalho somam até 14 bytes de sufixo
 /// (`.path1.lst-new`), e a margem cobre as variantes `-dry`/`-err`. Medido com
-/// o rclone 1.75: 238 funciona, 242 falha.
+/// o rclone 1.76.1: 240 funciona, 242 falha.
 const MAIOR_SESSAO_DO_BISYNC: usize = 236;
 
 /// Um caminho como o rclone o põe no nome da sessão: sem barras nas pontas, e
@@ -3517,9 +3517,9 @@ pub(crate) fn parametros_do_bisync(
         // nuvem sem guardar nada: só o lado do computador tinha cópia.
         "backupDir1": trash_nuvem,
         "backupDir2": trash_dir.to_string_lossy().to_string(),
-        // Pela API RC o bisync *não* herda o padrão de 50% do CLI: sem este campo
-        // `maxDelete` vale 0 e qualquer exclusão aborta com "too many deletes"
-        // (o usuário apaga um arquivo e a pasta fica presa em erro).
+        // Sem este campo, até o 1.75 `maxDelete` valia 0 pela API RC e qualquer
+        // exclusão abortava com "too many deletes"; o 1.76.1 usa os 50% do CLI e
+        // recusa o que passa de 100.
         "maxDelete": crate::exclusoes::METADE,
         // Como o bisync guarda as duas versões de um arquivo que mudou dos dois
         // lados. O padrão do rclone (`--conflict-loser num`) gera

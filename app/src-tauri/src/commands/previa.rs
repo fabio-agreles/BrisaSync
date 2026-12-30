@@ -2,7 +2,7 @@
 //!
 //! É o próprio bisync em simulação (`dryRun`), com os parâmetros da rodada. Ele
 //! trabalha em cópias das listas (`.lst-dry`), sem criar trava nem tocar nas
-//! listas de verdade (conferido no rclone 1.75.2, inclusive ao abortar e ao ser
+//! listas de verdade (conferido no rclone 1.76.1, inclusive ao abortar e ao ser
 //! parado no meio). Vai para a mesma fila das rodadas, porque o log do rclone é
 //! um só por processo, mas não é uma: não entra em `AppState::jobs`, não grava
 //! `last_sync` nem atividade. A exceção é a pasta com uma rodada interrompida: as
