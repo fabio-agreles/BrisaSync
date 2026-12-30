@@ -16,6 +16,14 @@ use tokio::sync::oneshot;
 
 type Arvore = BTreeMap<String, Vec<u8>>;
 
+/// Quantos já subiram inteiros. Com limite de banda o motor grava o último pedaço antes
+/// de esperar a vez dele: um `.partial` do tamanho certo ainda não subiu.
+fn prontos(arvore: &Arvore, tamanho: usize) -> usize {
+    let inteiro =
+        |(nome, dados): &(&String, &Vec<u8>)| !nome.ends_with(".partial") && dados.len() == tamanho;
+    arvore.iter().filter(inteiro).count()
+}
+
 fn arvore(dir: &Path) -> Arvore {
     ler_arvore(dir, false)
 }
@@ -409,15 +417,7 @@ async fn interromper(destino: Destino, na_fase: Fase, matar: bool) {
         let Some((fase, feitos)) = c.fase() else {
             return false;
         };
-        // Com limite de banda o motor grava o último pedaço antes de esperar a vez
-        // dele: um `.partial` do tamanho certo ainda não subiu.
-        let subiram = || {
-            let provisorios = c.provisorios_agora();
-            let inteiro = |(nome, dados): &(&String, &Vec<u8>)| {
-                !nome.ends_with(".partial") && dados.len() == tamanho
-            };
-            provisorios.iter().filter(inteiro).count()
-        };
+        let subiram = || prontos(&c.provisorios_agora(), tamanho);
         fase == na_fase && (feitos >= 3 || (fase == Fase::Enviando && subiram() >= 3))
     })
     .await;
@@ -494,7 +494,7 @@ async fn origem_alterada_entre_a_cancelada_e_a_repeticao_vai_nova() {
         let copia = c.comecar(c.pedido("p", "")).await;
         c.esperar("três inteiros", |c| {
             let inteiros = c.provisorios_agora();
-            inteiros.values().filter(|d| d.len() == 700_000).count() >= 3
+            prontos(&inteiros, 700_000) >= 3
         })
         .await;
         c.state.entre_nuvens.cancelar();
@@ -812,11 +812,7 @@ async fn sobra_e_do_app_e_sai_pela_limpeza_que_ja_existe() {
     }
     let copia = c.comecar(c.pedido("p", "")).await;
     c.esperar("dois inteiros", |c| {
-        c.provisorios_agora()
-            .values()
-            .filter(|d| d.len() == 700_000)
-            .count()
-            >= 2
+        prontos(&c.provisorios_agora(), 700_000) >= 2
     })
     .await;
     let conta = c.conta_b.clone();
