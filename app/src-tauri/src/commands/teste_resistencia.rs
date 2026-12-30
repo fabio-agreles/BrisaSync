@@ -1765,6 +1765,24 @@ impl Teste {
         }
     }
 
+    /// Arquivos pela metade que continuam nas pastas depois de elas concordarem.
+    fn contar_cortados(&self) {
+        for pasta in &self.pastas {
+            for na_nuvem in [true, false] {
+                for (nome, lido) in arvore(pasta.lado(na_nuvem), true) {
+                    let Lido::Cortado(serie) = lido else { continue };
+                    let lado = if na_nuvem { "nuvem" } else { "pc" };
+                    self.contar(format!("cortado em {}/{lado}", pasta.id));
+                    let onde = self.comum.onde_esta(serie);
+                    self.comum.anotar(format!(
+                        "CORTADO #{serie} em {}/{lado}/{nome:?}; inteiro em {onde:?}",
+                        pasta.id
+                    ));
+                }
+            }
+        }
+    }
+
     async fn medir(&mut self) {
         let app = self.app().await;
         let (memoria, abertos) = uso(std::process::id());
@@ -1790,6 +1808,7 @@ impl Teste {
         self.assentar().await;
         self.conferir_invariantes().await;
         self.convergir().await;
+        self.contar_cortados();
         self.conferir_invariantes().await;
         self.medir().await;
     }
@@ -1799,6 +1818,9 @@ impl Teste {
         while self.fundo.join_next().await.is_some() {}
         self.app().await.rclone.stop().await;
         let registro = self.comum.registro.lock().unwrap();
+        if let Some(destino) = std::env::var_os("BRISASYNC_DIARIO") {
+            fs::write(destino, registro.diario.join("\n")).unwrap();
+        }
         eprintln!("semente {semente}, {} passos", self.passo);
         eprintln!("rodadas até convergir: {:?}", self.rodadas_ate_convergir);
         eprintln!(
