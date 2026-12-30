@@ -19,13 +19,16 @@ Sincronização bidirecional entre pastas do seu computador e **Google Drive**, 
 - **Detecção rápida na nuvem**: consulta leve às APIs de alterações do Google Drive, OneDrive e Dropbox a cada 30 segundos (e à raiz da conta no Nextcloud). Só a pasta que contém a mudança roda.
 - **Seguro por padrão**:
   - se um lado ficar vazio e o outro não, a sincronização para em vez de apagar o lado cheio;
-  - quando uma sincronização apagaria mais da metade de uma pasta, o app pergunta antes;
+  - quando uma sincronização apagaria mais da metade de uma pasta, ou mais de 500 arquivos (ajustável), o app pergunta antes;
   - ressincronizar (o que traria de volta arquivos apagados) só acontece com a sua confirmação;
   - arquivos substituídos ou apagados ficam 30 dias numa lixeira, no computador e na nuvem.
+- **Veja antes de sincronizar**: a prévia mostra o que seria enviado, baixado e apagado, sem mexer em nada.
+- **Versões anteriores**: restaure uma versão guardada nos últimos 30 dias, como cópia.
+- **Cópia entre nuvens**: leve um arquivo ou uma pasta de uma conta para outra, sem apagar nem substituir nada.
 - **Conflitos lado a lado**: compare as duas versões e escolha qual fica.
 - **Sincronização seletiva visual**: escolha as subpastas da nuvem sem escrever regras de filtro.
 - **Navegador de arquivos da nuvem** com arrastar e soltar para enviar arquivos e pastas.
-- **Integração com o sistema**: ícone na bandeja com velocidade e progresso, iniciar com o sistema, notificações nativas, limite de banda, regras de ignorar, proxy, tema claro e escuro, atalhos de teclado e atualizador integrado.
+- **Integração com o sistema**: ícone na bandeja com velocidade e progresso, iniciar com o sistema, notificações nativas, limite de banda, horário, bateria e rede limitada, regras de ignorar, proxy, tema claro e escuro, atalhos de teclado e atualizador integrado.
 - **Português e inglês**, trocados em Ajustes → Geral → Idioma, sem reiniciar.
 - **Sem servidor e sem telemetria**: os arquivos vão direto entre o seu computador e o provedor. A única outra consulta é a de versão nova em `api.github.com` (ao abrir e uma vez por dia), que desliga em Ajustes → Sobre.
 - **Doações opcionais via Pix** em Ajustes, com QR code e "copia e cola". Nada do app depende disso.
@@ -69,7 +72,7 @@ O rclone vai dentro de todos os pacotes: não é preciso instalá-lo separadamen
 
 ## Estado
 
-Funciona em Linux (Flatpak, `.deb`, `.rpm`, pacote Arch, AppImage) e Windows. Versão atual: **1.2.1**.
+Funciona em Linux (Flatpak, `.deb`, `.rpm`, pacote Arch, AppImage) e Windows. Versão estável: **1.2.1**. Em teste: **1.3.0-rc.1**; o que ela traz está no [CHANGELOG](CHANGELOG.md).
 
 Limitações conhecidas:
 - os pacotes não são assinados, então o SmartScreen avisa no Windows;

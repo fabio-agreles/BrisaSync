@@ -2,6 +2,21 @@
 
 Notas de cada versão do BrisaSync, da mais nova para a mais antiga. O mesmo texto vai no metainfo do Flatpak (`app/flatpak/app.brisasync.BrisaSync.metainfo.xml`), que é a fonte: ao lançar uma versão, acrescente a entrada lá e aqui. No metainfo a pré-release leva `~` no lugar do `-` (`1.2.0~rc.8` para a tag `v1.2.0-rc.8`), para a AppStream ordená-la antes da `1.2.0`.
 
+## 1.3.0-rc.1 — 2026-12-30
+
+Primeira versão candidata (Release Candidate) da 1.3.0: backup em um só sentido, prévia do que vai mudar, versões anteriores de cada arquivo e cópia entre duas nuvens.
+
+- Backup em um só sentido, escolhido ao adicionar a pasta: só do computador para a nuvem ou só da nuvem para o computador. O que você apaga na origem continua na cópia, e o que é trocado fica 30 dias na lixeira.
+- Ver o que vai mudar: em Pastas, o app mostra o que seria enviado, baixado e apagado, sem mexer em nada. Ao adicionar uma pasta, Adicionar e ver antes faz o mesmo antes da primeira sincronização.
+- Versões anteriores: na Lixeira, cada arquivo mostra as versões guardadas nos últimos 30 dias, e dá para restaurar uma delas como cópia ou escolher onde pôr. Neste computador ficam até 20 por arquivo; na nuvem, uma por dia.
+- Copiar para outra nuvem: na aba Arquivos, copie um arquivo ou uma pasta de uma conta para outra. Nada é apagado nem substituído no destino, e no fim o app confere o que chegou.
+- Quando sincronizar sozinho: só num horário, só na tomada quando a bateria está baixa e fora de redes limitadas. Sincronizar agora funciona sempre.
+- Limite de exclusões de uma vez: além de mais da metade da pasta, o app passa a perguntar antes de apagar mais de 500 arquivos. O número muda em Ajustes → Sincronização.
+- Exportar e importar ajustes, regras e pastas em um arquivo, sem senhas nem acessos das contas. As pastas importadas entram desativadas.
+- Aviso de nuvem quase cheia, dados copiados por dia, modelos prontos de regras de ignorar e um passo a passo mais claro para conectar o Google Drive.
+- Correção importante: parar uma sincronização no meio (pausa, saída, queda) podia fazer a seguinte mandar arquivos bons do computador para a lixeira. Existia na 1.2.1.
+- Uma pasta cujo disco de rede parou de responder não prende mais as outras depois que você pausa; restos de cópias interrompidas (.partial) não entram mais na sincronização; e o que há dentro de links de pasta não é mais apagado da nuvem.
+
 ## 1.2.1 — 2026-12-20
 
 Lixeira na nuvem: veja quanto a .brisasync-lixeira ocupa em cada conta e esvazie quando quiser.

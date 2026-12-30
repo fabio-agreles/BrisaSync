@@ -19,13 +19,16 @@ Two-way sync between folders on your computer and **Google Drive**, **OneDrive**
 - **Fast cloud change detection**: light polling of the Google Drive, OneDrive, and Dropbox change APIs every 30 seconds (and of the account root on Nextcloud). Only the folder that contains the change runs.
 - **Safe by default**:
   - if one side becomes empty while the other is not, sync stops instead of wiping the full side;
-  - when a sync would delete more than half of a folder, the app asks first;
+  - when a sync would delete more than half of a folder, or more than 500 files (adjustable), the app asks first;
   - resyncing (which would bring back deleted files) only happens after you confirm;
   - replaced or deleted files are kept for 30 days in a trash, on your computer and in your cloud.
+- **Preview before syncing**: see what would be uploaded, downloaded and deleted, without touching anything.
+- **Previous versions**: restore a version kept in the last 30 days, as a copy.
+- **Copy between clouds**: take a file or folder from one account to another, without deleting or replacing anything.
 - **Side-by-side conflicts**: compare both versions and pick which one stays.
 - **Visual selective sync**: choose which cloud subfolders to sync, without writing filter rules.
 - **Cloud file browser** with drag and drop to upload files and folders.
-- **Desktop integration**: tray icon with live speed and progress, autostart, native notifications, bandwidth limits, ignore rules, proxy support, light and dark themes, keyboard shortcuts, and a built-in updater.
+- **Desktop integration**: tray icon with live speed and progress, autostart, native notifications, bandwidth limits, hours, battery and metered network, ignore rules, proxy support, light and dark themes, keyboard shortcuts, and a built-in updater.
 - **Portuguese and English**, switched in Settings → General → Language, no restart.
 - **No server and no telemetry**: files go straight between your computer and your cloud provider. The only other request is a release check to `api.github.com` (on launch and once a day), which you can turn off in Settings → About.
 
@@ -68,7 +71,7 @@ rclone ships inside every package: you don't need to install it separately.
 
 ## Status
 
-Runs on Linux (Flatpak, `.deb`, `.rpm`, Arch package, AppImage) and Windows. Current version: **1.2.1**.
+Runs on Linux (Flatpak, `.deb`, `.rpm`, Arch package, AppImage) and Windows. Stable version: **1.2.1**. In testing: **1.3.0-rc.1**; see the [CHANGELOG](CHANGELOG.md) for what it brings.
 
 Known limitations:
 - packages are not code-signed, so SmartScreen warns on Windows;
