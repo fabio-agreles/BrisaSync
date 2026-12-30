@@ -277,6 +277,8 @@ struct Comum {
     dados: PathBuf,
     fim: AtomicBool,
     concluidas: AtomicU64,
+    /// Pedidos de rodada que o teste fez e ainda não tiveram resposta.
+    pedidos_em_curso: Mutex<Vec<&'static str>>,
     maior_espera_ms: AtomicU64,
     falha: Mutex<Option<String>>,
     inicio: Instant,
@@ -596,6 +598,18 @@ async fn vigiar_a_fila(comum: Arc<Comum>) {
     }
 }
 
+/// Sai da lista ao fim do pedido, também se ele for abortado.
+struct PedidoEmCurso(Arc<Comum>, &'static str);
+
+impl Drop for PedidoEmCurso {
+    fn drop(&mut self) {
+        let mut pedidos = self.0.pedidos_em_curso.lock().unwrap();
+        if let Some(este) = pedidos.iter().position(|id| *id == self.1) {
+            pedidos.swap_remove(este);
+        }
+    }
+}
+
 struct Teste {
     raiz: PathBuf,
     comum: Arc<Comum>,
@@ -707,6 +721,7 @@ impl Teste {
             dados,
             fim: AtomicBool::new(false),
             concluidas: AtomicU64::new(0),
+            pedidos_em_curso: Mutex::default(),
             maior_espera_ms: AtomicU64::new(0),
             falha: Mutex::default(),
             inicio: Instant::now(),
@@ -1004,7 +1019,10 @@ impl Teste {
     /// Uma rodada, como a pede o agendador ou o botão.
     async fn pedir_rodada(&mut self, qual: usize, automatica: bool) {
         let (comum, app, id) = (self.comum.clone(), self.app().await, self.pastas[qual].id);
+        comum.pedidos_em_curso.lock().unwrap().push(id);
+        let respondido = PedidoEmCurso(comum.clone(), id);
         self.tarefas.spawn(async move {
+            let _respondido = respondido;
             let pedido = if automatica {
                 super::start_profile_auto(&app, id).await
             } else {
@@ -1443,16 +1461,22 @@ impl Teste {
         );
         self.contar("app: condição mudou");
         if barrar {
-            // Uma automática não muda nada numa pasta já em andamento: é aceita calada.
-            let ocupadas = app.pastas_em_andamento().await;
-            if ocupadas.iter().any(|id| id == "parada") {
-                return;
-            }
-            let erro = super::start_profile_auto(&app, "parada").await.err();
-            let codigo = erro.and_then(|erro| erro.code).unwrap_or_default();
-            if codigo != FORA_DAS_CONDICOES && codigo != PAUSADA {
-                self.comum
-                    .falhar(format!("automática fora das condições: {codigo:?}"));
+            let ocupada = |pastas: Vec<String>| pastas.iter().any(|id| id == "parada");
+            // Os pedidos primeiro: um que acabe entre as duas leituras já deixou a tarefa.
+            let pedida = self.comum.pedidos_em_curso.lock().unwrap();
+            let pedida = pedida.contains(&"parada");
+            let antes = pedida || ocupada(app.pastas_em_andamento().await);
+            let resposta = super::start_profile_auto(&app, "parada").await;
+            let depois = ocupada(app.pastas_em_andamento().await);
+            match resposta.map_err(|erro| erro.code.unwrap_or(erro.message)) {
+                Err(codigo) if codigo == FORA_DAS_CONDICOES || codigo == PAUSADA => {}
+                // Com a pasta já em andamento ela é aceita calada e não começa nada.
+                // Ocupada só depois não serve: poderia ser a própria automática.
+                Ok(_) if antes => self.contar("app: automática com a pasta ocupada"),
+                outra => self.comum.falhar(format!(
+                    "automática fora das condições: {:?}, ocupada depois: {depois}",
+                    outra.map(|_| "aceita")
+                )),
             }
             return;
         }

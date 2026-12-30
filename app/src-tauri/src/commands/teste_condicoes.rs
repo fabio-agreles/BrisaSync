@@ -77,6 +77,29 @@ async fn so_o_automatico_espera() {
     }
 }
 
+/// Fora das condições, uma automática só é aceita sem erro com a pasta já ocupada, e
+/// não começa nada. Livre, é sempre recusada.
+#[tokio::test]
+async fn automatica_so_e_aceita_calada_com_a_pasta_ocupada() {
+    for modo in &MODOS {
+        let Some(c) = Cena::nova("calada", modo).await else {
+            return;
+        };
+        barrar(&c.state).await;
+        for _ in 0..50 {
+            let reserva = c.state.reservar("p").await.expect("livre");
+            start_profile_auto(&c.state, "p").await.expect("calada");
+            drop(reserva);
+            let na_fila = c.state.entrar_na_fila("p").expect("fora da fila");
+            start_profile_auto(&c.state, "p").await.expect("calada");
+            drop(na_fila);
+            assert!(c.state.pending_jobs().await.is_empty(), "{modo:?}: começou");
+            recusada(&c.state).await;
+        }
+        c.encerrar().await;
+    }
+}
+
 #[tokio::test]
 async fn rodada_em_andamento_nao_para_quando_a_condicao_muda() {
     for modo in &MODOS {
