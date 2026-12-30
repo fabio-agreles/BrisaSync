@@ -4,7 +4,7 @@
 //! zero e segue.
 //!
 //! O número vem do `core/stats` do grupo da tarefa, lido uma vez no fim dela e
-//! antes do descarte. Medido no rclone 1.75.2:
+//! antes do descarte. Medido no rclone 1.76.1:
 //! - cópia comum: `bytes` e `transfers` exatos, também na rodada que falhou ou foi
 //!   parada (vale o pedaço que passou) e na cópia em partes;
 //! - feita dentro da nuvem: entra em `bytes` e `transfers`, e também em
@@ -12,6 +12,9 @@
 //! - versão antiga movida para a lixeira: só em `serverSideMoveBytes`, não em
 //!   `bytes`; já a renomeada num conflito, ou por `operations/movefile`, entra nos
 //!   dois (ver `medir`);
+//! - no `core/transferred`, o que foi feito dentro da nuvem ou do disco mostra em
+//!   `bytes` o tamanho do arquivo, como uma cópia de verdade (até o 1.75 mostrava
+//!   zero); a versão movida para a lixeira aparece lá sem origem nem destino;
 //! - versão antiga *copiada* para a lixeira, quando ela fica noutro disco (os dados
 //!   do app no C: e a pasta no D:): entra em `bytes` e `transfers` como cópia comum.
 //!   Só `renames`, maior que as movidas e copiadas no servidor, a denuncia;
@@ -405,7 +408,10 @@ struct Vistos {
     bytes_copiados: u64,
 }
 
-fn ver_itens(lista: &Value, lixeira: &str) -> Vistos {
+/// Renomeado é o que ficou na mesma pasta base: uma cópia de verdade troca de lado.
+/// Com `copiou_no_servidor`, o que foi para a lixeira da mesma conta não passou por
+/// aqui, e já saiu da conta pelo `serverSideCopyBytes`.
+fn ver_itens(lista: &Value, lixeira: &str, copiou_no_servidor: bool) -> Vistos {
     let lixeira = mesmo_formato(lixeira);
     let mut vistos = Vistos::default();
     for item in lista["transferred"].as_array().into_iter().flatten() {
@@ -415,23 +421,36 @@ fn ver_itens(lista: &Value, lixeira: &str) -> Vistos {
         let campo = |nome: &str| item[nome].as_u64().unwrap_or(0);
         let (bytes, tamanho) = (campo("bytes"), campo("size"));
         let inteiro = item["error"].as_str().unwrap_or_default().is_empty();
-        let destino = mesmo_formato(destino);
+        let na_mesma_conta =
+            conta_na_nuvem(origem).is_some_and(|conta| conta_na_nuvem(destino) == Some(conta));
+        let (origem, destino) = (mesmo_formato(origem), mesmo_formato(destino));
         let dentro = destino.strip_prefix(&lixeira);
         if dentro.is_some_and(|resto| resto.is_empty() || resto.starts_with('/')) {
+            if copiou_no_servidor && na_mesma_conta {
+                continue;
+            }
             vistos.bytes_na_lixeira += bytes;
             if !inteiro {
                 vistos.pedacos_na_lixeira += bytes;
             } else if bytes > 0 || tamanho == 0 {
                 vistos.na_lixeira += 1;
             }
-        } else if destino == mesmo_formato(origem) && bytes == 0 {
-            vistos.renomeados += 1;
-            vistos.bytes_renomeados += tamanho;
+        } else if destino == origem {
+            if bytes > 0 || tamanho == 0 {
+                vistos.renomeados += 1;
+                vistos.bytes_renomeados += bytes;
+            }
         } else {
             vistos.bytes_copiados += bytes;
         }
     }
     vistos
+}
+
+/// `Conta` em `Conta:pasta`. Uma letra só é um disco do Windows.
+fn conta_na_nuvem(caminho: &str) -> Option<&str> {
+    let (conta, _) = caminho.split_once(':')?;
+    (conta.len() > 1 && !conta.contains(['/', '\\'])).then_some(conta)
 }
 
 /// O rclone escreve o caminho do Windows de outro jeito (`//?/C:/…`).
@@ -464,7 +483,8 @@ fn medir(stats: &Value, lista: Option<&Value>, lixeira: Option<&str>, renomeados
     let movidos = campo("serverSideMoves");
     let renomeados = renomeados.min(movidos);
     let copiadas = lixeira.map_or(0, |_| copiadas_para_a_lixeira(stats));
-    let vistos = lista.map(|lista| ver_itens(lista, lixeira.unwrap_or("\0")));
+    let no_servidor = campo("serverSideCopies") > 0;
+    let vistos = lista.map(|lista| ver_itens(lista, lixeira.unwrap_or("\0"), no_servidor));
     let bytes_renomeados = match &vistos {
         _ if renomeados == 0 => 0,
         Some(vistos) if renomeados < movidos && vistos.renomeados >= renomeados => {
@@ -880,7 +900,7 @@ mod tests {
         }
     }
 
-    // Números medidos no rclone 1.75.2.
+    // Números medidos no rclone 1.76.1.
     const LIXEIRA: &str = "/dados/lixeira/p";
 
     /// `(bytes, arquivos)`, sem dúvida.
@@ -915,8 +935,8 @@ mod tests {
     fn conflito_e_troca_juntos_sem_a_lista_mostram_a_menos() {
         let stats = json!({ "bytes": 860, "transfers": 5, "renames": 4, "serverSideMoves": 4, "serverSideMoveBytes": 130 });
         let itens = [
-            item("/n", "/n", 10, 0, ""),
-            item("/l", "/l", 20, 0, ""),
+            item("/n", "/n", 10, 10, ""),
+            item("/l", "/l", 20, 20, ""),
             item("/l", "/n", 800, 800, ""),
         ];
         let lista = json!({ "transferred": itens });
@@ -925,6 +945,29 @@ mod tests {
         assert_eq!(certo(&stats, None, 2), (730, 3));
         let incompleta = json!({ "transferred": itens[1..] });
         assert_eq!(certo(&stats, Some(&incompleta), 2), (730, 3));
+    }
+
+    /// A versão antiga que a nuvem copiou para a própria lixeira já saiu com o
+    /// `serverSideCopyBytes`; tirá-la de novo pela lista esconderia o que foi enviado.
+    #[test]
+    fn copia_no_servidor_para_a_lixeira_sai_uma_vez_so() {
+        const NA_NUVEM: &str = "Conta:.brisasync-lixeira/p/2026-12-24";
+        let itens = json!({ "transferred": [
+            item("Conta:Docs", NA_NUVEM, 1000, 1000, ""),
+            item("/l", "Conta:Docs", 1200, 1200, ""),
+            item("/l", "Conta:Docs", 9, 0, "recusado"),
+        ]});
+        let mut stats = json!({ "bytes": 2200, "transfers": 2, "errors": 1, "renames": 1, "serverSideCopies": 1, "serverSideCopyBytes": 1000 });
+        let medir = |stats: &Value| medir(stats, Some(&itens), Some(NA_NUVEM), 0);
+        let medida = medir(&stats);
+        assert_eq!((medida.bytes, medida.arquivos), (1200, 1));
+        // Sem cópia no servidor, foi e voltou por este computador.
+        stats["serverSideCopies"] = 0.into();
+        stats["serverSideCopyBytes"] = 0.into();
+        assert_eq!(medir(&stats).bytes, 1200);
+        // No mesmo disco do Windows a letra não é uma conta.
+        let lista = json!({ "transferred": [item("C:/Docs", "C:/lixeira", 5, 5, "")] });
+        assert_eq!(ver_itens(&lista, "C:/lixeira", true).na_lixeira, 1);
     }
 
     #[test]
@@ -996,7 +1039,10 @@ mod tests {
     #[test]
     fn a_lixeira_e_reconhecida_no_formato_do_windows() {
         let lista = json!({ "transferred": [item("D:/Docs", "//?/C:/Dados/lixeira/p", 5, 5, "")] });
-        assert_eq!(ver_itens(&lista, r"c:\Dados\lixeira\p").na_lixeira, 1);
+        assert_eq!(
+            ver_itens(&lista, r"c:\Dados\lixeira\p", false).na_lixeira,
+            1
+        );
     }
 
     #[test]
