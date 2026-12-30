@@ -450,6 +450,11 @@ Cada pasta é um par `conta:caminho ←→ pasta local`. O app usa `sync/bisync`
   versão escolhida, ou um arquivo com o nome dela, a rodada seguinte abre outro
   conflito, com as duas. Sem conseguir guardar a que sai, o app não mexe nela, avisa na
   atividade, e a rodada seguinte leva a escolha.
+  A tela Lixeira só mostra o tamanho da lixeira da nuvem: para recuperar uma versão que
+  só existia lá, procure pelo site do provedor em
+  `.brisasync-lixeira/<id da pasta>/<dia>/.brisasync-rodada-…/`.
+- Voltar para a 1.2.1 e salvar os Ajustes nela faz horário, bateria, rede limitada e o
+  limite de exclusões voltarem ao padrão na 1.3.0. Pastas e backups não mudam.
 - Um conflito novo num arquivo cujo conflito anterior ainda não foi resolvido toma o
   lugar das cópias antigas, que vão para a lixeira. A da nuvem guarda uma versão por
   dia: se a cópia `..path1` também foi mudada ou apagada no computador, a versão
