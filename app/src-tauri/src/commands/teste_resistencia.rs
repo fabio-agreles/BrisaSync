@@ -1471,8 +1471,10 @@ impl Teste {
         if barrar {
             let ocupada = |pastas: Vec<String>| pastas.iter().any(|id| id == "parada");
             // Os pedidos primeiro: um que acabe entre as duas leituras já deixou a tarefa.
-            let pedida = self.comum.pedidos_em_curso.lock().unwrap();
-            let pedida = pedida.contains(&"parada");
+            let pedida = {
+                let pedidos = self.comum.pedidos_em_curso.lock().unwrap();
+                pedidos.contains(&"parada")
+            };
             let antes = pedida || ocupada(app.pastas_em_andamento().await);
             let resposta = super::start_profile_auto(&app, "parada").await;
             let depois = ocupada(app.pastas_em_andamento().await);
