@@ -1246,19 +1246,19 @@ async fn mover(
     fim.map(|()| nomes)
 }
 
-/// Move `de` para `para` na conta `fs`, sem mexer em nada se o lugar foi ocupado (ver
-/// o que se aceita, no alto). Com o `core/stats` da tarefa, para `foi_movido`.
+/// Move `de` para `para`, os dois como `(fs, caminho)` da mesma conta, sem mexer em nada
+/// se o lugar foi ocupado (ver o que se aceita, no alto). Com o `core/stats` da tarefa,
+/// para `foi_movido`.
 pub(super) async fn mover_no_servidor(
     state: &AppState,
-    fs: &str,
-    de: &str,
-    para: &str,
+    de: (&str, &str),
+    para: (&str, &str),
 ) -> (AppResult<Value>, Option<Value>) {
     let params = json!({
-        "srcFs": fs,
-        "srcRemote": de,
-        "dstFs": fs,
-        "dstRemote": para,
+        "srcFs": de.0,
+        "srcRemote": de.1,
+        "dstFs": para.0,
+        "dstRemote": para.1,
         // Onde não dá para mover (outra unidade), o rclone baixaria e enviaria
         // direto no nome final. O teto o faz desistir antes de gravar.
         "_config": { "IgnoreExisting": true, "MaxTransfer": 1, "CutoffMode": "HARD" },
@@ -1278,7 +1278,7 @@ pub(super) fn foi_movido(stats: &Value) -> bool {
 async fn mover_um(c: &Copia<'_>, provisorio: &str, nome: &str) -> Result<Movido, Parada> {
     let de = format!("{provisorio}/{nome}");
     let para = juntar(&c.dst_dir, nome);
-    let (feito, stats) = mover_no_servidor(c.state, &c.conta_fs, &de, &para).await;
+    let (feito, stats) = mover_no_servidor(c.state, (&c.conta_fs, &de), (&c.conta_fs, &para)).await;
     let respondeu = match &feito {
         Ok(_) => true,
         Err(erro) => erro.code.as_deref() == Some(crate::rclone::RECUSADO_PELO_RC),

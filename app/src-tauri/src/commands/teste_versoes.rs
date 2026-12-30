@@ -620,7 +620,11 @@ async fn lugar_ocupado_na_nuvem_nao_e_trocado() {
     escrever(&p.nuvem, "novo.txt", "da pessoa");
     escrever(&p.raiz.join("base"), "provisorio/x.txt", "versão");
     let mover = |para: &'static str| {
-        versoes::mover_sem_substituir(&p.state, &fs_da_conta, "provisorio/x.txt", para)
+        versoes::mover_sem_substituir(
+            &p.state,
+            (&fs_da_conta, "provisorio/x.txt"),
+            (&fs_da_conta, para),
+        )
     };
     assert!(!mover("nuvem/novo.txt").await.unwrap());
     assert_eq!(

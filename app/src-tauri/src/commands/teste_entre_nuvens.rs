@@ -81,13 +81,23 @@ pub(super) fn conta_do_tipo(nome: &str, tipo: &str, url: &str) -> String {
 
 /// `rclone serve webdav` de `dir`, só neste computador: o processo e a porta.
 pub(super) async fn servir_webdav(dir: &Path, cache: &str) -> (std::process::Child, u16) {
+    servir_webdav_com(dir, cache, &[]).await
+}
+
+pub(super) async fn servir_webdav_com(
+    dir: &Path,
+    cache: &str,
+    opcoes: &[&str],
+) -> (std::process::Child, u16) {
     let porta = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap()
         .port();
     let processo = std::process::Command::new(Rclone::find_binary().unwrap())
-        .args(["serve", "webdav", "--dir-cache-time", cache, "--addr"])
+        .args(["serve", "webdav"])
+        .args(opcoes)
+        .args(["--dir-cache-time", cache, "--addr"])
         .arg(format!("127.0.0.1:{porta}"))
         .arg(dir)
         .stderr(std::process::Stdio::null())

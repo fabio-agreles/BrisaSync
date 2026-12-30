@@ -419,6 +419,8 @@ pub(crate) use teste_bisync::registro_falso as registro_de_tarefa;
 mod teste_condicoes;
 
 #[cfg(test)]
+mod teste_conflitos;
+#[cfg(test)]
 mod teste_entre_nuvens;
 
 #[cfg(all(test, unix))]

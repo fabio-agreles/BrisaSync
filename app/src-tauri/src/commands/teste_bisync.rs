@@ -684,9 +684,15 @@ async fn resolver_conflito_sem_force_chega_a_nuvem() {
     )
     .unwrap();
     aplicar_no_disco(&local, &passos, &estado_dir.join("lixeira")).unwrap();
-    espelhar_na_nuvem(&state, &nuvem.to_string_lossy(), "", &passos)
-        .await
-        .expect("espelho na nuvem");
+    espelhar_na_nuvem(
+        &state,
+        &nuvem.to_string_lossy(),
+        "",
+        &passos,
+        &lixeira_da_nuvem_de_teste(&nuvem),
+    )
+    .await
+    .expect("espelho na nuvem");
 
     let params = parametros_do_bisync(
         &nuvem.to_string_lossy(),
@@ -711,7 +717,15 @@ async fn resolver_conflito_sem_force_chega_a_nuvem() {
     }
 
     state.rclone.stop().await;
-    for dir in [&nuvem, &local, &lixeira, &workdir, &estado_dir] {
+    let lixeira_da_nuvem = PathBuf::from(lixeira_da_nuvem_de_teste(&nuvem));
+    for dir in [
+        &nuvem,
+        &local,
+        &lixeira,
+        &workdir,
+        &estado_dir,
+        &lixeira_da_nuvem,
+    ] {
         let _ = fs::remove_dir_all(dir);
     }
 }
@@ -756,9 +770,15 @@ async fn resolucao_nao_libera_exclusoes_alheias() {
     )
     .unwrap();
     aplicar_no_disco(&local, &passos, &estado_dir.join("lixeira")).unwrap();
-    espelhar_na_nuvem(&state, &nuvem.to_string_lossy(), "", &passos)
-        .await
-        .expect("espelho na nuvem");
+    espelhar_na_nuvem(
+        &state,
+        &nuvem.to_string_lossy(),
+        "",
+        &passos,
+        &lixeira_da_nuvem_de_teste(&nuvem),
+    )
+    .await
+    .expect("espelho na nuvem");
 
     let params = parametros_do_bisync(
         &nuvem.to_string_lossy(),
@@ -787,7 +807,15 @@ async fn resolucao_nao_libera_exclusoes_alheias() {
     );
 
     state.rclone.stop().await;
-    for dir in [&nuvem, &local, &lixeira, &workdir, &estado_dir] {
+    let lixeira_da_nuvem = PathBuf::from(lixeira_da_nuvem_de_teste(&nuvem));
+    for dir in [
+        &nuvem,
+        &local,
+        &lixeira,
+        &workdir,
+        &estado_dir,
+        &lixeira_da_nuvem,
+    ] {
         let _ = fs::remove_dir_all(dir);
     }
 }
@@ -829,9 +857,15 @@ async fn resolver_conflito_em_pasta_minima_para_na_trava_ja_resolvido() {
     )
     .unwrap();
     aplicar_no_disco(&local, &passos, &estado_dir.join("lixeira")).unwrap();
-    espelhar_na_nuvem(&state, &nuvem.to_string_lossy(), "", &passos)
-        .await
-        .expect("espelho na nuvem");
+    espelhar_na_nuvem(
+        &state,
+        &nuvem.to_string_lossy(),
+        "",
+        &passos,
+        &lixeira_da_nuvem_de_teste(&nuvem),
+    )
+    .await
+    .expect("espelho na nuvem");
 
     let params = |confirmar: bool| {
         parametros_do_bisync(
@@ -865,7 +899,15 @@ async fn resolver_conflito_em_pasta_minima_para_na_trava_ja_resolvido() {
     assert!(nuvem.join("outro.txt").is_file());
 
     state.rclone.stop().await;
-    for dir in [&nuvem, &local, &lixeira, &workdir, &estado_dir] {
+    let lixeira_da_nuvem = PathBuf::from(lixeira_da_nuvem_de_teste(&nuvem));
+    for dir in [
+        &nuvem,
+        &local,
+        &lixeira,
+        &workdir,
+        &estado_dir,
+        &lixeira_da_nuvem,
+    ] {
         let _ = fs::remove_dir_all(dir);
     }
 }
@@ -906,7 +948,14 @@ async fn espelho_nao_sobrescreve_arquivo_da_nuvem() {
         ("nota (nuvem).txt", "nota (local).txt"),
     )
     .unwrap();
-    let resultado = espelhar_na_nuvem(&state, &nuvem.to_string_lossy(), "", &passos).await;
+    let resultado = espelhar_na_nuvem(
+        &state,
+        &nuvem.to_string_lossy(),
+        "",
+        &passos,
+        &lixeira_da_nuvem_de_teste(&nuvem),
+    )
+    .await;
     assert!(
         resultado.is_err(),
         "o espelho devia recusar o destino ocupado"
@@ -915,11 +964,20 @@ async fn espelho_nao_sobrescreve_arquivo_da_nuvem() {
         fs::read_to_string(nuvem.join("nota.txt")).unwrap(),
         "novo na nuvem"
     );
-    // Parou antes de descartar: as duas cópias continuam na nuvem.
-    assert!(nuvem.join("nota.txt..path1").is_file());
-    assert!(nuvem.join("nota.txt..path2").is_file());
+    // As duas cópias saíram do caminho do conflito novo, para a lixeira.
+    let guardados = || {
+        let lidos = walk(Path::new(&lixeira_da_nuvem_de_teste(&nuvem)));
+        let textos = lidos.iter().map(|c| fs::read_to_string(c).unwrap());
+        textos.collect::<std::collections::BTreeSet<_>>()
+    };
+    let duas = ["versão da nuvem", "versão do computador"].map(String::from);
+    assert_eq!(guardados(), duas.clone().into());
+    assert!(!nuvem.join("nota.txt..path1").exists());
+    assert!(!nuvem.join("nota.txt..path2").exists());
 
-    // O mesmo vale para as variantes de "manter as duas".
+    // Em "manter as duas" a variante ocupada também fica, e as cópias também.
+    escrever(&nuvem, "nota.txt..path1", "versão da nuvem");
+    escrever(&nuvem, "nota.txt..path2", "versão do computador");
     escrever(&nuvem, "nota (nuvem).txt", "variante antiga");
     let passos = plano_de_resolucao(
         "both",
@@ -929,7 +987,14 @@ async fn espelho_nao_sobrescreve_arquivo_da_nuvem() {
         ("nota (nuvem).txt", "nota (local).txt"),
     )
     .unwrap();
-    let resultado = espelhar_na_nuvem(&state, &nuvem.to_string_lossy(), "", &passos).await;
+    let resultado = espelhar_na_nuvem(
+        &state,
+        &nuvem.to_string_lossy(),
+        "",
+        &passos,
+        &lixeira_da_nuvem_de_teste(&nuvem),
+    )
+    .await;
     assert!(resultado.is_err());
     assert_eq!(
         fs::read_to_string(nuvem.join("nota (nuvem).txt")).unwrap(),
@@ -938,7 +1003,15 @@ async fn espelho_nao_sobrescreve_arquivo_da_nuvem() {
     assert!(nuvem.join("nota.txt..path1").is_file());
 
     state.rclone.stop().await;
-    for dir in [&nuvem, &local, &lixeira, &workdir, &estado_dir] {
+    let lixeira_da_nuvem = PathBuf::from(lixeira_da_nuvem_de_teste(&nuvem));
+    for dir in [
+        &nuvem,
+        &local,
+        &lixeira,
+        &workdir,
+        &estado_dir,
+        &lixeira_da_nuvem,
+    ] {
         let _ = fs::remove_dir_all(dir);
     }
 }

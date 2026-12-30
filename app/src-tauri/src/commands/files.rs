@@ -1,6 +1,7 @@
 use super::{
     completar_onedrive, falha_manual_conta, list_accounts_inner, remote_fs, require_account,
     sincronia::start_profile_depois_do_envio, snapshot, split_remote, start_profile,
+    versoes::mover_sem_substituir,
 };
 use crate::{
     error::{AppError, AppResult},
@@ -1695,7 +1696,12 @@ pub(super) async fn resolver_com_a_pasta_reservada(
     // (`exclusoes::porcentagem`). Mesmo assim a resolução já está nos dois
     // lados, e confirmar só acerta as listagens.
     if let Some(pasta_rel) = pasta_relativa(raiz, folder) {
-        if let Err(erro) = espelhar_na_nuvem(state, remote, &pasta_rel, &passos).await {
+        let conta = remote.split(':').next().unwrap_or(remote);
+        let lixeira = super::sincronia::lixeira_da_nuvem_do_dia(conta, profile_id, now_ms());
+        let espelhado = espelhar_na_nuvem(state, remote, &pasta_rel, &passos, &lixeira).await;
+        // Mesmo numa falha no meio pode ter entrado algo nela.
+        state.lixeira_nuvem.invalidar(conta);
+        if let Err(erro) = espelhado {
             state
                 .push_activity(
                     "info",
@@ -1847,13 +1853,19 @@ fn desfazer_renomeacoes(pasta: &Path, feitos: &[(&str, &str)]) -> Vec<String> {
 }
 
 /// Repete o plano na nuvem (`fs` é o remoto do perfil, `pasta_rel` a pasta do
-/// conflito dentro dele). Para no primeiro erro: um `Descartar` depois de um
-/// `Renomear` que falhou apagaria a única cópia da versão escolhida.
+/// conflito dentro dele, `lixeira` a do dia, na mesma conta).
+///
+/// Nada é apagado nem substituído lá: alguém pode ter salvado uma versão que este
+/// computador ainda não viu. O que sai vai para a lixeira, e vai **antes** das
+/// renomeações: com a escolhida já no lugar e a outra ainda com o nome de conflito,
+/// uma queda deixaria a rodada seguinte criar outro conflito por cima dela. Para no
+/// primeiro erro, com tudo ainda na nuvem, e a rodada seguinte leva a escolha.
 pub(crate) async fn espelhar_na_nuvem(
     state: &AppState,
     fs: &str,
     pasta_rel: &str,
     passos: &[Passo],
+    lixeira: &str,
 ) -> AppResult<()> {
     let caminho = |nome: &str| {
         if pasta_rel.is_empty() {
@@ -1863,58 +1875,53 @@ pub(crate) async fn espelhar_na_nuvem(
         }
     };
     state.rclone.ensure().await?;
+    let descartes = passos.iter().filter_map(|passo| match passo {
+        Passo::Descartar(nome) => Some(nome),
+        Passo::Renomear { .. } => None,
+    });
+    for nome in descartes.clone() {
+        guardar_na_lixeira_da_nuvem(state, fs, &caminho(nome), lixeira).await?;
+    }
     for passo in passos {
-        match passo {
-            Passo::Renomear { de, para } => {
-                // `movefile` sobrescreve o destino sem avisar. Um arquivo com
-                // esse nome na nuvem (criado depois do conflito e ainda não
-                // baixado, ou uma variante antiga) seria perdido; o disco local
-                // não sabe dele. Destino ocupado, ou consulta que falhou, para o
-                // espelho: a rodada normal trata a colisão como conflito.
-                let destino = state
-                    .rclone
-                    .call(
-                        "operations/stat",
-                        json!({ "fs": fs, "remote": caminho(para) }),
-                        Duration::from_secs(60),
-                    )
-                    .await?;
-                if !destino["item"].is_null() {
-                    return Err(AppError::new(crate::idioma::escolhe(format!(
-                        "já existe \"{para}\" na nuvem; a resolução não foi repetida lá"
-                    ), format!(
-                        "\"{para}\" already exists in the cloud; the resolution was not repeated there"
-                    ))));
-                }
-                let (movido, stats) = state
-                    .rclone
-                    .call_transferencia(
-                        "operations/movefile",
-                        json!({
-                            "srcFs": fs,
-                            "srcRemote": caminho(de),
-                            "dstFs": fs,
-                            "dstRemote": caminho(para)
-                        }),
-                        Duration::from_secs(600),
-                    )
-                    .await;
-                crate::volume::contar_movido(state, fs, &stats.unwrap_or_default());
-                movido?;
-            }
-            Passo::Descartar(nome) => {
-                state
-                    .rclone
-                    .call(
-                        "operations/deletefile",
-                        json!({ "fs": fs, "remote": caminho(nome) }),
-                        Duration::from_secs(120),
-                    )
-                    .await?;
-            }
+        let Passo::Renomear { de, para } = passo else {
+            continue;
+        };
+        let (origem, destino) = (caminho(de), caminho(para));
+        // Um arquivo com o nome escolhido na nuvem foi criado depois do conflito, e o
+        // disco daqui não sabe dele: fica, e a rodada normal trata como conflito.
+        let livre = tipo_na_nuvem(state, fs, &destino).await?.is_none();
+        if livre && mover_sem_substituir(state, (fs, &origem), (fs, &destino)).await? {
+            continue;
         }
+        // Esse conflito novo vai usar o nome da cópia da escolhida, que não pode estar
+        // lá. Em "manter as duas" os nomes são outros.
+        if descartes.clone().next().is_some() {
+            guardar_na_lixeira_da_nuvem(state, fs, &origem, lixeira).await?;
+        }
+        return Err(AppError::new(crate::idioma::escolhe(
+            format!("já existe \"{para}\" na nuvem; a resolução não foi repetida lá"),
+            format!(
+                "\"{para}\" already exists in the cloud; the resolution was not repeated there"
+            ),
+        )));
     }
     Ok(())
+}
+
+/// Move `caminho` para uma pasta nova dentro da `lixeira` do dia, com o nome que as
+/// versões anteriores e a limpeza já leem: nada guardado antes, nem com outra caixa, é
+/// trocado. Sem conseguir mover, o arquivo fica onde está. Se ele já não existe, nada.
+async fn guardar_na_lixeira_da_nuvem(
+    state: &AppState,
+    fs: &str,
+    caminho: &str,
+    lixeira: &str,
+) -> AppResult<()> {
+    let guardado = format!("{}{}/{caminho}", super::backup::RODADA, super::new_id());
+    if mover_sem_substituir(state, (fs, caminho), (lixeira, &guardado)).await? {
+        return Ok(());
+    }
+    Err(erro_sem_nome_livre())
 }
 
 fn action_label(action: &str) -> &'static str {

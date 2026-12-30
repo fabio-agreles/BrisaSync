@@ -714,7 +714,7 @@ async fn restaurar_na_nuvem(
         if tipo_na_nuvem(state, &conta_fs, &destino).await?.is_some() {
             continue;
         }
-        if mover_sem_substituir(state, &conta_fs, &provisorio, &destino).await? {
+        if mover_sem_substituir(state, (&conta_fs, &provisorio), (&conta_fs, &destino)).await? {
             // Como a do computador: um nome já usado antes pode estar numa lista velha.
             let ids = std::slice::from_ref(&pasta.id);
             super::listas::esquecer_o_que_chegou_na_nuvem(state, ids, &destino, true, |_| true)
@@ -733,20 +733,20 @@ fn com_numero(nome: &str, n: usize) -> String {
     }
 }
 
-/// Leva `de` para `para`, na mesma conta. `false` = o lugar foi ocupado, e nada mudou.
+/// Leva `de` para `para`, os dois como `(fs, caminho)` da mesma conta. `false` = o lugar
+/// foi ocupado, e nada mudou.
 pub(super) async fn mover_sem_substituir(
     state: &AppState,
-    fs: &str,
-    de: &str,
-    para: &str,
+    de: (&str, &str),
+    para: (&str, &str),
 ) -> AppResult<bool> {
-    let (feito, stats) = mover_no_servidor(state, fs, de, para).await;
+    let (feito, stats) = mover_no_servidor(state, de, para).await;
     if let (Ok(_), Some(stats)) = (&feito, &stats) {
-        crate::volume::contar_movido(state, fs, stats);
+        crate::volume::contar_movido(state, de.0, stats);
         return Ok(foi_movido(stats));
     }
     // Sem a resposta inteira: se saiu do provisório, foi para o lugar.
-    match tipo_na_nuvem(state, fs, de).await? {
+    match tipo_na_nuvem(state, de.0, de.1).await? {
         None => Ok(true),
         Some(_) => feito.map(|_| false),
     }

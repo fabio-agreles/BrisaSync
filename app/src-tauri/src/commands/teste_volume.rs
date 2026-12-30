@@ -280,6 +280,7 @@ async fn copias_da_aba_arquivos_somam_e_as_da_propria_nuvem_nao() {
             de: "f1.txt".into(),
             para: "g1.txt".into(),
         }],
+        &texto(&p.raiz.join("sem-uso")),
     )
     .await
     .unwrap();
