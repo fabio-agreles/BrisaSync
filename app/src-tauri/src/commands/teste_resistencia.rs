@@ -238,6 +238,8 @@ struct Registro {
     na_lixeira_da_nuvem: HashMap<PathBuf, Lido>,
     /// Os que saíram dela porque outra versão do mesmo dia tomou o lugar.
     substituidos: HashSet<u64>,
+    /// Arquivos da nuvem que a pessoa tirou do lugar desde o fim da última rodada.
+    tirados_da_nuvem: HashSet<PathBuf>,
     /// Quantas trocas na lixeira da nuvem pararam no meio (limite aceito).
     trocas_no_meio: usize,
     /// A origem de cada backup, como a pessoa a deixou.
@@ -267,6 +269,8 @@ struct Comum {
     registro: Mutex<Registro>,
     /// Só um por vez mexe na lixeira e a compara.
     lixeira: tokio::sync::Mutex<()>,
+    /// O fim de uma rodada e a vista das lixeiras das nuvens são uma coisa só.
+    lixeiras_das_nuvens: tokio::sync::Mutex<()>,
     bases: [PathBuf; 2],
     /// Os lados de cada pasta e as lixeiras.
     lugares: Vec<PathBuf>,
@@ -310,6 +314,12 @@ impl Comum {
     /// ser cortada: ela pode ter parado entre tirar a versão antiga e pôr a seguinte, que
     /// então ainda está na pasta.
     async fn ver_lixeiras_das_nuvens(&self, state: &AppState, interrompidas: &[String]) {
+        let _so_um = self.lixeiras_das_nuvens.lock().await;
+        self.anotar_lixeiras_das_nuvens(state, interrompidas).await;
+    }
+
+    /// `ver_lixeiras_das_nuvens`, com a trava já nas mãos.
+    async fn anotar_lixeiras_das_nuvens(&self, state: &AppState, interrompidas: &[String]) {
         let rodando = state.pastas_rodando().await;
         let mut registro = self.registro.lock().unwrap();
         let conhecidos: Vec<_> = registro.na_lixeira_da_nuvem.keys().cloned().collect();
@@ -324,8 +334,12 @@ impl Comum {
                 continue;
             }
             let antes = registro.na_lixeira_da_nuvem.remove(&lugar);
-            let seguinte = na_pasta.and_then(|(_, atual)| ler(&atual, true));
-            if !cortada || !matches!(seguinte, Some(Lido::Inteiro(_) | Lido::Vazio)) {
+            // Se a pessoa a tirou de lá nesse instante, o motor não teve o que guardar.
+            let seguinte = na_pasta.is_some_and(|(_, atual)| {
+                registro.tirados_da_nuvem.contains(&atual)
+                    || matches!(ler(&atual, true), Some(Lido::Inteiro(_) | Lido::Vazio))
+            });
+            if !cortada || !seguinte {
                 continue;
             }
             registro.trocas_no_meio += 1;
@@ -342,6 +356,13 @@ impl Comum {
                 }
             }
         }
+    }
+
+    /// A pasta de um arquivo que está na nuvem.
+    fn id_na_nuvem(&self, lugar: &Path) -> Option<String> {
+        let dentro = self.bases.iter().find_map(|b| lugar.strip_prefix(b).ok())?;
+        let id = dentro.components().next()?;
+        Some(id.as_os_str().to_string_lossy().into_owned())
     }
 
     /// Onde um conteúdo inteiro está agora.
@@ -363,6 +384,10 @@ impl Comum {
     /// outro. O resto volta a ser devido como tudo.
     fn acertar_os_da_rodada(&self, em_andamento: &[String]) {
         let mut registro = self.registro.lock().unwrap();
+        registro.tirados_da_nuvem.retain(|lugar| {
+            let id = self.id_na_nuvem(lugar);
+            id.is_some_and(|id| em_andamento.contains(&id))
+        });
         let prontos: Vec<_> = registro
             .durante_a_rodada
             .iter()
@@ -390,6 +415,9 @@ impl Comum {
         registro
             .durante_a_rodada
             .retain(|_, (_, lugar)| lugar != caminho);
+        if self.id_na_nuvem(caminho).is_some() {
+            registro.tirados_da_nuvem.insert(caminho.to_path_buf());
+        }
     }
 
     /// A limpeza que o monitor faz depois das rodadas. Só pode sair o que tem ao menos
@@ -450,9 +478,16 @@ async fn tique(comum: &Comum, state: &AppState, esperas: &mut HashMap<(u64, u64)
         return;
     }
     let mut concluidas = 0;
+    let vendo = comum.lixeiras_das_nuvens.lock().await;
+    let mut falharam = Vec::new();
     for (id, record) in state.pending_jobs().await {
         if monitor::aplicar_se_terminou(state, id, record.geracao).await {
             concluidas += 1;
+            let pastas = state.profiles.lock().await;
+            let falhou = |p: &Profile| p.id == record.profile_id && p.last_error.is_some();
+            if pastas.iter().any(falhou) {
+                falharam.push(record.profile_id);
+            }
             continue;
         }
         let Some(lida) = monitor::ler_tarefa(state, id, record.geracao).await else {
@@ -492,7 +527,8 @@ async fn tique(comum: &Comum, state: &AppState, esperas: &mut HashMap<(u64, u64)
         concluidas += 1;
     }
     if concluidas > 0 {
-        comum.ver_lixeiras_das_nuvens(state, &[]).await;
+        comum.anotar_lixeiras_das_nuvens(state, &falharam).await;
+        drop(vendo);
         comum.concluidas.fetch_add(concluidas, Ordering::SeqCst);
         comum.limpar(state).await;
         state.prune_jobs(12).await;
@@ -665,6 +701,7 @@ impl Teste {
             app: RwLock::new(Arc::new(state)),
             registro: Mutex::default(),
             lixeira: tokio::sync::Mutex::new(()),
+            lixeiras_das_nuvens: tokio::sync::Mutex::new(()),
             bases,
             lugares,
             dados,
