@@ -399,9 +399,14 @@ async fn interromper(destino: Destino, na_fase: Fase, matar: bool) {
         let Some((fase, feitos)) = c.fase() else {
             return false;
         };
+        // Com limite de banda o motor grava o último pedaço antes de esperar a vez
+        // dele: um `.partial` do tamanho certo ainda não subiu.
         let subiram = || {
             let provisorios = c.provisorios_agora();
-            provisorios.values().filter(|d| d.len() == tamanho).count()
+            let inteiro = |(nome, dados): &(&String, &Vec<u8>)| {
+                !nome.ends_with(".partial") && dados.len() == tamanho
+            };
+            provisorios.iter().filter(inteiro).count()
         };
         fase == na_fase && (feitos >= 3 || (fase == Fase::Enviando && subiram() >= 3))
     })
