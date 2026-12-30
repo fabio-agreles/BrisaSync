@@ -489,10 +489,13 @@ Cada pasta é um par `conta:caminho ←→ pasta local`. O app usa `sync/bisync`
   números do rclone também ficam parados (medido com 40 GB, no 1.75.2).
 - Fechar a janela **não** encerra o app: ele continua na bandeja. Use **Sair** nos
   ajustes ou o menu da bandeja.
-- Se outra pessoa salva um arquivo na nuvem enquanto o BrisaSync envia esse mesmo
-  arquivo, a versão dela pode sumir sem ir para a lixeira. O rclone sozinho faz igual
-  (medido no 1.75.2 e no 1.76.1, com um servidor WebDAV; em outras nuvens, não foi
-  medido). A janela é a do envio daquele arquivo.
+- Arquivo salvo no lado que recebe, com a rodada em curso: se o outro lado também tem
+  uma versão nova dele, e ela está sendo copiada ou espera a vez na mesma rodada, a que
+  acabou de ser salva pode sumir sem ir para a lixeira. Vale para o computador e para a
+  nuvem, com arquivo novo ou já existente. O rclone olha o destino no começo da rodada,
+  guarda a versão antiga e não confere de novo ao gravar. É dele: medido sem o app, no
+  1.75.2 e no 1.76.1, e já era assim na 1.2.1. A janela vai do começo da rodada até a
+  cópia daquele arquivo terminar, e numa rodada grande pode ser longa.
 - O bisync altera arquivos nos dois lados por definição. Use uma pasta descartável
   no primeiro teste.
 
