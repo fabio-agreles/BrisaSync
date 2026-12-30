@@ -158,6 +158,19 @@ async fn regras_comuns_como_no_rclone() {
         "[a-c]",
         "[^a-c]",
         "[^/]",
+        "[!a-c]",
+        "[!!]",
+        "[!^a]",
+        "[^!a]",
+        "[^-]",
+        "[^-Z]",
+        "[!-Z]*",
+        "[\\!a]*",
+        "a[!x]b",
+        "a[!x]b/**",
+        "*[^x]a",
+        "{[!a],7}",
+        "{*[!x],7}/**",
         "a[/]b",
         "a[^x]b",
         "/a/*/**",
@@ -181,10 +194,10 @@ async fn regras_comuns_como_no_rclone() {
 
 #[tokio::test]
 async fn regras_ao_acaso_como_no_rclone() {
-    const PEDACOS: [&str; 26] = [
+    const PEDACOS: [&str; 28] = [
         "a", "b", "ab", "!", ".txt", ".", "/", "/", "*", "*", "**", "?", "[ab]", "[!a]", "[^a]",
-        "[^ab]", "[a-c]", "[^!]", "{a,b}", "{a,*}", "{?,b/a}", "\\*", "7", "{[^a],c}", "Fotos",
-        "\\d",
+        "[^ab]", "[a-c]", "[^!]", "{a,b}", "{a,*}", "{?,b/a}", "\\*", "7", "{[^a],c}", "{[!a],7}",
+        "[!b]", "Fotos", "\\d",
     ];
     let mut semente = 20_261_227_u64;
     let mut ate = |n: usize| {
@@ -201,7 +214,7 @@ async fn regras_ao_acaso_como_no_rclone() {
                     .map(|_| PEDACOS[ate(PEDACOS.len())])
                     .collect::<String>()
             })
-            .filter(|regra| validar_regra(regra).is_ok() || regra.contains("[!"))
+            .filter(|regra| validar_regra(regra).is_ok())
             .filter(|regra| !regra.contains("***"))
             .map(|regra| format!("- {regra}"))
             .collect();

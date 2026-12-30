@@ -5,8 +5,9 @@
 //!
 //! * `*` casa qualquer sequência sem `/`; `**` casa qualquer sequência, com `/`;
 //! * `?` casa um caractere que não seja `/`;
-//! * `[abc]`, `[a-z]` são classes de caracteres, e `[^a]` é a negada, que casa até
-//!   a `/`. `[!a]` é "`!` ou `a`": o rclone não a nega;
+//! * `[abc]`, `[a-z]` são classes de caracteres; `[!a]` e `[^a]` são a negada, que não
+//!   casa com a `/` (o rclone põe uma `/` no começo da lista, e `[^-a]` vira a faixa
+//!   de `/` a `a`);
 //! * `{a,b}` são alternativas (podem conter curingas);
 //! * `\x` torna `x` literal, menos nos conjuntos (`\d`, `\w`, `\s` e os negados) e
 //!   nos códigos (`\t`, `\x41`);
@@ -123,7 +124,6 @@ pub(crate) fn validar_regra(regra: &str) -> Result<(), String> {
     // para isso prenderia a segunda.
     let problema = match percorrer(padrao) {
         Err(problema) => Some(problema),
-        Ok(lida) if lida.com_exclamacao => Some(Problema::Exclamacao),
         Ok(_) => compilar(true, padrao).1.map(Problema::from),
     };
     let (pt, en) = match problema {
@@ -139,10 +139,6 @@ pub(crate) fn validar_regra(regra: &str) -> Result<(), String> {
             "'\\' antes de uma letra que não precisa dele (para pastas, use '/')",
             "'\\' before a letter that does not need it (for folders, use '/')",
         ),
-        Some(Problema::Exclamacao) => (
-            "para dizer \"menos estes\" use '[^', não '[!'",
-            "to say \"except these\" use '[^', not '[!'",
-        ),
     };
     Err(crate::idioma::escolhe(
         format!("regra inválida \"{padrao}\": {pt}"),
@@ -157,8 +153,6 @@ enum Problema {
     Estrelas,
     Faixa,
     Barra,
-    /// O rclone aceita, mas lê `[!a]` como "`!` ou `a`".
-    Exclamacao,
 }
 
 impl From<SemPar> for Problema {
@@ -172,7 +166,7 @@ impl From<SemPar> for Problema {
 
 /// Quantas chaves a regra abre uma dentro da outra.
 pub(crate) fn profundidade_das_chaves(regra: &str) -> usize {
-    percorrer(regra.trim()).map_or(usize::MAX, |lida| lida.profundidade)
+    percorrer(regra.trim()).unwrap_or(usize::MAX)
 }
 
 /// Uma regra que já estava gravada derruba a lista do rclone?
@@ -180,23 +174,51 @@ pub(crate) fn recusada_pelo_rclone(regra: &str) -> bool {
     percorrer(regra.trim()).is_err()
 }
 
-struct Lida {
-    /// Quantas chaves abre uma dentro da outra.
-    profundidade: usize,
-    /// Tem uma classe que começa com `!`.
-    com_exclamacao: bool,
+/// Reescreve uma regra gravada até a 1.2.1 para continuar ignorando o mesmo. O motor
+/// daquelas versões lia `[!a]` como "`!` ou `a`" e `[^-a]` como "menos `-` e `a`"; o de
+/// agora nega a primeira e lê uma faixa na segunda. Com a `\` os dois leem igual.
+pub(crate) fn com_a_leitura_antiga(regra: &str) -> String {
+    if regra.contains("{{") {
+        return regra.to_string();
+    }
+    let p: Vec<char> = regra.chars().collect();
+    let mut nova = String::with_capacity(regra.len() + 1);
+    let (mut i, mut na_classe) = (0, false);
+    while i < p.len() {
+        nova.push(p[i]);
+        match p[i] {
+            // Numa classe a `\` não protege o `]`.
+            '\\' if !na_classe || p.get(i + 1) != Some(&']') => {
+                nova.extend(p.get(i + 1));
+                i += 1;
+            }
+            '[' if !na_classe => {
+                na_classe = true;
+                match &p[i + 1..] {
+                    ['!', ..] => nova.push('\\'),
+                    ['^', '-', depois, ..] if *depois != ']' => {
+                        nova.push_str("^\\");
+                        i += 1;
+                    }
+                    _ => {}
+                }
+            }
+            ']' => na_classe = false,
+            _ => {}
+        }
+        i += 1;
+    }
+    nova
 }
 
-/// Lê o padrão uma vez, do começo ao fim, atrás do que o rclone recusa. O que há
-/// numa expressão regular (`{{…}}`) não é conferido, só o par das chaves.
-fn percorrer(padrao: &str) -> Result<Lida, Problema> {
+/// Lê o padrão uma vez, do começo ao fim, atrás do que o rclone recusa, e diz
+/// quantas chaves ele abre uma dentro da outra. O que há numa expressão regular
+/// (`{{…}}`) não é conferido, só o par das chaves.
+fn percorrer(padrao: &str) -> Result<usize, Problema> {
     let p: Vec<char> = padrao.chars().collect();
     let com_expressao = padrao.contains("{{");
     let (mut i, mut estrelas, mut abertas) = (0, 0, 0usize);
-    let mut lida = Lida {
-        profundidade: 0,
-        com_exclamacao: false,
-    };
+    let mut profundidade = 0;
     while i < p.len() {
         estrelas = if p[i] == '*' { estrelas + 1 } else { 0 };
         match p[i] {
@@ -214,14 +236,13 @@ fn percorrer(padrao: &str) -> Result<Lida, Problema> {
                 let dentro = &p[i + 1..i + 1 + tamanho.ok_or(Problema::Colchete)?];
                 if !com_expressao {
                     conferir_classe(dentro)?;
-                    lida.com_exclamacao |= dentro.first() == Some(&'!');
                 }
                 i += dentro.len() + 1;
             }
             ']' => return Err(Problema::Colchete),
             '{' => {
                 abertas += 1;
-                lida.profundidade = lida.profundidade.max(abertas);
+                profundidade = profundidade.max(abertas);
             }
             '}' => abertas = abertas.checked_sub(1).ok_or(Problema::Chave)?,
             _ => {}
@@ -231,12 +252,17 @@ fn percorrer(padrao: &str) -> Result<Lida, Problema> {
     if abertas > 0 {
         return Err(Problema::Chave);
     }
-    Ok(lida)
+    Ok(profundidade)
 }
 
 /// O que vai entre `[` e o primeiro `]`. Para o rclone a `\` não protege o `]`.
 fn conferir_classe(dentro: &[char]) -> Result<(), Problema> {
-    let c = dentro.strip_prefix(&['^']).unwrap_or(dentro);
+    let c = match dentro {
+        [] | ['!' | '^'] => return Err(Problema::Colchete),
+        // A negada é lida com uma `/` na frente.
+        ['!' | '^', resto @ ..] => &[&['/'], resto].concat(),
+        _ => dentro,
+    };
     if c.is_empty() || c.contains(&'[') {
         return Err(Problema::Colchete);
     }
@@ -453,12 +479,26 @@ fn conjunto(letra: char) -> Option<Vec<(char, char)>> {
 /// `[…]` começando em `inicio`. `None` se não fecha (vira `[` literal).
 fn classe(p: &[char], inicio: usize) -> Option<(Peca, usize)> {
     let mut i = inicio + 1;
-    let negada = p.get(i) == Some(&'^');
-    if negada {
-        i += 1;
-    }
+    let negada = matches!(p.get(i), Some('!' | '^'));
     let mut itens = Vec::new();
     let mut primeiro = true;
+    if negada {
+        i += 1;
+        // Como se houvesse uma `/` antes do primeiro, que pode abrir uma faixa.
+        match p.get(i..) {
+            Some(['-', '\\', fim, ..]) => {
+                itens.push(('/', *fim));
+                primeiro = false;
+                i += 3;
+            }
+            Some(['-', fim, ..]) if *fim != ']' => {
+                itens.push(('/', *fim));
+                primeiro = false;
+                i += 2;
+            }
+            _ => itens.push(('/', '/')),
+        }
+    }
     while i < p.len() {
         let mut c = p[i];
         if c == ']' && !primeiro {
@@ -696,7 +736,7 @@ pub(crate) mod testes {
 
     /// O rclone recusa a lista inteira por uma destas, e aí nenhuma pasta
     /// sincroniza. As que ele aceita têm de continuar valendo.
-    pub(crate) const RECUSADAS: [&str; 28] = [
+    pub(crate) const RECUSADAS: [&str; 31] = [
         "a\\1b",
         "C:\\pasta",
         "\\x4g",
@@ -716,6 +756,9 @@ pub(crate) mod testes {
         "[]",
         "[]a]",
         "[^]",
+        "[!]",
+        "[^-+]",
+        "{b,[!]}",
         "[a[b]",
         "[\\]]",
         "[a\\]",
@@ -726,7 +769,7 @@ pub(crate) mod testes {
         "{a,b",
         "a]",
     ];
-    pub(crate) const ACEITAS: [&str; 29] = [
+    pub(crate) const ACEITAS: [&str; 35] = [
         "\\12",
         "\\x41",
         "\\pL",
@@ -754,6 +797,12 @@ pub(crate) mod testes {
         "[{]",
         "a\\",
         "\\d",
+        "[!a]*",
+        "{b,[!a-c]}",
+        "[!!]",
+        "[^-]",
+        "[!-a]",
+        "[\\!a]",
         "~$*",
         ".~lock.*#",
     ];
@@ -771,15 +820,25 @@ pub(crate) mod testes {
         }
     }
 
-    /// O rclone aceita `[!a]`, mas lê "`!` ou `a`", o contrário do que se quer.
+    /// `[!a]` e `[^a]` são a mesma coisa, e nenhuma das duas casa com a `/`, nem
+    /// dentro de chaves.
     #[test]
-    fn exclamacao_em_colchetes_sugere_o_circunflexo() {
-        for regra in ["[!a]*", "x[!.]", "{b,[!a]}"] {
-            let erro = validar_regra(regra).expect_err(regra);
-            assert!(erro.contains("[^"), "{erro}");
+    fn classe_negada_nao_passa_da_pasta() {
+        for classe in ["[!a]", "[^a]", "{[!a],zz}", "{[^a],zz}"] {
+            let f = filtro(&[&format!("- /x{classe}y")]);
+            assert!(f.exclui("xby", false), "{classe}");
+            assert!(!f.exclui("xay", false), "{classe}");
+            assert!(!f.exclui("x/y", false), "{classe}");
         }
-        for regra in ["[^a]*", "\\[!a\\]", "[a!]", "a!b"] {
-            assert_eq!(validar_regra(regra), Ok(()), "{regra:?}");
+        // Só a negada ganha a `/`: de `-` em diante vira uma faixa a partir dela.
+        let f = filtro(&["- /x[/]y", "- /[^-Z]"]);
+        assert!(f.exclui("x/y", false));
+        assert!(f.exclui("a", false) && f.exclui("-", false) && !f.exclui("B", false));
+        // Longe do começo, ou com a `\\`, é um caractere como os outros.
+        for classe in ["[a!]", "[\\!a]"] {
+            let f = filtro(&[&format!("- /{classe}")]);
+            assert!(f.exclui("a", false) && f.exclui("!", false), "{classe}");
+            assert!(!f.exclui("b", false), "{classe}");
         }
     }
 

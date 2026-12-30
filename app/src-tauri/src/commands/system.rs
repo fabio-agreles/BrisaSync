@@ -2066,7 +2066,7 @@ mod tests {
             .unwrap();
         // Uma nova ruim continua recusada, e nada muda.
         assert!(gravar(&[ruim, "***", "[z-a]"]).await.is_err());
-        assert!(gravar(&[ruim, "***", "[!b]*"]).await.is_err());
+        assert!(gravar(&[ruim, "***", "[!]*"]).await.is_err());
         assert_eq!(state.settings.lock().await.ignore_rules.len(), 5);
         gravar(&[ruim, "*.tmp", "[!a]*", "*.iso"]).await.unwrap();
         gravar(&["*.tmp", "[!a]*", "*.iso"]).await.unwrap();

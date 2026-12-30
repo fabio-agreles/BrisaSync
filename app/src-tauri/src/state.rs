@@ -540,7 +540,10 @@ impl AppState {
         let (settings, texto) = read_json::<Settings>(&caminho);
         travado(&caminho, settings.is_none(), &texto);
         aviso(texto);
-        let settings = settings.unwrap_or_default();
+        let mut settings = settings.unwrap_or_default();
+        if ajustes_ate_a_1_2_1(&caminho) {
+            regras_com_a_leitura_antiga(&mut settings, &mut profiles);
+        }
         let (niveis_de_cota, texto) =
             read_json::<HashMap<String, Nivel>>(&dir.join(crate::cota::ARQUIVO));
         aviso(texto);
@@ -1407,6 +1410,29 @@ fn ordem_ou_nada<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<usize
     Ok(valor.as_u64().and_then(|n| usize::try_from(n).ok()))
 }
 
+/// O arquivo de ajustes foi gravado até a 1.2.1? `maxExclusoes` só existe depois dela,
+/// e a primeira gravação desta versão já o põe lá.
+fn ajustes_ate_a_1_2_1(caminho: &Path) -> bool {
+    let texto = std::fs::read_to_string(caminho).unwrap_or_default();
+    serde_json::from_str::<serde_json::Value>(&texto)
+        .is_ok_and(|lido| lido.is_object() && lido.get("maxExclusoes").is_none())
+}
+
+/// As regras de ignorar continuam deixando de fora o mesmo que deixavam (ver
+/// `filtro::com_a_leitura_antiga`). As já aplicadas a cada pasta mudam junto: o
+/// efeito é o mesmo, e a diferença no texto a faria ressincronizar.
+fn regras_com_a_leitura_antiga(ajustes: &mut Settings, pastas: &mut [Profile]) {
+    for regra in &mut ajustes.ignore_rules {
+        *regra = crate::filtro::com_a_leitura_antiga(regra);
+    }
+    for aplicadas in pastas.iter_mut().filter_map(|p| p.filters_applied.as_mut()) {
+        let linhas = aplicadas
+            .split('\n')
+            .map(crate::filtro::com_a_leitura_antiga);
+        *aplicadas = linhas.collect::<Vec<_>>().join("\n");
+    }
+}
+
 /// A lista única a partir dos dois arquivos. Entre registros de mesmo id vale o
 /// de backup, e nada do arquivo dos backups vira dois sentidos: sem um modo de
 /// backup reconhecido, o registro fica com modo desconhecido (e desativado).
@@ -2002,6 +2028,63 @@ mod tests {
         // Sem backup, o arquivo novo nem aparece.
         state.save_profiles(&pastas).unwrap();
         assert!(!dir.join("profiles-backup.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Até a 1.2.1 o motor lia `[!a]` como "`!` ou `a`"; o de agora lê "menos `a`", e a
+    /// mesma regra passaria a deixar de fora quase tudo. O que a pessoa tinha continua
+    /// valendo como valia, e sem ressincronizar as pastas.
+    #[tokio::test]
+    async fn regra_com_exclamacao_da_1_2_1_continua_ignorando_o_mesmo() {
+        let dir = pasta_temporaria("exclamacao");
+        std::fs::create_dir_all(&dir).unwrap();
+        let antigo = include_str!("../tests/fixtures/v1.2.1/settings.json");
+        let regras = [
+            "[!a]*", "{b,x[!]}", "\\[!c\\]", "[^!d]", "[^-g]", "[e!]", "[\\[!]", "{{[!f]}}",
+            "*.tmp",
+        ];
+        let novas = [
+            "[\\!a]*",
+            "{b,x[\\!]}",
+            "\\[!c\\]",
+            "[^!d]",
+            "[^\\-g]",
+            "[e!]",
+            "[\\[!]",
+            "{{[!f]}}",
+            "*.tmp",
+        ];
+        let texto = |regras: &[&str]| regras.iter().map(|r| format!("- {r}")).collect::<Vec<_>>();
+        let gravar = |ajustes: &serde_json::Value| {
+            let mut pastas: serde_json::Value =
+                serde_json::from_str(include_str!("../tests/fixtures/v1.2.1/profiles.json"))
+                    .unwrap();
+            pastas[0]["filtersApplied"] = texto(&regras).join("\n").into();
+            std::fs::write(dir.join("settings.json"), ajustes.to_string()).unwrap();
+            std::fs::write(dir.join("profiles.json"), pastas.to_string()).unwrap();
+        };
+        let mut ajustes: serde_json::Value = serde_json::from_str(antigo).unwrap();
+        ajustes["ignoreRules"] = regras.to_vec().into();
+        gravar(&ajustes);
+        let state = AppState::load(dir.clone());
+        let lidos = state.settings.lock().await.clone();
+        assert_eq!(lidos.ignore_rules, novas);
+        let pastas = state.profiles.lock().await.clone();
+        assert_eq!(
+            pastas[0].filters_applied.as_deref(),
+            Some(texto(&novas).join("\n").as_str())
+        );
+        // Gravado por esta versão, a regra já foi escrita para o motor de agora.
+        let mut ajustes = serde_json::to_value(&lidos).unwrap();
+        ajustes["ignoreRules"] = regras.to_vec().into();
+        gravar(&ajustes);
+        let state = AppState::load(dir.clone());
+        assert_eq!(state.settings.lock().await.ignore_rules, regras);
+        let pastas = state.profiles.lock().await.clone();
+        assert_eq!(
+            pastas[0].filters_applied.as_deref(),
+            Some(texto(&regras).join("\n").as_str())
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
