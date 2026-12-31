@@ -177,6 +177,7 @@ async function main() {
     dashboard: "visao-geral.png",
     folders: "pastas.png",
     files: "arquivos.png",
+    trash: "lixeira.png",
     settings: "ajustes.png",
     dark: "tema-escuro.png",
   };

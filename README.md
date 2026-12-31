@@ -64,14 +64,14 @@ rclone ships inside every package: you don't need to install it separately.
 
 ## Documentation
 
-- [`CHANGELOG.md`](CHANGELOG.md): release notes (in Portuguese; short English history on the [website](https://brisasync.com.br/#novidades)).
+- [`CHANGELOG.md`](CHANGELOG.md): release notes (in Portuguese; in English on the [website](https://brisasync.com.br/versoes/)).
 - [`app/README.md`](app/README.md): architecture, running from source, and known limits (in Portuguese).
 - [`app/flatpak/README.md`](app/flatpak/README.md): offline Flatpak build and manifest details (in Portuguese).
 - [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD): Arch Linux package recipe (repackages the release `.deb`).
 
 ## Status
 
-Runs on Linux (Flatpak, `.deb`, `.rpm`, Arch package, AppImage) and Windows. Stable version: **1.2.1**. In testing: **1.3.0-rc.1**; see the [CHANGELOG](CHANGELOG.md) for what it brings.
+Runs on Linux (Flatpak, `.deb`, `.rpm`, Arch package, AppImage) and Windows. Current version: **1.3.0**.
 
 Known limitations:
 - packages are not code-signed, so SmartScreen warns on Windows;

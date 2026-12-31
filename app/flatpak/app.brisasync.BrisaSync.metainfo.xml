@@ -70,6 +70,26 @@
   </screenshots>
 
   <releases>
+    <release version="1.3.0" date="2026-12-31">
+      <description>
+        <p>Backup em um só sentido, prévia do que vai mudar, versões anteriores de cada arquivo e cópia entre duas nuvens, com correções importantes contra perda de arquivos.</p>
+        <ul>
+          <li>Backup em um só sentido, escolhido ao adicionar a pasta: só do computador para a nuvem ou só da nuvem para o computador. O que você apaga na origem continua na cópia, e o que é trocado fica 30 dias na lixeira.</li>
+          <li>Ver o que vai mudar: em Pastas, o app mostra o que seria enviado, baixado e apagado, sem mexer em nada. Ao adicionar uma pasta, Adicionar e ver antes faz o mesmo antes da primeira sincronização.</li>
+          <li>Versões anteriores: na Lixeira, cada arquivo mostra as versões guardadas nos últimos 30 dias, e dá para restaurar uma delas como cópia ou escolher onde pôr. Neste computador ficam até 20 por arquivo; na nuvem, uma por dia.</li>
+          <li>Copiar para outra nuvem: na aba Arquivos, copie um arquivo ou uma pasta de uma conta para outra. Nada é apagado nem substituído no destino, e no fim o app confere o que chegou.</li>
+          <li>Quando sincronizar sozinho: só num horário, só na tomada quando a bateria está baixa e, no Linux, fora de redes limitadas. Sincronizar agora funciona sempre.</li>
+          <li>Limite de exclusões de uma vez: além de mais da metade da pasta, o app passa a perguntar antes de apagar mais de 500 arquivos. O número muda em Ajustes → Sincronização.</li>
+          <li>Exportar e importar ajustes, regras e pastas em um arquivo, sem senhas nem acessos das contas. As pastas importadas entram desativadas.</li>
+          <li>Espaço das contas: aviso de nuvem quase cheia, número que se atualiza depois de cada mudança e botão para ler na hora. A tela Atividade mostra os dados copiados por dia.</li>
+          <li>Modelos prontos de regras de ignorar (temporários, programação e Office) e um passo a passo mais claro para conectar o Google Drive.</li>
+          <li>Correção importante: parar uma sincronização no meio (pausa, saída, queda) podia fazer a seguinte mandar arquivos bons do computador para a lixeira. Existia na 1.2.1.</li>
+          <li>Correção importante: resolver um conflito não apaga mais nada da nuvem. A versão que sai vai para a lixeira na nuvem por 30 dias, mesmo que alguém a tenha acabado de salvar lá; antes ela sumia de vez. Existia na 1.2.1.</li>
+          <li>Uma pasta cujo disco de rede parou de responder não prende mais as outras depois que você pausa; restos de cópias interrompidas (.partial) não entram mais na sincronização; e o que há dentro de links de pasta não é mais apagado da nuvem.</li>
+          <li>A janela não ganha mais uma segunda barra de rolagem. Contribuição de Emerson Comar (#9).</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.3.0~rc.1" date="2026-12-30" type="development">
       <description>
         <p>Primeira versão candidata (Release Candidate) da 1.3.0: backup em um só sentido, prévia do que vai mudar, versões anteriores de cada arquivo e cópia entre duas nuvens.</p>
