@@ -315,16 +315,15 @@ pub async fn snapshot(state: &AppState) -> Snapshot {
 fn transfer_from(value: &Value) -> Transfer {
     let size = value.get("size").and_then(Value::as_u64).unwrap_or(0);
     let bytes = value.get("bytes").and_then(Value::as_u64).unwrap_or(0);
+    let proporcional = if size > 0 {
+        bytes as f64 / size as f64 * 100.0
+    } else {
+        0.0
+    };
     let percent = value
         .get("percentage")
         .and_then(Value::as_f64)
-        .unwrap_or_else(|| {
-            if size > 0 {
-                bytes as f64 / size as f64 * 100.0
-            } else {
-                0.0
-            }
-        });
+        .unwrap_or(proporcional);
 
     Transfer {
         name: value
