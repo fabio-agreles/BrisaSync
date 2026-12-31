@@ -1492,9 +1492,12 @@ async fn duvida_do_motor_anterior_segura_so_o_backup() {
     };
     c.state.rclone.stop().await;
     let programa = c.raiz.join("rclone");
-    fs::copy("/bin/sleep", &programa).unwrap();
+    // O shell esperando a entrada, e não o `sleep`: no Ubuntu 26.04 o `sleep` é um
+    // programa único que escolhe o que fazer pelo nome, e copiado como `rclone` sai na hora.
+    fs::copy("/bin/sh", &programa).unwrap();
     let mut antigo = std::process::Command::new(&programa)
-        .arg("60")
+        .args(["-c", "read _"])
+        .stdin(std::process::Stdio::piped())
         .spawn()
         .unwrap();
     // Anotado sem o início: o nome bate e nada mais prova que é ele.
