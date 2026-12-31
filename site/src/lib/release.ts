@@ -1,4 +1,4 @@
-export const VERSION = "1.2.1";
+export const VERSION = "1.3.0";
 
 /** Versão candidata (RC): o site mostra o selo e o aviso de pré-lançamento. */
 export const IS_RC = VERSION.includes("-rc.");
@@ -44,17 +44,17 @@ const flatpak = `BrisaSync-v${VERSION}-x86_64.flatpak`;
 const appimage = `BrisaSync_${VERSION}_amd64.AppImage`;
 
 export const PACKAGES: Pkg[] = [
-  { id: "exe", os: "windows", file: exe, href: RELEASE_BASE + exe, sizeMB: 24.0, cmd: null },
-  { id: "deb", os: "linux", file: deb, href: RELEASE_BASE + deb, sizeMB: 34.3, cmd: `cd ~/Downloads && sudo apt install ./${deb}` },
-  { id: "rpm", os: "linux", file: rpm, href: RELEASE_BASE + rpm, sizeMB: 34.3, cmd: `cd ~/Downloads && sudo dnf install ./${rpm}` },
-  { id: "arch", os: "linux", file: arch, href: RELEASE_BASE + arch, sizeMB: 32.6, cmd: `cd ~/Downloads && sudo pacman -U ./${arch}` },
-  { id: "flatpak", os: "linux", file: flatpak, href: RELEASE_BASE + flatpak, sizeMB: 24.4, cmd: `cd ~/Downloads && flatpak install ${flatpak}` },
+  { id: "exe", os: "windows", file: exe, href: RELEASE_BASE + exe, sizeMB: 24.4, cmd: null },
+  { id: "deb", os: "linux", file: deb, href: RELEASE_BASE + deb, sizeMB: 35.0, cmd: `cd ~/Downloads && sudo apt install ./${deb}` },
+  { id: "rpm", os: "linux", file: rpm, href: RELEASE_BASE + rpm, sizeMB: 35.0, cmd: `cd ~/Downloads && sudo dnf install ./${rpm}` },
+  { id: "arch", os: "linux", file: arch, href: RELEASE_BASE + arch, sizeMB: 33.2, cmd: `cd ~/Downloads && sudo pacman -U ./${arch}` },
+  { id: "flatpak", os: "linux", file: flatpak, href: RELEASE_BASE + flatpak, sizeMB: 24.8, cmd: `cd ~/Downloads && flatpak install ${flatpak}` },
   {
     id: "appimage",
     os: "linux",
     file: appimage,
     href: RELEASE_BASE + appimage,
-    sizeMB: 109.5,
+    sizeMB: 110.1,
     cmd: `cd ~/Downloads && chmod +x ${appimage} && ./${appimage}`,
   },
 ];

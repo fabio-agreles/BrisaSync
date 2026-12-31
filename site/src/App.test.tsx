@@ -48,6 +48,12 @@ describe("rotas (o GitHub Pages serve index.html em /index.html e /ajuda/index.h
     ["/ajuda", /Ajuda, sem pressa/],
     ["/ajuda/", /Ajuda, sem pressa/],
     ["/ajuda/index.html", /Ajuda, sem pressa/],
+    ["/recursos", /Tudo o que ele faz/],
+    ["/recursos/", /Tudo o que ele faz/],
+    ["/recursos/index.html", /Tudo o que ele faz/],
+    ["/versoes", /O que mudou/],
+    ["/versoes/", /O que mudou/],
+    ["/versoes/index.html", /O que mudou/],
   ])("%s mostra a página certa", (path, h1) => {
     const c = at(path);
     expect(c.container.querySelector("h1")?.textContent ?? "").toMatch(h1);

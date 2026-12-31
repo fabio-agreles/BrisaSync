@@ -23,7 +23,10 @@ import {
   Power,
   Gauge,
   SunMoon,
-  Languages,
+  ArchiveRestore,
+  ArrowRightLeft,
+  History as HistoryIcon,
+  ListChecks,
   Github,
   Menu,
   X,
@@ -183,13 +186,13 @@ function SyncVisual() {
           <span>{t.sync_demo}</span>
           <span className="flex items-center gap-1.5"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[hsl(174_72%_52%)]" />{t.sync_ok}</span>
         </div>
-        <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3">
-          <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-4">
+        <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 sm:gap-3">
+          <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-3 sm:p-4">
             <Folder className="h-6 w-6 text-[hsl(205_80%_75%)]" />
             <div className="mt-3 text-sm font-medium text-white">{t.sync_this_pc}</div>
             <div className="font-mono text-[11px] text-white/45">{t.sync_pc_path}</div>
           </div>
-          <svg width="96" height="60" viewBox="0 0 96 60" className="overflow-visible">
+          <svg width="96" height="60" viewBox="0 0 96 60" className="h-auto w-12 overflow-visible sm:w-24">
             <path d="M4 22 C 34 4, 62 4, 92 22" fill="none" stroke="hsl(229 82% 68%)" strokeWidth="1.5" className="dash-flow" />
             <path d="M92 38 C 62 56, 34 56, 4 38" fill="none" stroke="hsl(174 72% 52%)" strokeWidth="1.5" className="dash-flow" />
             {!reduce && (
@@ -204,7 +207,7 @@ function SyncVisual() {
               />
             )}
           </svg>
-          <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-4">
+          <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-3 sm:p-4">
             <Cloud className="h-6 w-6 text-[hsl(174_72%_62%)]" />
             <div className="mt-3 text-sm font-medium text-white">{t.sync_cloud}</div>
             <div className="font-mono text-[11px] text-white/45">{t.sync_cloud_path}</div>
@@ -256,7 +259,7 @@ function Hero() {
           <path key={k} d={`M0 ${120 + k * 22} C 360 ${60 + k * 22}, 720 ${190 + k * 18}, 1440 ${100 + k * 24}`} fill="none" stroke={k % 2 ? "hsl(174 72% 52%)" : "hsl(229 82% 68%)"} strokeOpacity={0.5 - k * 0.1} strokeWidth="1" />
         ))}
       </svg>
-      <div className="relative mx-auto grid max-w-6xl items-center gap-14 px-5 sm:px-8 lg:grid-cols-[1.1fr_1fr]">
+      <div className="relative mx-auto grid max-w-6xl grid-cols-1 items-center gap-14 px-5 sm:px-8 lg:grid-cols-[1.1fr_1fr]">
         <div>
           <motion.a
             href={`${GH}/releases`}
@@ -281,7 +284,7 @@ function Hero() {
               </motion.span>
             ))}
             <br />
-            <motion.span initial={{ opacity: 0, y: reduce ? 0 : 40 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 1, ease, delay: 0.4 }} className="font-serif-i inline-block bg-gradient-to-r from-[hsl(205_90%_78%)] to-[hsl(174_72%_58%)] bg-clip-text pr-2 font-normal tracking-[-0.02em] text-transparent">
+            <motion.span initial={{ opacity: 0, y: reduce ? 0 : 40 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 1, ease, delay: 0.4 }} className="font-serif-i inline-block bg-gradient-to-r from-[hsl(205_90%_78%)] to-[hsl(174_72%_58%)] bg-clip-text pb-[0.12em] pr-2 font-normal tracking-[-0.02em] text-transparent">
               {t.hero_title_i}
             </motion.span>
           </h1>
@@ -532,13 +535,16 @@ function Showcase() {
 function Features() {
   const t = useT(homeDict);
   const f = [
-    { I: Cloud, t: t.feat_1_t, d: t.feat_1_d, span: "md:col-span-2" },
-    { I: UploadCloud, t: t.feat_2_t, d: t.feat_2_d, span: "" },
-    { I: PanelBottom, t: t.feat_3_t, d: t.feat_3_d, span: "" },
-    { I: Power, t: t.feat_4_t, d: t.feat_4_d, span: "" },
-    { I: Gauge, t: t.feat_5_t, d: t.feat_5_d, span: "md:col-span-2 lg:col-span-1" },
-    { I: SunMoon, t: t.feat_6_t, d: t.feat_6_d, span: "" },
-    { I: Languages, t: t.feat_7_t, d: t.feat_7_d, span: "md:col-span-2" },
+    { I: ArchiveRestore, t: t.feat_1_t, d: t.feat_1_d, span: "md:col-span-2" },
+    { I: ListChecks, t: t.feat_2_t, d: t.feat_2_d, span: "" },
+    { I: HistoryIcon, t: t.feat_3_t, d: t.feat_3_d, span: "" },
+    { I: Cloud, t: t.feat_4_t, d: t.feat_4_d, span: "" },
+    { I: UploadCloud, t: t.feat_5_t, d: t.feat_5_d, span: "" },
+    { I: ArrowRightLeft, t: t.feat_6_t, d: t.feat_6_d, span: "md:col-span-2" },
+    { I: PanelBottom, t: t.feat_7_t, d: t.feat_7_d, span: "" },
+    { I: Power, t: t.feat_8_t, d: t.feat_8_d, span: "" },
+    { I: Gauge, t: t.feat_9_t, d: t.feat_9_d, span: "" },
+    { I: SunMoon, t: t.feat_10_t, d: t.feat_10_d, span: "" },
   ];
   return (
     <section id="recursos" className="mx-auto max-w-6xl px-5 pb-28 sm:px-8 sm:pb-36">
@@ -558,6 +564,11 @@ function Features() {
           </Reveal>
         ))}
       </div>
+      <Reveal>
+        <Link href="/recursos/" className="mt-8 inline-flex items-center gap-1.5 font-medium text-[hsl(var(--primary))] underline-offset-4 hover:underline" data-testid="link-recursos">
+          {t.feat_all} <ArrowUpRight className="h-4 w-4" />
+        </Link>
+      </Reveal>
     </section>
   );
 }
@@ -656,13 +667,13 @@ function History() {
           </div>
         )}
         <ul className="mt-4 divide-y divide-[hsl(var(--border))] border-t border-[hsl(var(--border))]">{ESTAVEIS.map(linha)}</ul>
-        <a
-          href="https://github.com/fabio-agreles/BrisaSync/releases"
+        <Link
+          href="/versoes/"
           className="mt-4 inline-block text-[15px] font-medium text-[hsl(var(--primary))] underline-offset-4 hover:underline"
           data-testid="link-historico"
         >
           {t.hist_all}
-        </a>
+        </Link>
       </div>
     </Reveal>
   );
@@ -890,7 +901,8 @@ function Closing() {
           <span className="flex items-center gap-2"><img src={LOGO} alt="" className="h-5 w-5 rounded" /> {t.footer_copy}</span>
           <nav aria-label={String(t.footer_label)} className="flex flex-wrap justify-center gap-x-6 gap-y-2">
             <a href={GH} target="_blank" rel="noreferrer" className="hover:text-white" data-testid="link-footer-github">GitHub</a>
-            <a href={`${GH}/releases`} target="_blank" rel="noreferrer" className="hover:text-white" data-testid="link-footer-releases">{t.footer_releases}</a>
+            <Link href="/recursos/" className="hover:text-white" data-testid="link-footer-features">{t.footer_features}</Link>
+            <Link href="/versoes/" className="hover:text-white" data-testid="link-footer-releases">{t.footer_releases}</Link>
             <a href={`${GH}/issues`} target="_blank" rel="noreferrer" className="hover:text-white" data-testid="link-footer-issues">{t.footer_support}</a>
             <a href="https://github.com/fabio-agreles/BrisaSync/blob/main/SECURITY.md" target="_blank" rel="noreferrer" className="hover:text-white" data-testid="link-footer-security">{t.footer_security}</a>
             <Link href="/ajuda" className="hover:text-white" data-testid="link-footer-help">{t.footer_help}</Link>

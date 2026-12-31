@@ -10,6 +10,8 @@ import Ajuda from '@/pages/ajuda';
 import GuiaOauth from '@/pages/guia-oauth';
 import GuiaOauthDropbox from '@/pages/guia-oauth-dropbox';
 import Privacidade from '@/pages/privacidade';
+import Recursos from '@/pages/recursos';
+import Versoes from '@/pages/versoes';
 import {
   Route,
   Switch,
@@ -46,6 +48,12 @@ export function Router() {
         <Route path="/guia-oauth.html" component={GuiaOauth} />
         <Route path="/guia-oauth-dropbox.html" component={GuiaOauthDropbox} />
         <Route path="/privacidade.html" component={Privacidade} />
+        <Route path="/recursos" component={Recursos} />
+        <Route path="/recursos/" component={Recursos} />
+        <Route path="/recursos/index.html" component={Recursos} />
+        <Route path="/versoes" component={Versoes} />
+        <Route path="/versoes/" component={Versoes} />
+        <Route path="/versoes/index.html" component={Versoes} />
         <Route component={NotFound} />
       </Switch>
     </RoutedErrorBoundary>

@@ -6,6 +6,8 @@ import { findLeaks, visibleTexts } from "@/test/leaks";
 import Privacidade from "./privacidade";
 import Ajuda from "./ajuda";
 import NotFound from "./not-found";
+import Recursos from "./recursos";
+import Versoes from "./versoes";
 
 class IO {
   observe() {}
@@ -56,6 +58,28 @@ const PAGES = [
     toc: [],
     keep: ["/guia-oauth.html", "/guia-oauth-dropbox.html", "/privacidade.html", "client_secret", "github.com/fabio-agreles/BrisaSync"],
     same: ["client_secret"],
+  },
+  {
+    name: "Recursos",
+    Page: Recursos,
+    ptTitle: "Tudo o que o BrisaSync faz — recursos",
+    enTitle: "Everything BrisaSync does — features",
+    ptH1: "Tudo o que ele faz, sem letra miúda.",
+    enH1: "Everything it does, no fine print.",
+    toc: ["contas", "sincronizar", "protecoes", "recuperar", "arquivos", "ritmo", "acompanhar", "dia-a-dia", "privacidade", "limites"],
+    keep: ["Alt+1", "Ctrl+K", "/versoes/"],
+    same: ["Proxy"],
+  },
+  {
+    name: "Versões",
+    Page: Versoes,
+    ptTitle: "Histórico de versões — BrisaSync",
+    enTitle: "Release history — BrisaSync",
+    ptH1: "O que mudou, versão por versão.",
+    enH1: "What changed, version by version.",
+    toc: ["v1-3-0", "v1-2-1", "v1-2-0", "v1-0-0"],
+    keep: ["releases/tag/v1.3.0", ".brisasync-lixeira", "Emerson Comar", "/recursos/"],
+    same: [],
   },
 ] as const;
 

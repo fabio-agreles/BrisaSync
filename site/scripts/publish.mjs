@@ -11,6 +11,8 @@ const SITE_URL = 'https://brisasync.com.br';
 // Cópia do index.html por rota; o valor é a URL pública usada em canonical e og:url.
 const ROUTE_COPIES = {
   'ajuda/index.html': `${SITE_URL}/ajuda/`,
+  'recursos/index.html': `${SITE_URL}/recursos/`,
+  'versoes/index.html': `${SITE_URL}/versoes/`,
   'guia-oauth.html': `${SITE_URL}/guia-oauth.html`,
   'guia-oauth-dropbox.html': `${SITE_URL}/guia-oauth-dropbox.html`,
   'privacidade.html': `${SITE_URL}/privacidade.html`,

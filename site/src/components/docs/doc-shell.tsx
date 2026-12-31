@@ -73,6 +73,8 @@ function ProgressBar() {
 
 /** `label` is the stable PT name used in data-testid; the visible text comes from `key`. */
 export const NAV_DOCS = [
+  { href: "/recursos/", label: "Recursos", key: "nav_features" },
+  { href: "/versoes/", label: "Versões", key: "nav_releases" },
   { href: "/ajuda", label: "Ajuda", key: "nav_help" },
   { href: "/guia-oauth.html", label: "Chave Google", key: "nav_google" },
   { href: "/guia-oauth-dropbox.html", label: "App Dropbox", key: "nav_dropbox" },
@@ -94,7 +96,7 @@ export function DocHeader({ current }: { current: string }) {
               key={n.href}
               href={n.href}
               aria-current={current === n.href ? "page" : undefined}
-              className={`hidden whitespace-nowrap rounded-lg px-3 py-2 text-sm transition-colors sm:block ${current === n.href ? "bg-[hsl(var(--secondary))] font-medium text-[hsl(var(--foreground))]" : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"}`}
+              className={`hidden whitespace-nowrap rounded-lg px-3 py-2 text-sm transition-colors lg:block ${current === n.href ? "bg-[hsl(var(--secondary))] font-medium text-[hsl(var(--foreground))]" : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"}`}
               data-testid={`link-docnav-${n.label}`}
             >
               {t[n.key]}
@@ -106,7 +108,7 @@ export function DocHeader({ current }: { current: string }) {
           </Link>
         </nav>
       </div>
-      <nav aria-label={String(t.nav_help_mobile_label)} className="flex gap-1 overflow-x-auto px-4 pb-2 sm:hidden">
+      <nav aria-label={String(t.nav_help_mobile_label)} className="flex gap-1 overflow-x-auto px-4 pb-2 lg:hidden">
         {NAV_DOCS.map((n) => (
           <Link
             key={n.href}
@@ -160,7 +162,7 @@ export function DocPage({
           <nav aria-label={String(t.crumb_label)} className="mb-6 flex items-center gap-2 font-mono text-[11px] uppercase tracking-[0.18em] text-white/50">
             <Link href="/" className="hover:text-white" data-testid="link-crumb-home">{t.crumb_home}</Link>
             <span aria-hidden="true">/</span>
-            {current !== "/ajuda" ? (<><Link href="/ajuda" className="hover:text-white" data-testid="link-crumb-help">{t.nav_help}</Link><span aria-hidden="true">/</span></>) : null}
+            {!["/ajuda", "/recursos/", "/versoes/"].includes(current) ? (<><Link href="/ajuda" className="hover:text-white" data-testid="link-crumb-help">{t.nav_help}</Link><span aria-hidden="true">/</span></>) : null}
             <span className="text-[hsl(174_72%_62%)]">{eyebrow}</span>
           </nav>
           <DocReveal>

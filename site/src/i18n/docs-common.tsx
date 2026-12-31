@@ -10,6 +10,8 @@ export const docsCommonDict = defineDict(
     skip: "Pular para o conteúdo",
 
     /* header / footer navigation (the href list lives in doc-shell) */
+    nav_features: "Recursos",
+    nav_releases: "Versões",
     nav_help: "Ajuda",
     nav_google: "Chave Google",
     nav_dropbox: "App Dropbox",
@@ -41,6 +43,8 @@ export const docsCommonDict = defineDict(
   {
     skip: "Skip to content",
 
+    nav_features: "Features",
+    nav_releases: "Releases",
     nav_help: "Help",
     nav_google: "Google key",
     nav_dropbox: "Dropbox app",
