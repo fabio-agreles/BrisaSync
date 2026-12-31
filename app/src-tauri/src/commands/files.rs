@@ -795,8 +795,10 @@ pub async fn upload_file(
     overwrite: Option<bool>,
 ) -> AppResult<String> {
     require_account(&state, &account).await?;
-    let (name, remote_path, cobertos) =
-        enviar(&state, &account, &remote_dir, &local_path, overwrite).await?;
+    let envio = enviar(&state, &account, &remote_dir, &local_path, overwrite).await;
+    // Uma falha no meio também pode ter deixado arquivos na nuvem.
+    state.reler_cota(&account).await;
+    let (name, remote_path, cobertos) = envio?;
 
     state
         .push_activity_with_files(
@@ -810,7 +812,7 @@ pub async fn upload_file(
             }],
         )
         .await;
-    let _ = app.emit("sync://changed", ());
+    let _ = app.emit("sync://changed", json!({ "concluidas": 0, "cota": true }));
     // Em segundo plano: a rodada pode esperar outra pasta na fila, e o envio já
     // terminou para quem o pediu.
     tauri::async_runtime::spawn(async move {
@@ -1489,6 +1491,7 @@ pub async fn resolve_conflict(
     )
     .await;
     drop(reserva);
+    state.reler_cota(&remote).await;
     resultado?;
 
     // Rodada normal, sem `force`: o `force` só sai do botão "Confirmar
@@ -1524,7 +1527,7 @@ pub async fn resolve_conflict(
         }
         let _ = app.emit("sync://changed", ());
     });
-    let _ = app.emit("sync://changed", ());
+    let _ = app.emit("sync://changed", json!({ "concluidas": 0, "cota": true }));
     let _ = app.emit("sync://snapshot", snapshot(&state).await);
 
     Ok(scan_conflicts_inner(&state).await)
@@ -3353,7 +3356,7 @@ pub(crate) async fn esvaziar_lixeira_da_nuvem(
     // A lixeira mudou (mesmo numa falha parcial): medida e cota relidas.
     state.lixeira_nuvem.invalidar(account);
     if resultado.liberou {
-        state.usage_lido_em.lock().await.remove(account);
+        state.reler_cota(account).await;
         state
             .push_activity(
                 "account",

@@ -473,6 +473,7 @@ pub(crate) async fn registrar_rodada_descartada(
     record: &JobRecord,
     log: Option<&str>,
 ) {
+    state.cota_mudou(&record.alvo.0);
     if let Some(copiados) = crate::commands::tirar_copia(state, record) {
         // Aqui não é intenção: o rclone disse que copiou, ou que não copiou nada.
         if let Some(copiados) = copiados {
@@ -919,6 +920,10 @@ async fn registrar_na_atividade(
     detail: &str,
     caminhos: &(String, String),
 ) -> bool {
+    // A que falhou pode ter movido parte.
+    if moveu || !success {
+        state.cota_mudou(&record.alvo.0);
+    }
     // A rodada anterior desta pasta terminou sem registro (parada no meio,
     // motor caído): o que ela copiou entra agora, somado ao desta.
     let perdida = state.tirar_rodada_perdida(&record.profile_id);
@@ -1567,6 +1572,38 @@ mod tests {
         let rede = "dial tcp: no such host";
         assert!(aplicar_resultado(&mut p, &record, false, rede, rede, None));
         assert_eq!(p.last_error_code.as_deref(), Some("rede"));
+    }
+
+    /// O número da conta ficava velho por até 10 minutos depois da rodada.
+    #[tokio::test]
+    async fn rodada_que_mexeu_na_nuvem_marca_a_cota_da_conta() {
+        let dir =
+            std::env::temp_dir().join(format!("brisasync-cota-rodada-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = crate::state::AppState::load(dir.clone());
+        let caminhos = (String::new(), String::new());
+        let fim = |conta: &str, success, moveu| {
+            let record = registro((&format!("{conta}:Fotos"), "/tmp/fotos"));
+            let (state, caminhos) = (&state, &caminhos);
+            async move {
+                let movimento = super::Movimento {
+                    moveu,
+                    incompleta: false,
+                    novidade: false,
+                };
+                super::registrar_na_atividade(state, &record, success, movimento, "", "", caminhos)
+                    .await;
+            }
+        };
+        fim("Parada", true, false).await;
+        fim("Moveu", true, true).await;
+        fim("Falhou", false, false).await;
+        super::registrar_rodada_descartada(&state, &registro(("Pausada:", "/tmp/x")), None).await;
+        assert_eq!(state.cota_mudou_em("Parada"), None);
+        for conta in ["Moveu", "Falhou", "Pausada"] {
+            assert!(state.cota_mudou_em(conta).is_some(), "{conta}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn registro(alvo: (&str, &str)) -> JobRecord {

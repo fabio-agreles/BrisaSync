@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import type { AccountUsage } from "../lib/types";
@@ -40,5 +40,17 @@ describe("Visão geral: nuvem quase cheia", () => {
     const { container } = render(<CotaDaConta item={item("normal", 50)} onRefresh={vi.fn()} />);
     expect(screen.queryByText(/cheia/)).not.toBeInTheDocument();
     expect(container.querySelector(".progress")?.className).toBe("progress");
+  });
+
+  it("dá para reler o espaço na hora, sem dois pedidos juntos", () => {
+    const onRefresh = vi.fn();
+    const { rerender } = render(<CotaDaConta item={item("normal", 50)} onRefresh={onRefresh} />);
+    const botao = screen.getByRole("button", { name: "Atualizar o espaço usado" });
+    fireEvent.click(botao);
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+    rerender(<CotaDaConta item={item("normal", 50)} onRefresh={onRefresh} lendo />);
+    fireEvent.click(botao);
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+    expect(botao).toHaveAttribute("aria-disabled", "true");
   });
 });

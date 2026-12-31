@@ -720,11 +720,7 @@ pub(super) async fn copiar(
     }
     // O provisório conta no espaço da conta e na medida da lixeira.
     state.lixeira_nuvem.invalidar(&pedido.destino.conta);
-    state
-        .usage_lido_em
-        .lock()
-        .await
-        .remove(&pedido.destino.conta);
+    state.reler_cota(&pedido.destino.conta).await;
     let Guardas {
         em_curso, reserva, ..
     } = guardas;
@@ -1445,7 +1441,7 @@ pub async fn copy_between_clouds(
         let Some(resultado) = copiar(&state, &pedido, aviso).await else {
             return;
         };
-        let _ = app.emit("sync://changed", ());
+        let _ = app.emit("sync://changed", json!({ "concluidas": 0, "cota": true }));
         depois(&state, &pedido, &resultado).await;
         let _ = app.emit("sync://changed", ());
     });

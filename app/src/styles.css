@@ -2349,8 +2349,15 @@ a {
   color: var(--muted);
 }
 
-.quota-foot > span:last-child {
+.quota-foot > span:nth-child(2),
+.quota-foot > .quota-reler:nth-child(2) {
   margin-left: auto;
+}
+
+.quota-reler {
+  width: 24px;
+  height: 24px;
+  margin: -3px -6px -3px 0;
 }
 
 .conflict-foot {

@@ -188,6 +188,69 @@ describe("App: eventos", () => {
     expect(api.listAccounts).not.toHaveBeenCalled();
   });
 
+  it.each([[{ concluidas: 1 }], [{ concluidas: 0, cota: true }]])(
+    "o_que_muda_a_nuvem_rele_a_cota_e_confere_de_novo (%j)",
+    async (payload) => {
+      await abrir();
+      vi.useFakeTimers();
+      api.accountUsage.mockClear();
+      emitir("sync://changed", payload);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1100);
+      });
+      expect(api.accountUsage).toHaveBeenCalledTimes(1);
+      // Sem forçar: quem decide se consulta o provedor é o backend.
+      expect(api.accountUsage).toHaveBeenLastCalledWith(false);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(65_000);
+      });
+      expect(api.accountUsage).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("sync_changed_sem_mudanca_na_nuvem_nao_rele_a_cota", async () => {
+    await abrir();
+    vi.useFakeTimers();
+    api.accountUsage.mockClear();
+    emitir("sync://changed", undefined);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(70_000);
+    });
+    expect(api.accountUsage).not.toHaveBeenCalled();
+  });
+
+  it("cota_lida_por_ultimo_vence_a_resposta_atrasada", async () => {
+    const { useUsage } = await import("../hooks/useUsage");
+    const { result } = renderHook(() => useUsage());
+    const respostas: Array<(v: unknown) => void> = [];
+    api.accountUsage.mockImplementation(() => new Promise((r) => respostas.push(r)));
+    act(() => {
+      void result.current.refreshUsage();
+      void result.current.refreshUsage(true);
+    });
+    expect(result.current.usageLendo).toBe(true);
+    await act(async () => respostas[1]([{ account: "novo" }]));
+    await act(async () => respostas[0]([{ account: "velho" }]));
+    expect(result.current.usage).toEqual([{ account: "novo" }]);
+    expect(result.current.usageLendo).toBe(false);
+  });
+
+  it("releitura_automatica_nao_desfaz_a_que_a_pessoa_pediu", async () => {
+    const { useUsage } = await import("../hooks/useUsage");
+    const { result } = renderHook(() => useUsage());
+    const respostas: Array<(v: unknown) => void> = [];
+    api.accountUsage.mockImplementation(() => new Promise((r) => respostas.push(r)));
+    act(() => {
+      void result.current.refreshUsage(true);
+      void result.current.refreshUsage();
+    });
+    expect(respostas).toHaveLength(1);
+    await act(async () => respostas[0]([{ account: "novo" }]));
+    expect(result.current.usage).toEqual([{ account: "novo" }]);
+    await act(async () => void result.current.refreshUsage());
+    expect(respostas).toHaveLength(2);
+  });
+
   it("sync_changed_rele_o_volume_mesmo_sem_rodada_concluida", async () => {
     await abrir();
     expect(api.volumeHistory).toHaveBeenCalledTimes(1);

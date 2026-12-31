@@ -91,6 +91,8 @@ pub struct AppState {
     /// Quando cada cota foi lida da API (epoch ms), para não repetir a
     /// consulta a cada atualização da tela.
     pub usage_lido_em: Mutex<HashMap<String, u64>>,
+    /// Quando o app mudou (ou viu mudar) a nuvem de cada conta pela última vez.
+    cota_mudou_em: std::sync::Mutex<HashMap<String, u64>>,
     /// Último nível de cota avisado de cada conta (`avisos-de-cota.json`).
     pub niveis_de_cota: Mutex<HashMap<String, Nivel>>,
     /// Uma conexão de conta por vez (`connect_account`).
@@ -570,6 +572,7 @@ impl AppState {
             atualizacao: Mutex::new(None),
             provedores: Mutex::new(HashMap::new()),
             usage_lido_em: Mutex::new(HashMap::new()),
+            cota_mudou_em: Default::default(),
             niveis_de_cota: Mutex::new(niveis_de_cota.unwrap_or_default()),
             conexao: Mutex::new(()),
             lixeira_trava: Mutex::new(()),
@@ -862,6 +865,32 @@ impl AppState {
 
     pub async fn mark_job_done(&self, job_id: u64, geracao: u64) -> Conclusao {
         self.concluir_job_detalhado(job_id, geracao, None).await
+    }
+
+    /// O espaço usado da conta de `remoto` (`Conta` ou `Conta:pasta`) mudou: a cota
+    /// lida antes disso logo deixa de valer (`cota_ainda_vale`).
+    pub fn cota_mudou(&self, remoto: &str) {
+        let conta = remoto.split_once(':').map_or(remoto, |(conta, _)| conta);
+        if let Ok(mut mudou) = self.cota_mudou_em.lock() {
+            mudou.insert(conta.to_string(), crate::models::now_ms());
+        }
+    }
+
+    pub fn cota_mudou_em(&self, conta: &str) -> Option<u64> {
+        self.cota_mudou_em.lock().ok()?.get(conta).copied()
+    }
+
+    /// `cota_mudou` para o que a pessoa acabou de pedir: a próxima leitura já consulta.
+    pub async fn reler_cota(&self, remoto: &str) {
+        self.cota_mudou(remoto);
+        let conta = remoto.split_once(':').map_or(remoto, |(conta, _)| conta);
+        self.usage_lido_em.lock().await.remove(conta);
+    }
+
+    pub fn esquecer_mudanca_da_cota(&self, conta: &str) {
+        if let Ok(mut mudou) = self.cota_mudou_em.lock() {
+            mudou.remove(conta);
+        }
     }
 
     /// Conclui a tarefa `(id, geração)` e diz se foi esta chamada que a

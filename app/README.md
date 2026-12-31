@@ -540,8 +540,11 @@ do provedor — nada quebra.
 
 ## Cota por conta
 
-O cartão **Armazenamento** lê `operations/about` de cada conta a cada 30 s. Quando
-a leitura falha (o Google responde 403 de cota em rajada; o OneDrive some por alguns
+A **Visão geral** mostra o espaço usado de cada conta (`operations/about`). Uma leitura
+vale 10 minutos. Quando o app muda a nuvem ou vê que ela mudou (rodada, envio, cópia
+entre nuvens, conflito, lixeira), a leitura anterior, e as dos 5 minutos seguintes, valem só
+1 minuto: o provedor pode demorar a recalcular. O botão ao lado do número lê na hora,
+para o que foi apagado direto no site. Quando a leitura falha (o Google responde 403 de cota em rajada; o OneDrive some por alguns
 segundos ao renovar o token), o app **repete uma vez** — subindo o daemon de novo se
 for o caso — e, se ainda falhar, mantém na tela **o último valor lido**, com o selo
 *desatualizada* e o motivo no tooltip. Só quando nunca houve leitura aparece

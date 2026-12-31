@@ -135,12 +135,10 @@ export default function App() {
   const dismissToast = avisos.current.dismiss;
 
   const { activity, setActivity, refreshActivity, clearActivity } = useActivity(notify);
-  const { usage, setUsage, usageErro, refreshUsage } = useUsage();
+  const { usage, usageErro, usageLendo, refreshUsage, cotaMudou } = useUsage();
   const { volume, refreshVolume } = useVolume();
   const entreNuvens = useCopiaEntreNuvens(notify);
   const conteudo = useRef<HTMLElement>(null);
-  // Esvaziar a lixeira na nuvem libera espaço: relê a cota sem esperar a validade.
-  const recarregarCota = useCallback(() => void refreshUsage(true), [refreshUsage]);
   const [profilesState, setProfilesState] = useState<import("./lib/types").Profile[]>([]);
   const {
     engine,
@@ -317,7 +315,7 @@ export default function App() {
       setAutostart(auto.status === "fulfilled" ? auto.value : false);
       if (atividade.status === "fulfilled") setActivity(atividade.value);
       if (estado.status === "fulfilled") setSnapshot(estado.value);
-      void api.accountUsage().then(setUsage).catch(() => undefined);
+      void refreshUsage();
       void api.accountEmails().then(setEmails).catch(() => undefined);
       setInitialLoaded(true);
       lerLixeira();
@@ -352,6 +350,7 @@ export default function App() {
   const syncAllRef = useRef<(() => Promise<void>) | null>(null);
   const releituraTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const releituraPesada = useRef(false);
+  const releituraDaCota = useRef(false);
   const varrendoConflitos = useRef(false);
   const conflitosDeNovo = useRef(false);
 
@@ -391,6 +390,10 @@ export default function App() {
             ? Number((payload as { concluidas: unknown }).concluidas)
             : 0;
         if (concluidas > 0) releituraPesada.current = true;
+        // Envio e conflito resolvido mudam a nuvem sem rodada (`cota: true`).
+        if (concluidas > 0 || (payload as { cota?: boolean } | null | undefined)?.cota === true) {
+          releituraDaCota.current = true;
+        }
         if (releituraTimer.current !== null) return;
         releituraTimer.current = setTimeout(() => {
           releituraTimer.current = null;
@@ -399,6 +402,8 @@ export default function App() {
           void refreshProfiles().catch(() => undefined);
           void refreshActivity().catch(() => undefined);
           void refreshVolume();
+          if (releituraDaCota.current) cotaMudou();
+          releituraDaCota.current = false;
           void api.syncStatus().then(setSnapshot).catch(() => undefined);
           if (!pesada) return;
           void api.listAccounts().then(setAccounts).catch(() => undefined);
@@ -442,7 +447,7 @@ export default function App() {
       if (releituraTimer.current !== null) clearTimeout(releituraTimer.current);
       releituraTimer.current = null;
     };
-  }, [refreshActivity, refreshProfiles, setSnapshot, lerLixeira, relerAjustes]);
+  }, [refreshActivity, refreshProfiles, setSnapshot, lerLixeira, relerAjustes, cotaMudou]);
 
   useEffect(() => {
     syncAllRef.current = syncAll;
@@ -500,7 +505,7 @@ export default function App() {
         setFilesAccount((atual) =>
           lista.some((item) => item.name === atual) ? atual : lista[0]?.name ?? "",
         );
-        void api.accountUsage().then(setUsage).catch(() => undefined);
+        void refreshUsage();
         void api.accountEmails().then(setEmails).catch(() => undefined);
         notify(tr("Conta “{nome}” removida.", { nome: name }), "ok");
       } catch (cause) {
@@ -688,6 +693,7 @@ export default function App() {
               volume={volume}
               emails={emails}
               onRefreshUsage={() => void refreshUsage(true)}
+              usageLendo={usageLendo}
               onSyncAll={() => void syncAll()}
               onTogglePause={() => void togglePause()}
               onPauseFor={(mins) => void pauseFor(mins)}
@@ -757,7 +763,7 @@ export default function App() {
               recarregar={lixeiraTick}
               profiles={profiles}
               accounts={accounts}
-              onCloudTrashEmptied={recarregarCota}
+              onCloudTrashEmptied={cotaMudou}
             /> : null}
 
           {view === "settings" ? (

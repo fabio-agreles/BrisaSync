@@ -708,7 +708,10 @@ async fn restaurar_na_nuvem(
         "dstFs": conta_fs,
         "dstRemote": provisorio,
     });
-    copiar_e_contar(state, conta, Sentido::Nenhum, "operations/copyfile", params).await?;
+    let copia = copiar_e_contar(state, conta, Sentido::Nenhum, "operations/copyfile", params);
+    let copia = copia.await;
+    state.reler_cota(conta).await;
+    copia?;
     for n in 1..100 {
         let destino = juntar(&juntar(raiz, relativa), &com_numero(&nome, n));
         if tipo_na_nuvem(state, &conta_fs, &destino).await?.is_some() {
@@ -790,6 +793,9 @@ pub async fn restore_version(
     id: String,
 ) -> AppResult<String> {
     let restaurado = restaurar(&state, &id).await?;
+    if id.starts_with(NUVEM) {
+        let _ = app.emit("sync://changed", json!({ "concluidas": 0, "cota": true }));
+    }
     // Numa pasta de dois sentidos a cópia feita na nuvem desce logo; a feita no
     // computador é notada pelo app sozinha.
     if let Some((pasta, _)) = id.strip_prefix(NUVEM).and_then(|id| id.split_once('/')) {

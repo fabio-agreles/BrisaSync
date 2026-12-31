@@ -549,6 +549,7 @@ pub async fn delete_account(
 async fn esquecer_cota_da_conta(state: &AppState, account: &str) {
     state.usage.lock().await.remove(account);
     state.usage_lido_em.lock().await.remove(account);
+    state.esquecer_mudanca_da_cota(account);
     state.esquecer_nivel_de_cota(account).await;
 }
 
@@ -777,8 +778,25 @@ pub fn cancel_authorization() {
 /// API do provedor e dividia o limite de pedidos com a sincronização.
 const VALIDADE_DA_COTA_MS: u64 = 10 * 60 * 1000;
 
-pub(crate) fn cota_ainda_vale(lido_em: Option<u64>, agora_ms: u64) -> bool {
-    lido_em.is_some_and(|lido| agora_ms.saturating_sub(lido) < VALIDADE_DA_COTA_MS)
+/// Validade de uma leitura feita antes de a nuvem mudar, ou pouco depois. Curta para o
+/// número não ficar velho na tela, e não zero: numa pasta em uso constante cada rodada
+/// pediria uma consulta.
+const VALIDADE_COM_MUDANCA_MS: u64 = 60 * 1000;
+
+/// O provedor pode levar alguns minutos para recalcular o espaço depois de uma mudança.
+const ACOMODACAO_DA_COTA_MS: u64 = 5 * 60 * 1000;
+
+pub(crate) fn cota_ainda_vale(lido_em: Option<u64>, mudou_em: Option<u64>, agora_ms: u64) -> bool {
+    let Some(lido) = lido_em else {
+        return false;
+    };
+    let assentada = mudou_em.is_none_or(|mudou| lido >= mudou + ACOMODACAO_DA_COTA_MS);
+    let validade = if assentada {
+        VALIDADE_DA_COTA_MS
+    } else {
+        VALIDADE_COM_MUDANCA_MS
+    };
+    agora_ms.saturating_sub(lido) < validade
 }
 
 #[tauri::command]
@@ -810,7 +828,7 @@ pub async fn account_usage(
 /// A leitura boa guardada há pouco, se ainda vale.
 async fn cota_guardada_valida(state: &AppState, account: &str) -> Option<AccountUsage> {
     let lido_em = state.usage_lido_em.lock().await.get(account).copied();
-    if !cota_ainda_vale(lido_em, now_ms()) {
+    if !cota_ainda_vale(lido_em, state.cota_mudou_em(account), now_ms()) {
         return None;
     }
     state.usage.lock().await.get(account).cloned()
@@ -1286,6 +1304,7 @@ mod tests {
 #[cfg(test)]
 mod testes_da_cota {
     use super::{cota_ainda_vale, esquecer_cota_da_conta};
+    use crate::models::now_ms;
 
     /// A cota guardada é indexada pelo nome: uma conta nova com o nome da
     /// removida não pode herdar os números dela.
@@ -1339,9 +1358,68 @@ mod testes_da_cota {
     #[test]
     fn cota_lida_ha_pouco_nao_e_consultada_de_novo() {
         let agora = 100_000_000;
-        assert!(!cota_ainda_vale(None, agora));
-        assert!(cota_ainda_vale(Some(agora - 60_000), agora));
-        assert!(cota_ainda_vale(Some(agora - 9 * 60_000), agora));
-        assert!(!cota_ainda_vale(Some(agora - 10 * 60_000), agora));
+        assert!(!cota_ainda_vale(None, None, agora));
+        assert!(cota_ainda_vale(Some(agora - 60_000), None, agora));
+        assert!(cota_ainda_vale(Some(agora - 9 * 60_000), None, agora));
+        assert!(!cota_ainda_vale(Some(agora - 10 * 60_000), None, agora));
+    }
+
+    /// Apagar arquivos deixava o número antigo na tela por até 10 minutos.
+    #[test]
+    fn mudanca_na_nuvem_encurta_a_validade_da_cota() {
+        let agora = 100_000_000;
+        let ha = |segundos: u64| Some(agora - segundos * 1000);
+        // Lida antes da mudança: relê, mas no máximo uma vez por minuto.
+        assert!(!cota_ainda_vale(ha(120), ha(5), agora));
+        assert!(!cota_ainda_vale(ha(60), ha(5), agora));
+        assert!(cota_ainda_vale(ha(59), ha(5), agora));
+        // Lida logo depois: o provedor ainda pode estar recalculando.
+        assert!(!cota_ainda_vale(ha(61), ha(90), agora));
+        // Lida com a mudança já assentada: vale o prazo normal.
+        assert!(cota_ainda_vale(ha(61), ha(61 + 5 * 60), agora));
+        assert!(!cota_ainda_vale(None, ha(5), agora));
+    }
+
+    #[tokio::test]
+    async fn so_a_conta_que_mudou_perde_a_cota_guardada() {
+        let dir = std::env::temp_dir().join(format!("brisasync-cota-mudou-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("pasta temporária");
+        let state = crate::state::AppState::load(dir.clone());
+        let lida = now_ms() - 2 * 60_000;
+        for conta in ["OneDrive", "Dropbox"] {
+            let usage = crate::models::AccountUsage {
+                account: conta.to_string(),
+                label: conta.to_string(),
+                provider: "onedrive".to_string(),
+                total: Some(10),
+                used: Some(5),
+                free: Some(5),
+                error: None,
+                stale: false,
+                nivel: crate::cota::Nivel::Normal,
+            };
+            state.usage.lock().await.insert(conta.to_string(), usage);
+            state
+                .usage_lido_em
+                .lock()
+                .await
+                .insert(conta.to_string(), lida);
+        }
+        assert!(super::cota_guardada_valida(&state, "OneDrive")
+            .await
+            .is_some());
+
+        state.cota_mudou("OneDrive:Fotos/2026");
+
+        assert!(super::cota_guardada_valida(&state, "OneDrive")
+            .await
+            .is_none());
+        assert!(super::cota_guardada_valida(&state, "Dropbox")
+            .await
+            .is_some());
+        // Uma conta nova com o mesmo nome não herda a marca.
+        esquecer_cota_da_conta(&state, "OneDrive").await;
+        assert_eq!(state.cota_mudou_em("OneDrive"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

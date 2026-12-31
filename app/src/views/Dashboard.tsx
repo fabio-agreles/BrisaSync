@@ -41,6 +41,7 @@ export function Dashboard({
   volume = null,
   emails,
   onRefreshUsage,
+  usageLendo = false,
   onSyncAll,
   onTogglePause,
   onPauseFor,
@@ -61,6 +62,7 @@ export function Dashboard({
   volume?: DiaDeVolume[] | null;
   emails: Record<string, string>;
   onRefreshUsage: () => void;
+  usageLendo?: boolean;
   onSyncAll: () => void;
   onTogglePause: () => void;
   onPauseFor?: (minutes: number) => void;
@@ -449,7 +451,9 @@ export function Dashboard({
                           </button>
                         </div>
                       </div>
-                      {cota ? <CotaDaConta item={cota} onRefresh={onRefreshUsage} /> : null}
+                      {cota ? (
+                        <CotaDaConta item={cota} onRefresh={onRefreshUsage} lendo={usageLendo} />
+                      ) : null}
                     </div>
                   );
                 })}
@@ -619,7 +623,15 @@ function fracao(percent: number): CSSProperties {
   return { "--p": Math.max(0, Math.min(100, percent)) / 100 } as CSSProperties;
 }
 
-export function CotaDaConta({ item, onRefresh }: { item: AccountUsage; onRefresh: () => void }) {
+export function CotaDaConta({
+  item,
+  onRefresh,
+  lendo = false,
+}: {
+  item: AccountUsage;
+  onRefresh: () => void;
+  lendo?: boolean;
+}) {
   const t = useT();
   // Para baixo, como na notificação; multiplica antes para não perder 1% na divisão.
   const percent =
@@ -666,6 +678,15 @@ export function CotaDaConta({ item, onRefresh }: { item: AccountUsage; onRefresh
         ) : temNumeros ? (
           <span>{t("{n}% usado", { n: percent })}</span>
         ) : null}
+        <button
+          className="tiny-btn quota-reler"
+          title={t("Atualizar o espaço usado")}
+          aria-label={t("Atualizar o espaço usado")}
+          aria-disabled={lendo}
+          onClick={lendo ? undefined : onRefresh}
+        >
+          <Icon name="refresh" size={12} className={lendo ? "spin" : undefined} />
+        </button>
       </div>
     </div>
   );

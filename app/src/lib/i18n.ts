@@ -429,6 +429,7 @@ const EN: Record<string, string> = {
   "não consegui ler agora": "could not read it now",
   "uso não informado": "usage not reported",
   "desatualizada": "out of date",
+  "Atualizar o espaço usado": "Refresh storage used",
   "tentar de novo": "try again",
   "{n}% usado": "{n}% used",
   "Nuvem quase cheia": "Cloud almost full",
