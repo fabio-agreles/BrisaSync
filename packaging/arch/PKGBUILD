@@ -1,8 +1,8 @@
 # Maintainer: BrisaSync contributors
 # Reempacota o .deb oficial do release (rclone já vem embutido), sem compilar.
 pkgname=brisasync
-_tag=1.2.1
-pkgver=1.2.1
+_tag=1.3.0
+pkgver=1.3.0
 pkgrel=1
 pkgdesc='Sincronização bidirecional de pastas com Google Drive, OneDrive, Dropbox e Nextcloud (rclone bisync embutido)'
 arch=('x86_64')
@@ -14,7 +14,7 @@ options=('!strip' '!debug')
 source=("BrisaSync_${_tag}_amd64.deb::${url}/releases/download/v${_tag}/BrisaSync_${_tag}_amd64.deb"
         "LICENSE::${url}/raw/v${_tag}/LICENSE")
 noextract=("BrisaSync_${_tag}_amd64.deb")
-sha256sums=('ab28dc429728928fda67e534a5ddca7c9b1ae345a663349ce39e41a4e400a5a7'
+sha256sums=('34c5ee2c1a6f808d08395bc18c0854725c7c362f6a5bedc4c3cfac7202c67d08'
             'SKIP')
 
 package() {
