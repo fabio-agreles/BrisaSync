@@ -2,13 +2,13 @@
 
 Notas de cada versão do BrisaSync, da mais nova para a mais antiga. O mesmo texto vai no metainfo do Flatpak (`app/flatpak/app.brisasync.BrisaSync.metainfo.xml`), que é a fonte: ao lançar uma versão, acrescente a entrada lá e aqui. No metainfo a pré-release leva `~` no lugar do `-` (`1.2.0~rc.8` para a tag `v1.2.0-rc.8`), para a AppStream ordená-la antes da `1.2.0`.
 
-## 1.3.0 — 2026-12-31
+## 1.3.0 — 2027-01-01
 
 Backup em um só sentido, prévia do que vai mudar, versões anteriores de cada arquivo e cópia entre duas nuvens, com correções importantes contra perda de arquivos.
 
 - Backup em um só sentido, escolhido ao adicionar a pasta: só do computador para a nuvem ou só da nuvem para o computador. O que você apaga na origem continua na cópia, e o que é trocado fica 30 dias na lixeira.
 - Ver o que vai mudar: em Pastas, o app mostra o que seria enviado, baixado e apagado, sem mexer em nada. Ao adicionar uma pasta, Adicionar e ver antes faz o mesmo antes da primeira sincronização.
-- Versões anteriores: na Lixeira, cada arquivo mostra as versões guardadas nos últimos 30 dias, e dá para restaurar uma delas como cópia ou escolher onde pôr. Neste computador ficam até 20 por arquivo; na nuvem, uma por dia.
+- Versões anteriores: na aba Arquivos, o relógio ao lado de cada arquivo das suas pastas mostra as versões guardadas nos últimos 30 dias, no computador e na nuvem, e dá para restaurar uma delas como cópia ou escolher onde pôr. Neste computador ficam até 20 por arquivo; na nuvem, uma por dia. A Lixeira lista as deste computador.
 - Copiar para outra nuvem: na aba Arquivos, copie um arquivo ou uma pasta de uma conta para outra. Nada é apagado nem substituído no destino, e no fim o app confere o que chegou.
 - Quando sincronizar sozinho: só num horário, só na tomada quando a bateria está baixa e, no Linux, fora de redes limitadas. Sincronizar agora funciona sempre.
 - Limite de exclusões de uma vez: além de mais da metade da pasta, o app passa a perguntar antes de apagar mais de 500 arquivos. O número muda em Ajustes → Sincronização.
@@ -26,7 +26,7 @@ Primeira versão candidata (Release Candidate) da 1.3.0: backup em um só sentid
 
 - Backup em um só sentido, escolhido ao adicionar a pasta: só do computador para a nuvem ou só da nuvem para o computador. O que você apaga na origem continua na cópia, e o que é trocado fica 30 dias na lixeira.
 - Ver o que vai mudar: em Pastas, o app mostra o que seria enviado, baixado e apagado, sem mexer em nada. Ao adicionar uma pasta, Adicionar e ver antes faz o mesmo antes da primeira sincronização.
-- Versões anteriores: na Lixeira, cada arquivo mostra as versões guardadas nos últimos 30 dias, e dá para restaurar uma delas como cópia ou escolher onde pôr. Neste computador ficam até 20 por arquivo; na nuvem, uma por dia.
+- Versões anteriores: na aba Arquivos, o relógio ao lado de cada arquivo das suas pastas mostra as versões guardadas nos últimos 30 dias, no computador e na nuvem, e dá para restaurar uma delas como cópia ou escolher onde pôr. Neste computador ficam até 20 por arquivo; na nuvem, uma por dia. A Lixeira lista as deste computador.
 - Copiar para outra nuvem: na aba Arquivos, copie um arquivo ou uma pasta de uma conta para outra. Nada é apagado nem substituído no destino, e no fim o app confere o que chegou.
 - Quando sincronizar sozinho: só num horário, só na tomada quando a bateria está baixa e fora de redes limitadas. Sincronizar agora funciona sempre.
 - Limite de exclusões de uma vez: além de mais da metade da pasta, o app passa a perguntar antes de apagar mais de 500 arquivos. O número muda em Ajustes → Sincronização.

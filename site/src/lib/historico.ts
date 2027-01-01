@@ -18,7 +18,7 @@ export const EM_TESTE: { versao: string; candidatas: Versao[] } | null = null;
 export const ESTAVEIS: VersaoEstavel[] = [
   {
     versao: "1.3.0",
-    data: "2026-12-31",
+    data: "2027-01-01",
     texto: {
       pt: "Backup em um só sentido, prévia do que vai mudar, versões anteriores de cada arquivo, cópia entre duas nuvens, horário e bateria, e correções importantes contra perda de arquivos.",
       en: "One-way backup, a preview of what will change, previous versions of each file, copying between two clouds, hours and battery, and important fixes against file loss.",
@@ -33,8 +33,8 @@ export const ESTAVEIS: VersaoEstavel[] = [
         en: "See what will change: in Folders, the app shows what would be uploaded, downloaded and deleted, without touching anything. When you add a folder, Add and preview does the same before the first sync.",
       },
       {
-        pt: "Versões anteriores: na Lixeira, cada arquivo mostra as versões guardadas nos últimos 30 dias, e dá para restaurar uma delas como cópia ou escolher onde pôr. Neste computador ficam até 20 por arquivo; na nuvem, uma por dia.",
-        en: "Previous versions: in Trash, each file shows the versions kept in the last 30 days, and you can restore one as a copy or choose where to put it. This computer keeps up to 20 per file; the cloud keeps one per day.",
+        pt: "Versões anteriores: na aba Arquivos, o relógio ao lado de cada arquivo das suas pastas mostra as versões guardadas nos últimos 30 dias, no computador e na nuvem, e dá para restaurar uma delas como cópia ou escolher onde pôr. Neste computador ficam até 20 por arquivo; na nuvem, uma por dia. A Lixeira lista as deste computador.",
+        en: "Previous versions: in the Files tab, the clock next to each file in your folders shows the versions kept in the last 30 days, on the computer and in the cloud, and you can restore one as a copy or choose where to put it. This computer keeps up to 20 per file; the cloud keeps one per day. Trash lists the ones on this computer.",
       },
       {
         pt: "Copiar para outra nuvem: na aba Arquivos, copie um arquivo ou uma pasta de uma conta para outra. Nada é apagado nem substituído no destino, e no fim o app confere o que chegou.",

@@ -166,6 +166,8 @@ const EN: Record<string, string> = {
   "Arquivos sobrescritos ou apagados neste computador ficam guardados por até 30 dias.":
     "Files overwritten or deleted on this computer are kept for up to 30 days.",
   "Lixeira na nuvem": "Cloud trash",
+  "Para voltar à versão anterior de um arquivo das suas pastas, abra Arquivos e clique no relógio ao lado dele. O que foi apagado na nuvem não aparece lá: recupere pelo site do provedor, nessa pasta.":
+    "To go back to a previous version of a file in your folders, open Files and click the clock next to it. What was deleted in the cloud does not show up there: get it back from the provider's website, in that folder.",
   "Na nuvem, o que a sincronização ou o backup apaga ou substitui fica guardado por 30 dias e ocupa espaço da conta, na pasta .brisasync-lixeira.":
     "In the cloud, whatever syncing or a backup deletes or replaces is kept for 30 days and takes up space in the account, in the .brisasync-lixeira folder.",
   "Calculando…": "Calculating…",

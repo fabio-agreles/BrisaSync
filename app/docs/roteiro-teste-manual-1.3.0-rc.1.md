@@ -16,7 +16,7 @@ Os testes automáticos usaram o rclone 1.76.1 com pastas e servidores no própri
   Esperado: contas, pastas, ajustes e regras iguais. A pasta sincroniza sem pedir ressincronização.
   Obs.:
 - [ ] **1.2** Apagar um arquivo de teste no computador e sincronizar.
-  Esperado: sai da nuvem, aparece na Lixeira e não volta.
+  Esperado: sai da nuvem, conta na Lixeira na nuvem e não volta.
   Obs.:
 - [ ] **1.3** Ajustes → Sobre.
   Esperado: versão 1.3.0-rc.1 e rclone 1.76.1.
@@ -40,7 +40,7 @@ Os testes automáticos usaram o rclone 1.76.1 com pastas e servidores no própri
   Esperado: o arquivo apagado continua na nuvem.
   Obs.:
 - [ ] **3.2** Mudar um arquivo no computador e deixar o backup rodar.
-  Esperado: a nuvem recebe a versão nova; a antiga aparece na Lixeira, em Versões anteriores.
+  Esperado: a nuvem recebe a versão nova; a antiga aparece em Arquivos, no relógio ao lado do arquivo (Versões anteriores).
   Obs.:
 - [ ] **3.3** Adicionar pasta → Backup da nuvem no computador, e mudar um arquivo pelo site do provedor.
   Esperado: a mudança desce. O que você muda no computador não sobe.
@@ -71,7 +71,7 @@ Os testes automáticos usaram o rclone 1.76.1 com pastas e servidores no própri
 
 ## 6. Versões anteriores
 
-- [ ] **6.1** Mudar o mesmo arquivo na nuvem três vezes, sincronizando a cada vez. Na Lixeira, abrir as versões dele.
+- [ ] **6.1** Mudar o mesmo arquivo na nuvem três vezes, sincronizando a cada vez. Em Arquivos, abrir as versões dele pelo relógio.
   Esperado: as três versões antigas aparecem, com data. "Restaurar como cópia" cria outro arquivo e não troca o atual.
   Obs.:
 - [ ] **6.2** O mesmo, mudando no computador, em dois dias diferentes, no Google Drive e no OneDrive.

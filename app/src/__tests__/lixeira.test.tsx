@@ -69,6 +69,8 @@ describe("Trash: lixeira na nuvem", () => {
     const notify = vi.fn();
     const cota = vi.fn();
     render(<Trash notify={notify} onCountChange={vi.fn()} accounts={[drive]} onCloudTrashEmptied={cota} />);
+    // O total sozinho não diz onde estão as versões guardadas na nuvem.
+    expect(screen.getByText(/abra Arquivos e clique no relógio ao lado dele/)).toBeInTheDocument();
 
     expect(await screen.findByText(/3,0 MB em 3 arquivos/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Esvaziar a lixeira na nuvem de pessoal" }));

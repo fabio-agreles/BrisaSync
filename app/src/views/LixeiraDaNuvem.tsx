@@ -215,9 +215,14 @@ export function LixeiraDaNuvem({
       <h3 id="lixeira-nuvem-titulo" style={{ margin: 0, fontSize: "var(--fs-lg)" }}>
         {t("Lixeira na nuvem")}
       </h3>
-      <p style={{ margin: "4px 0 10px", fontSize: "var(--fs-md)", color: "var(--muted)" }}>
+      <p style={{ margin: "4px 0 6px", fontSize: "var(--fs-md)", color: "var(--muted)" }}>
         {t(
           "Na nuvem, o que a sincronização ou o backup apaga ou substitui fica guardado por 30 dias e ocupa espaço da conta, na pasta .brisasync-lixeira.",
+        )}
+      </p>
+      <p style={{ margin: "0 0 10px", fontSize: "var(--fs-md)", color: "var(--muted)" }}>
+        {t(
+          "Para voltar à versão anterior de um arquivo das suas pastas, abra Arquivos e clique no relógio ao lado dele. O que foi apagado na nuvem não aparece lá: recupere pelo site do provedor, nessa pasta.",
         )}
       </p>
       <span className="sr-only" role="status" aria-live="polite">

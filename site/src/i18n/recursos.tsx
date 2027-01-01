@@ -9,7 +9,7 @@ export const recursosDict = defineDict(
     title_a: "Tudo o que ele faz, ",
     title_i: "sem letra miúda.",
     lead: "Todos os recursos do aplicativo, por assunto. No fim da página, o que ele não faz.",
-    shot_trash: "Tela Lixeira do BrisaSync, com as versões anteriores de cada arquivo e a lixeira na nuvem",
+    shot_trash: "Tela Lixeira do BrisaSync, com os arquivos guardados no computador e o espaço da lixeira na nuvem",
     shot_files: "Tela Arquivos do BrisaSync, navegando por uma conta do Google Drive",
     shot_caption: "Captura real do aplicativo. Os dados exibidos são de exemplo.",
     more_kicker: "O que chegou em cada versão",
@@ -22,7 +22,7 @@ export const recursosDict = defineDict(
     title_a: "Everything it does, ",
     title_i: "no fine print.",
     lead: "Every feature of the app, by topic. At the end of the page, what it does not do.",
-    shot_trash: "BrisaSync Trash screen, with the previous versions of each file and the cloud trash",
+    shot_trash: "BrisaSync Trash screen, with the files kept on the computer and the cloud trash space",
     shot_files: "BrisaSync Files screen, browsing a Google Drive account",
     shot_caption: "Real screenshot of the app. The data shown is sample data.",
     more_kicker: "What came in each version",
@@ -180,8 +180,8 @@ export const GRUPOS: Grupo[] = [
       {
         nome: { pt: "Versões anteriores", en: "Previous versions" },
         texto: {
-          pt: "Veja as versões guardadas de um arquivo e restaure uma como cópia, ou escolha outra pasta. O computador guarda até 20 por arquivo; a nuvem, uma por dia.",
-          en: "See the versions kept of a file and restore one as a copy, or choose another folder. The computer keeps up to 20 per file; the cloud, one per day.",
+          pt: "Em Arquivos, o relógio ao lado do arquivo mostra as versões guardadas. Restaure uma como cópia, ou escolha outra pasta. O computador guarda até 20 por arquivo; a nuvem, uma por dia.",
+          en: "In Files, the clock next to a file shows the versions kept. Restore one as a copy, or choose another folder. The computer keeps up to 20 per file; the cloud, one per day.",
         },
       },
       {
@@ -194,8 +194,8 @@ export const GRUPOS: Grupo[] = [
       {
         nome: { pt: "Espaço da lixeira na nuvem", en: "Cloud trash space" },
         texto: {
-          pt: "Veja quanto ela ocupa em cada conta e esvazie quando quiser.",
-          en: "See how much it takes in each account and empty it whenever you like.",
+          pt: "Veja quanto ela ocupa em cada conta e esvazie quando quiser. O que foi apagado na nuvem se recupera pelo site do provedor, na pasta .brisasync-lixeira.",
+          en: "See how much it takes in each account and empty it whenever you like. To get back something deleted in the cloud, use the provider’s website, in the .brisasync-lixeira folder.",
         },
       },
     ],
